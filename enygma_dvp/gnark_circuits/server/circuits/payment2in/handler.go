@@ -12,8 +12,8 @@ import (
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/gin-gonic/gin"
 
-	"enygma_dvp/gnark_circuits/templates"
 	utils "enygma_dvp/gnark_circuits/utils"
+	"enygma_retail_payments/gnark_circuits/templates"
 
 	"enygma_gnark_shared/witnessinput"
 )
