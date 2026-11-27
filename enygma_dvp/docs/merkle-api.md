@@ -50,7 +50,7 @@ Returns the Merkle tree status for **all vaults**, plus a cross-check that verif
       "leafCount": 9,
       "treeNumber": 0,
       "tree": {
-        "depth": 8,
+        "depth": 16,
         "root": "19309031...",
         "levels": [
           ["6081264...", "7393454...", "..."],
@@ -91,8 +91,8 @@ Returns the Merkle tree status for **all vaults**, plus a cross-check that verif
 | `localRoot`   | string       | Root computed locally by replaying on-chain `Commitment` events                                |
 | `match`       | bool         | `true` if `localRoot == onChainRoot`                                                           |
 | `leafCount`   | int          | Total number of `Commitment` events found on-chain                                             |
-| `treeNumber`  | uint64       | Current on-chain tree number                                                                  |
-| `tree.depth`  | int          | Tree depth used for the local replay (8 on the current deployments)                           |
+| `treeNumber`  | uint64       | Current on-chain tree number (a new tree starts when a batch would reach the last slot: at most 65,535 leaves) |
+| `tree.depth`  | int          | Tree depth used for the local replay (`layout.MerkleTreeDepth`, 16; `EnygmaErc20CoinVault` 8) |
 | `tree.root`   | string       | Same as `localRoot`                                                                            |
 | `tree.levels` | `[][]string` | All levels in decimal, from the leaves at level 0 to the root at level `tree.depth`            |
 | `tree.zeros`  | `[]string`   | Zero values per level. `zeros[i]` is the implicit sibling when a node at level `i` has no pair |
@@ -152,7 +152,7 @@ Same shape as a single entry in `vaults[]` from `/util/merkleStatus`:
   "leafCount": 9,
   "treeNumber": 0,
   "tree": {
-    "depth": 8,
+    "depth": 16,
     "root": "19309031...",
     "levels": [
       ["6081264...", "7393454...", "..."],
@@ -174,7 +174,7 @@ For each vault the service:
 
 1. Calls `currentRoot()` on the vault contract via `eth_call` to get the on-chain root.
 2. Fetches all `Commitment(uint256 indexed vaultId, uint256 indexed commitment)` events emitted by the vault contract via `eth_getLogs`.
-3. Replays the commitments in order into a local Poseidon Merkle tree (depth 8, zero value = `keccak256("ZkDvp") % SNARK_SCALAR_FIELD`), mirroring the contract's tree algorithm.
+3. Replays the commitments in order into a local Poseidon Merkle tree (depth `MerkleTreeDepth`, 16, zero value = `keccak256("ZkDvp") % SNARK_SCALAR_FIELD`), mirroring the contract's tree algorithm.
 4. Compares the computed local root against the on-chain root.
 
 `match: true` means the local reconstruction agrees with the contract state.
