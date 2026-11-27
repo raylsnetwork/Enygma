@@ -316,12 +316,12 @@ DVP_STACK_PID = $(STACK_STATE_DIR)/enygma_dvp_stack.pid
 # What dvp-stack runs, in enygma_dvp: dvp-stack-stop signals only this command line.
 DVP_STACK_CMD := bash scripts/stack.sh
 DVP_LOG_DIR ?=
-# Tests allowed to skip in dvp-test (full names, space-separated): the
-# NewKeyPair field-range flakes. Any other skip fails the suite, so a relayer
-# or deployment missing for tests 10/12/15/26/27 cannot pass for green.
+# Tests allowed to skip in dvp-test (full names, space-separated). Any other
+# skip fails the suite, so a relayer or deployment missing for tests
+# 10/12/15/26/27 cannot pass for green.
 # make test-name-skip-check fails on a name that is no test in DVP_SUITE.
 DVP_SUITE := enygma_dvp/test
-DVP_KNOWN_SKIPS := TestNewKeyPair TestNewKeyPairDeterministicPublicKey
+DVP_KNOWN_SKIPS :=
 # The circuits whose keys make dvp-keygen copies from enygma_retail_payments
 # (committed through LFS) rather than generates: PrivateMint, whose committed
 # PrivateMintVerifier.sol is for retail's keys, and the Payment-family
