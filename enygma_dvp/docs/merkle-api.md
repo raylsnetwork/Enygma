@@ -91,8 +91,8 @@ Returns the Merkle tree status for **all vaults**, plus a cross-check that verif
 | `localRoot`   | string       | Root computed locally by replaying on-chain `Commitment` events                                |
 | `match`       | bool         | `true` if `localRoot == onChainRoot`                                                           |
 | `leafCount`   | int          | Total number of `Commitment` events found on-chain                                             |
-| `treeNumber`  | uint64       | Current on-chain tree number (a new tree starts when a batch would reach the last slot: at most 65,535 leaves) |
-| `tree.depth`  | int          | Tree depth used for the local replay (`layout.MerkleTreeDepth`, 16; `EnygmaErc20CoinVault` 8) |
+| `treeNumber`  | uint64       | Current on-chain tree number (a new tree starts when a batch would reach the last slot: at most 2^depth - 1 leaves) |
+| `tree.depth`  | int          | Depth init registers the vault at: 16 (`layout.MerkleTreeDepth`), or 8 for `EnygmaErc20CoinVault` (`layout.EnygmaErc20CoinVaultTreeDepth`) |
 | `tree.root`   | string       | Same as `localRoot`                                                                            |
 | `tree.levels` | `[][]string` | All levels in decimal, from the leaves at level 0 to the root at level `tree.depth`            |
 | `tree.zeros`  | `[]string`   | Zero values per level. `zeros[i]` is the implicit sibling when a node at level `i` has no pair |
@@ -174,7 +174,7 @@ For each vault the service:
 
 1. Calls `currentRoot()` on the vault contract via `eth_call` to get the on-chain root.
 2. Fetches all `Commitment(uint256 indexed vaultId, uint256 indexed commitment)` events emitted by the vault contract via `eth_getLogs`.
-3. Replays the commitments in order into a local Poseidon Merkle tree (depth `MerkleTreeDepth`, 16, zero value = `keccak256("ZkDvp") % SNARK_SCALAR_FIELD`), mirroring the contract's tree algorithm.
+3. Replays the commitments in order into a local Poseidon Merkle tree (at the depth init registers the vault at, `tree.depth`; zero value = `keccak256("ZkDvp") % SNARK_SCALAR_FIELD`), mirroring the contract's tree algorithm.
 4. Compares the computed local root against the on-chain root.
 
 `match: true` means the local reconstruction agrees with the contract state.
