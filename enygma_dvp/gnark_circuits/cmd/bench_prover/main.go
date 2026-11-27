@@ -76,7 +76,7 @@ func bench(label, pkPath string, circuit, witness frontend.Circuit) {
 }
 
 func main() {
-	depth := 8
+	depth := templates.MerkleTreeDepth
 
 	// ── PrivateMint ──────────────────────────────────────────────────────────
 	{
