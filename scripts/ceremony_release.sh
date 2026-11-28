@@ -9,8 +9,9 @@
 #   ceremony_release.sh publish DIST   publish DIST as the tag's release, only
 #                                      while the tag is the commit built
 #
-# It reads TAG, CEREMONY_URL, GITHUB_REPOSITORY and GITHUB_SHA from the
-# environment. Each reaches participants' shells in the commands the notes
+# It reads TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
+# ceremony's GitHub OAuth app, for a GitHub phase; may be empty),
+# GITHUB_REPOSITORY and GITHUB_SHA from the environment. Each reaches participants' shells in the commands the notes
 # give, so each is checked to be plain before any is used (audit L14, M8),
 # and quoted where it is used all the same.
 #
@@ -24,6 +25,8 @@ check() {
     die "the tag is ceremony-v<number>[.<number>...], nothing else"
   [[ "${CEREMONY_URL:-}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] ||
     die "set the repository variable CEREMONY_URL to the coordinator's address, a plain https://host[:port]"
+  [[ -z "${CEREMONY_GITHUB_APP:-}" || "$CEREMONY_GITHUB_APP" =~ ^[A-Za-z0-9._-]{1,64}$ ]] ||
+    die "the repository variable CEREMONY_GITHUB_APP is the ceremony's GitHub OAuth app's client ID, or nothing"
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     die "GITHUB_REPOSITORY is no owner/repository"
   [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -79,10 +82,14 @@ notes() {
   # From source, the second line builds and runs only at the commit
   # announced, however the first went: a clone or a checkout that failed
   # would otherwise build whatever is checked out.
+  # A program built from source has the ceremony's app built into it from
+  # join -github-app, so it too refuses a coordinator naming another.
+  local app_flag=""
+  [[ -n "${CEREMONY_GITHUB_APP:-}" ]] && app_flag=" -github-app '$CEREMONY_GITHUB_APP'"
   local from_source_unix="git clone '$repo.git' && cd '$name' && git checkout '$GITHUB_SHA'
-[ \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url '$CEREMONY_URL'"
+[ \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url '$CEREMONY_URL'$app_flag"
   local from_source_windows="git clone '$repo.git'; cd '$name'; git checkout '$GITHUB_SHA'
-if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; go build; if (\$?) { .\\ceremony.exe join -url '$CEREMONY_URL' } } else { throw 'this is not the commit announced' }"
+if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; go build; if (\$?) { .\\ceremony.exe join -url '$CEREMONY_URL'$app_flag } } else { throw 'this is not the commit announced' }"
   local system label file checker lang
   {
     echo "Commands for the Enygma setup ceremony's participant program, release $TAG of $GITHUB_REPOSITORY, commit $GITHUB_SHA."
@@ -109,6 +116,10 @@ if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; g
     echo "**Before you run anything, compare with the ceremony's announcement.** This release's commit, \`$GITHUB_SHA\`, and each program's sha256 below must be the ones the organizers announced. These notes can be edited after the release is published; its files and its tag cannot."
     echo
     echo "The Enygma setup ceremony's participant program, built by this repository's \`ceremony-release\` workflow from tag \`$TAG\`. Run with no command, it joins the coordinator at $CEREMONY_URL and contributes. Leave it running until it says you are done, then publish the receipt it prints."
+    if [[ -n "${CEREMONY_GITHUB_APP:-}" ]]; then
+      echo
+      echo "For a phase that signs in with GitHub, it shows one code, for the ceremony's app, client ID \`$CEREMONY_GITHUB_APP\`, and refuses a coordinator naming another app. GitHub's page shows the app's name and owner: check them against the announcement, and that it asks for nothing beyond your public profile. If you hold write access to this repository, sign in with another account."
+    fi
     echo
     echo "| Program | sha256 |"
     echo "| --- | --- |"
@@ -133,7 +144,7 @@ if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; g
       echo '```'
     done
     echo
-    echo "**Where a program came from:** \`gh attestation verify <file> --repo '$GITHUB_REPOSITORY' --signer-workflow '$workflow' --source-ref 'refs/tags/$TAG' --source-digest '$GITHUB_SHA' --deny-self-hosted-runners\` checks GitHub's runner built it, with this workflow, from that commit. It does not cover the repository variable the coordinator's address came from, nor what the commit's code does: people independent of the organizers review the commit and rebuild it as \`BUILD\` says, and the announcement names them."
+    echo "**Where a program came from:** \`gh attestation verify <file> --repo '$GITHUB_REPOSITORY' --signer-workflow '$workflow' --source-ref 'refs/tags/$TAG' --source-digest '$GITHUB_SHA' --deny-self-hosted-runners\` checks GitHub's runner built it, with this workflow, from that commit. It does not cover the repository variables the coordinator's address and the GitHub app came from (CEREMONY_URL, CEREMONY_GITHUB_APP), nor what the commit's code does: people independent of the organizers review the commit and rebuild it as \`BUILD\` says, and the announcement names them."
     echo
     echo "**From source**, the strongest option: build the commit announced, not the tag's name, with \`go build\`, which stamps the commit into the program; it prints it, to compare with the announcement (a program built so has its own sha256: only the commit compares)."
     echo

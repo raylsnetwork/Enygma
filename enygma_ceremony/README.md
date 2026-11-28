@@ -227,7 +227,9 @@ in:
 - **The GitHub sign-in needs an OAuth app.**
   1. Create one under Settings → Developer settings → OAuth Apps → New OAuth App (any homepage
      and callback URL), and tick **Enable Device Flow**.
-  2. Pass its client ID as `-github-client-id`.
+  2. Pass its client ID as `-github-client-id`, and set it as the repository variable
+     `CEREMONY_GITHUB_APP` before tagging the release: the release's programs then refuse a
+     coordinator that names another app (audit M4). Announce it with the release.
   3. Generate a client secret and put it in a file only the coordinator's user can read
      (`chmod 600`). Pass that file as `-github-client-secret-file`, never as a flag value.
 
@@ -236,12 +238,31 @@ in:
   same account is not a sign-in here.
 - **How the sign-in works, and what the coordinator sees.**
   - A participant's program signs in on GitHub's device flow, directly with GitHub: they enter a
-    code at https://github.com/login/device. The coordinator relays nothing.
+    code at https://github.com/login/device. The coordinator relays nothing. The program shows
+    exactly one code, and says, in its own words, that GitHub's page must show the ceremony's app
+    (its name and owner, as announced) and ask for nothing beyond the public profile, and which
+    server the sign-in goes to. A coordinator's notice comes only after the sign-in, and in all
+    the coordinator's text the program shows (notices, errors, names), what names GitHub's
+    sign-in page or looks like a code is hidden: a coordinator could start a sign-in of its own,
+    for an app with access to the participant's repositories, and ask for that code too (audit
+    L16). The filter is best-effort (a code in lower case, or without its dash, passes); the
+    program's own line is the rule: one code.
   - The program then sends the token it was granted to the coordinator, which reads the
     account's login, id and age with it. So the coordinator sees each participant's token.
-  - The token needs no scope, so it opens nothing but the public profile. A token that carries
-    any access (because the coordinator named an app the participant once gave more) is refused
-    by the program before it is sent.
+  - The program sends only an OAuth app's token (`gho_`) granted with no scope, which opens
+    nothing but the public profile. It refuses, before sending, one granted with a scope (the
+    coordinator named an app the participant once gave more), and one of a GitHub App (`ghu_`),
+    which carries the account permissions granted to that app, such as writing SSH keys, while
+    saying no scope (audit M4). The coordinator refuses both kinds too, the second before it
+    asks GitHub anything.
+  - Someone with write access to the ceremony's repository signs in with another account: a
+    sign-in that gave a coordinator their access could change the release (audit M5).
+  - A GitHub contributor is shown as their login and their account's id (`octocat (#583231)`):
+    the account is the id, and a login can be renamed, or taken by another account later. A
+    contributor you lined up counts when the receipt they published from their own channel is in
+    the chain under their id; any server that names the ceremony's app could relay their
+    sign-in as its own, so join only the address announced (a release's program warns of
+    another) (audit L17).
   - The tokens stay valid after the ceremony:
     - a participant can revoke theirs under Settings → Applications → Authorized OAuth Apps;
     - the operator can revoke them all, under the app's settings, once the phase closes.

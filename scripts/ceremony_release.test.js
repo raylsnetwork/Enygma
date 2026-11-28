@@ -58,6 +58,7 @@ test('check refuses a tag, an address, a repository or a commit that is not plai
     TAG: [`ceremony-v1$(touch ${marker})`, 'ceremony-v1;id', 'ceremony-v1\nx', 'v1', 'ceremony-v1.', 'ceremony-v`id`'],
     CEREMONY_URL: ['', 'http://ceremony.example.org', 'https://a.example/path', 'https://a.example\nid',
       `https://a.example$(touch ${marker})`, "https://a.example'", 'https://a.example "-X main.x=y', 'https://a.example:123456'],
+    CEREMONY_GITHUB_APP: [`Ov23$(touch ${marker})`, 'Ov23 x', "Ov23'", 'x'.repeat(65)],
     GITHUB_REPOSITORY: ['owner', 'owner/repo;id', "o/r'x"],
     GITHUB_SHA: ['abc', 'F'.repeat(40), SHA + '\n'],
   };
@@ -111,6 +112,18 @@ test('each command says what it takes', () => {
     assert.notStrictEqual(r.status, 0, `${args} ran`);
     assert.match(r.stderr, /notes DIST|publish DIST|usage:/);
   }
+});
+
+test('notes name the GitHub app, when the release has one', () => {
+  const dir = dist();
+  assert.strictEqual(run(['notes', dir], { ...GOOD, CEREMONY_GITHUB_APP: 'Ov23.ceremony' }).status, 0);
+  assert.match(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), /client ID `Ov23\.ceremony`/);
+  // A program built from source checks the app too.
+  const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
+  assert.strictEqual(commands.split("join -url 'https://ceremony.example.org:8443' -github-app 'Ov23.ceremony'").length - 1, 2, 'the from-source commands do not pass -github-app');
+  const none = dist();
+  assert.strictEqual(run(['notes', none], GOOD).status, 0);
+  assert.doesNotMatch(fs.readFileSync(path.join(none, 'notes.md'), 'utf8'), /client ID/);
 });
 
 test('notes refuse a dist without each sha256, or plain values', () => {
@@ -251,18 +264,25 @@ test('publish fails, loudly, when the tag moves as the release is published', ()
   assert.ok(!gh.calls().some((c) => c.startsWith('release verify')), 'verified a release at another commit');
 });
 
-test('make ceremony-dist takes CEREMONY_URL as data, from the command line or the environment', () => {
+test('make ceremony-dist takes CEREMONY_URL and CEREMONY_GITHUB_APP as data, from the command line or the environment', () => {
   const marker = path.join(tmp(), 'ran');
+  const cases = [];
   for (const url of [`https://x$(shell touch ${marker})`, `https://x\`touch ${marker}\``, 'https://a.example "-X main.x=y']) {
+    cases.push(['CEREMONY_URL', url, /CEREMONY_URL is a plain https:\/\/host\[:port\]/]);
+  }
+  for (const app of [`Ov23$(shell touch ${marker})`, `Ov23\`touch ${marker}\``, 'Ov23 -X main.x=y']) {
+    cases.push(['CEREMONY_GITHUB_APP', app, /CEREMONY_GITHUB_APP is a GitHub OAuth app's client ID/]);
+  }
+  for (const [name, value, refusal] of cases) {
     for (const how of ['line', 'env']) {
       const args = ['-C', ROOT, 'ceremony-dist'];
-      if (how === 'line') args.push(`CEREMONY_URL=${url}`);
-      const r = spawnSync('make', args, { env: { ...makeEnv, ...(how === 'env' ? { CEREMONY_URL: url } : {}) }, encoding: 'utf8' });
-      assert.notStrictEqual(r.status, 0, `${how} ${url} was built`);
-      assert.match(r.stderr, /CEREMONY_URL is a plain https:\/\/host\[:port\]/);
+      if (how === 'line') args.push(`${name}=${value}`);
+      const r = spawnSync('make', args, { env: { ...makeEnv, ...(how === 'env' ? { [name]: value } : {}) }, encoding: 'utf8' });
+      assert.notStrictEqual(r.status, 0, `${how} ${name}=${value} was built`);
+      assert.match(r.stderr, refusal);
     }
   }
-  assert.ok(!fs.existsSync(marker), 'CEREMONY_URL ran as code');
+  assert.ok(!fs.existsSync(marker), 'a value ran as code');
 });
 
 test('the ceremony checks out with LF line endings everywhere', () => {

@@ -24,9 +24,14 @@ const githubDevicePage = "https://github.com/login/device"
 // never sees their password. It returns the token GitHub grants, which needs
 // no scopes: the coordinator only reads who it belongs to.
 //
-// The coordinator names the app, and could name one the participant once
-// gave more access, whose new tokens carry that access: so a token granted
-// with any scope is refused here, before it is sent anywhere (audit R-026).
+// The coordinator names the app (checked against Client.GitHubApp, the
+// ceremony's, when the program was built with it), and could name one the
+// participant once gave more access, whose new tokens carry that access: so
+// a token granted with any scope is refused here, before it is sent
+// anywhere (audit R-026). So is any but an OAuth app's (gho_): GitHub runs
+// the same device flow for a GitHub App, whose tokens (ghu_) carry the
+// account permissions the participant granted it, such as writing their
+// SSH keys, and say no scope (audit M4).
 func (c *Client) githubSignIn(ctx context.Context, clientID string) (string, error) {
 	var code struct {
 		DeviceCode      string `json:"device_code"`
@@ -46,6 +51,18 @@ func (c *Client) githubSignIn(ctx context.Context, clientID string) (string, err
 	}
 	uri, userCode := printable(code.VerificationURI), printable(code.UserCode)
 	fmt.Fprintf(c.Out, "\nSign in with GitHub to contribute: open %s and enter the code\n\n    %s\n\n", uri, userCode)
+	// Fixed words, never the coordinator's: one code, the app GitHub's page
+	// must name, and where the token goes (audit M5, L16, L17). GitHub's page
+	// shows an app's name and owner, not its client ID.
+	app := "This program was built for no particular app: the coordinator named the one GitHub shows (client ID " +
+		printable(clientID) + "). Check its name and owner against the ceremony's announcement"
+	if c.GitHubApp != "" {
+		app = "The app is the ceremony's, the one this program was given (built in, or -github-app; client ID " + printable(clientID) +
+			"): GitHub's page shows its name and owner, which the ceremony's announcement names"
+	}
+	fmt.Fprintf(c.Out, "This program asks for exactly one GitHub code, this one: enter no other, whoever asks. "+
+		"%s. It must ask for nothing beyond your public profile: no repositories, keys or organizations. "+
+		"The sign-in goes to %s alone.\n\n", app, printable(c.URL))
 	c.event(Event{Stage: StageSignIn, Code: userCode, CodeURL: uri})
 	// Whatever pacing comes back, within sane bounds (audit R-054): GitHub
 	// asks for 5 s and gives 15 minutes.
@@ -77,6 +94,11 @@ func (c *Client) githubSignIn(ctx context.Context, clientID string) (string, err
 				return "", fmt.Errorf("GitHub granted a token with access (%s) this ceremony never asks for, "+
 					"so it is not sent to the coordinator: the app it named (%s) is one you gave that access before. "+
 					"Check the app at https://github.com/settings/applications", printable(grant.Scope), printable(clientID))
+			}
+			if !strings.HasPrefix(grant.AccessToken, "gho_") {
+				return "", fmt.Errorf("GitHub granted a token of a GitHub App, not of an OAuth app, so it is not sent to the coordinator: "+
+					"such a token carries the account permissions you granted the app (%s), which no scope shows. "+
+					"Revoke it at https://github.com/settings/apps/authorizations", printable(clientID))
 			}
 			fmt.Fprintln(c.Out, "Signed in with GitHub.")
 			return grant.AccessToken, nil

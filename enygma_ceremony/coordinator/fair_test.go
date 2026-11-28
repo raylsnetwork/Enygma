@@ -353,14 +353,14 @@ func TestFairPrefixes(t *testing.T) {
 func TestGitHubAccountTurnsCount(t *testing.T) {
 	created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	api := fakeGitHub(t, map[string]githubAccount{
-		"served-token": {Login: "served", ID: 1, Created: created},
-		"fresh-token":  {Login: "fresh", ID: 2, Created: created},
-		"other-token":  {Login: "other", ID: 3, Created: created},
+		"gho_served-token": {Login: "served", ID: 1, Created: created},
+		"gho_fresh-token":  {Login: "fresh", ID: 2, Created: created},
+		"gho_other-token":  {Login: "other", ID: 3, Created: created},
 	})
 	h := newHarness(t, Config{Auth: AuthGitHub, GitHubClientID: testClientID, GitHubClientSecret: testClientSecret, GitHubAPI: api})
 	h.addrs["served"], h.addrs["fresh"], h.addrs["other"] = "192.0.2.1", "198.51.100.1", "100.64.0.1"
 	for _, n := range []string{"served", "fresh", "other"} {
-		h.register(n, Registration{GitHubToken: n + "-token"})
+		h.register(n, Registration{GitHubToken: "gho_" + n + "-token"})
 	}
 	wantStatus(t, "served", h.ask("served"), Go, 0)
 	endTurn(h, "served", nil)
