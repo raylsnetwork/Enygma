@@ -557,7 +557,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return err
 		}
 		handler := c.Handler()
-		if *acmeDomain != "" || *cert != "" {
+		// Behind a proxy of the operator's own, the proxy serves participants
+		// over TLS, and browsers are told to come back over HTTPS too (audit
+		// L21).
+		if *acmeDomain != "" || *cert != "" || len(proxies) > 0 {
 			handler = strictTransport(handler)
 		}
 		// Every request, and every answer, has a deadline: a slow or stalled
@@ -570,10 +573,12 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       time.Minute,
 			WriteTimeout:      2 * time.Minute,
-			IdleTimeout:       2 * time.Minute,
-			MaxHeaderBytes:    64 << 10, // ample for this protocol's headers (audit R-018)
+			// A connection idle this long is closed: kept open, it holds one
+			// of its source's maxPerSource (audit M13).
+			IdleTimeout:    30 * time.Second,
+			MaxHeaderBytes: 64 << 10, // ample for this protocol's headers (audit R-018)
 			HTTP2: &http.HTTP2Config{
-				MaxConcurrentStreams: 16,          // this protocol has a few requests in flight per participant
+				MaxConcurrentStreams: 8,           // this protocol has a few requests in flight per participant (audit M14)
 				WriteByteTimeout:     time.Minute, // a connection whose reader has stopped reading is closed
 				SendPingTimeout:      time.Minute,
 				PingTimeout:          15 * time.Second,
@@ -604,6 +609,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			}
 			c.Deny(networks) // which logs
 		}
+		// Connections are counted per source as the coordinator counts
+		// participants, by address, but for the trusted proxies, through
+		// which everyone comes.
+		sources := func(ln net.Listener) net.Listener { return limitPerSource(ln, proxies, *ipv6Prefix, logger) }
 		served := make(chan error, 2)
 		var redirect *http.Server
 		switch {
@@ -618,24 +627,24 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			// Port 80 answers Let's Encrypt's challenges and sends everyone else to HTTPS.
 			redirect = &http.Server{Addr: ":80", Handler: m.HTTPHandler(nil), ReadHeaderTimeout: 10 * time.Second,
 				ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, ErrorLog: logger}
-			go func() { served <- serve(redirect, false, "", "") }()
-			go func() { served <- serve(srv, true, "", "") }()
+			go func() { served <- serve(redirect, false, "", "", sources) }()
+			go func() { served <- serve(srv, true, "", "", sources) }()
 			logger.Printf("serving https://%s/ (and :80 for certificates), keeping the certificate in %s", *acmeDomain, *acmeCache)
 		case *cert != "":
-			go func() { served <- serve(srv, true, *cert, *key) }()
+			go func() { served <- serve(srv, true, *cert, *key, sources) }()
 			// On the standard port, port 80 sends whoever arrives there to HTTPS (audit R-024).
 			if host, port, err := net.SplitHostPort(*listen); err == nil && port == "443" {
 				redirect = &http.Server{Addr: net.JoinHostPort(host, "80"), Handler: http.HandlerFunc(toHTTPS),
 					ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second,
 					IdleTimeout: time.Minute, ErrorLog: logger}
-				go func() { served <- serve(redirect, false, "", "") }()
+				go func() { served <- serve(redirect, false, "", "", sources) }()
 			}
 			logger.Printf("serving HTTPS on %s", *listen)
 		case len(proxies) > 0:
-			go func() { served <- serve(srv, false, "", "") }()
+			go func() { served <- serve(srv, false, "", "", sources) }()
 			logger.Printf("serving plain HTTP on %s, to the TLS proxy in front of it (%s)", *listen, *trustedProxy)
 		default:
-			go func() { served <- serve(srv, false, "", "") }()
+			go func() { served <- serve(srv, false, "", "", sources) }()
 			logger.Printf("serving plain HTTP on %s, with no TLS: for tests on this machine only", *listen)
 		}
 		// A phase closed at its time stays closed: started again, the
@@ -814,13 +823,14 @@ var reloadSignals = func(c chan<- os.Signal) { signal.Notify(c, syscall.SIGHUP) 
 const maxConnections = 4096
 
 // serve serves s on its address, over TLS when tls is set (from certFile and
-// keyFile, or s.TLSConfig), holding at most maxConnections at once.
-func serve(s *http.Server, tls bool, certFile, keyFile string) error {
+// keyFile, or s.TLSConfig), holding at most maxConnections at once, and from
+// one source at most what sources lets through.
+func serve(s *http.Server, tls bool, certFile, keyFile string, sources func(net.Listener) net.Listener) error {
 	ln, err := net.Listen("tcp", s.Addr)
 	if err != nil {
 		return err
 	}
-	ln = netutil.LimitListener(ln, maxConnections)
+	ln = netutil.LimitListener(sources(ln), maxConnections)
 	if tls {
 		return s.ServeTLS(ln, certFile, keyFile)
 	}

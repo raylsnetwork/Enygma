@@ -358,8 +358,16 @@ in:
        a request from anywhere else counts as its own connection's address, whatever it says.
      - `-insecure-http`: plain HTTP on `127.0.0.1:8080`, for tests on this machine only.
 
-     HTTPS answers carry `Strict-Transport-Security`, so a browser that has visited once never
-     uses plain HTTP again. The participant's program refuses plain `http://` but to this machine.
+     HTTPS answers carry `Strict-Transport-Security` (behind `-trusted-proxy` too: the proxy then
+     terminates TLS and redirects port 80), so a browser that has visited once never uses plain
+     HTTP again. The participant's program refuses plain `http://` but to this machine.
+
+     One source (an address, or an IPv6 `-ipv6-prefix`) holds at most 32 connections at once,
+     4096 in all, a connection idle 30 seconds is closed, and the trusted proxies are not counted:
+     behind one, have it limit connections per client too. The transcript is encoded once per
+     contribution and served the same to everyone, and every answer has a deadline, so a reader
+     that never reads holds no copy of its own (audit M13, M14). An upload has until its turn's
+     end to come in, over HTTP/1.1 or HTTP/2 alike, and its check time of its own (audit L8).
      For the public name, set a CAA record that names your certificate authority, and watch
      Certificate Transparency logs for certificates issued for it while the ceremony runs.
    - **Scheduled close:** at `-close-at` it hands out no more turns, waits for the one under way,

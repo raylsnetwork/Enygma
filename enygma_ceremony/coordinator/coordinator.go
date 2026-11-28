@@ -293,8 +293,12 @@ type Server struct {
 	lastSweep time.Time
 	diskShort bool           // turns are held back for want of disk space (Config.MinFree)
 	deny      []netip.Prefix // Config.Deny, as Deny last set it
-	serving   bool           // Handler was called: the server takes uploads, and Append is refused
-	lock      *os.File       // holds Dir's lock (LockFile) while the server lives
+	// transcriptJSON is the transcript as /v1/transcript answers it,
+	// encoded once until the next contribution (handleTranscript); nil
+	// until then.
+	transcriptJSON []byte
+	serving        bool     // Handler was called: the server takes uploads, and Append is refused
+	lock           *os.File // holds Dir's lock (LockFile) while the server lives
 	// githubMinute and githubAsked count the registrations asked of GitHub
 	// in the current minute (githubLookups).
 	githubMinute time.Time
@@ -877,17 +881,26 @@ func (s *Server) Handler() http.Handler {
 	s.mu.Lock()
 	s.serving = true
 	s.mu.Unlock()
+	// Every answer has replyTime to be written, set before a handler takes
+	// s.mu: over HTTP/2, setting it waits on the connection, which must not
+	// hold up the coordinator. A handler that needs longer sets its own.
+	within := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			answerWithin(w, replyTime)
+			h(w, r)
+		}
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.handlePage)
-	mux.HandleFunc("GET /v1/config", s.handleConfig)
-	mux.HandleFunc("POST /v1/register", s.admit(s.handleRegister))
-	mux.HandleFunc("POST /v1/turn", s.admit(s.handleTurn))
-	mux.HandleFunc("POST /v1/heartbeat", s.admit(s.handleHeartbeat))
-	mux.HandleFunc("GET /v1/state", s.admit(s.handleState))
-	mux.HandleFunc("PUT /v1/contribution", s.admit(s.handleContribution))
-	mux.HandleFunc("GET /v1/status", s.handleStatus)
-	mux.HandleFunc("GET /v1/transcript", s.handleTranscript)
-	mux.HandleFunc("GET /v1/states/{index}", s.handleStates)
+	mux.HandleFunc("GET /{$}", within(s.handlePage))
+	mux.HandleFunc("GET /v1/config", within(s.handleConfig))
+	mux.HandleFunc("POST /v1/register", within(s.admit(s.handleRegister)))
+	mux.HandleFunc("POST /v1/turn", within(s.admit(s.handleTurn)))
+	mux.HandleFunc("POST /v1/heartbeat", within(s.admit(s.handleHeartbeat)))
+	mux.HandleFunc("GET /v1/state", within(s.admit(s.handleState)))
+	mux.HandleFunc("PUT /v1/contribution", within(s.admit(s.handleContribution)))
+	mux.HandleFunc("GET /v1/status", within(s.handleStatus))
+	mux.HandleFunc("GET /v1/transcript", within(s.handleTranscript))
+	mux.HandleFunc("GET /v1/states/{index}", within(s.handleStates))
 	return mux
 }
 
@@ -1538,7 +1551,10 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	tmp, hash, err := s.receive(w, r, t.deadline, prev.size)
-	answerWithin(w, time.Minute) // the upload took as long as it took; the answer gets its own time
+	// The upload took as long as it took; its check, about a minute at 2^18
+	// and longer for a large Phase 2, gets time of its own, which no write
+	// deadline cuts short, and the answer then its own (audit L8).
+	answerWithin(w, CheckTime)
 	if err != nil {
 		s.cfg.Log.Printf("%s's upload failed: %v", p.name, err)
 		var tooLarge *http.MaxBytesError
@@ -1614,6 +1630,7 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 	}
 	s.done[p.identity] = len(s.entries)
 	s.entries = append(s.entries, e)
+	s.transcriptJSON = nil
 	s.latest = state{index: e.Index, hash: hash, size: prev.size}
 	if fi, err := os.Stat(s.path(e.Index)); err == nil {
 		s.latest.size = fi.Size()
@@ -1632,7 +1649,15 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 // by deadline and no larger than a state of prevSize may grow in one
 // contribution, and returns the file and its sha256.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, deadline time.Time, prevSize int64) (string, [32]byte, error) {
-	if err := http.NewResponseController(w).SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return "", [32]byte{}, err
+	}
+	// Over HTTP/2, the server's WriteTimeout runs on a stream that is only
+	// reading, and reset every upload slower than it (audit L8). The write
+	// deadline comes replyTime after the read one, so an upload cut short
+	// is answered, and one that came in whole goes on to its check.
+	if err := rc.SetWriteDeadline(deadline.Add(replyTime)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return "", [32]byte{}, err
 	}
 	// A contribution is the size of the state it builds on, but for the
@@ -1721,6 +1746,7 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 	}
 	s.done[identity(e.Identity)] = len(s.entries)
 	s.entries = append(s.entries, e)
+	s.transcriptJSON = nil
 	s.latest = state{index: e.Index, hash: hash, size: prev.size}
 	if fi, err := os.Stat(s.path(e.Index)); err == nil {
 		s.latest.size = fi.Size()
@@ -1814,8 +1840,14 @@ func refusal(err error, paths ...string) string {
 	return msg
 }
 
-// answerWithin gives the answer to a request that ran long (an upload, then
-// its check) d to be written, whatever the server's WriteTimeout.
+// CheckTime is how long an upload's check may take before its answer is
+// written: room for the largest Phase 2. The participant's program waits
+// for the upload's answer that long, and a minute more.
+const CheckTime = 15 * time.Minute
+
+// answerWithin gives an answer d to be written from now, whatever the
+// server's WriteTimeout: within (replyTime) for most, an upload's check
+// its own (CheckTime), then its answer.
 func answerWithin(w http.ResponseWriter, d time.Duration) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d)) // not supported: no deadline to move
 }
@@ -1871,16 +1903,43 @@ func (s *Server) status() Status {
 	return st
 }
 
-// handleTranscript answers with every accepted contribution.
+// handleTranscript answers with every accepted contribution: the same
+// bytes for every request until the next is accepted. Encoded afresh each
+// time, each request held a copy of its own, and a stream whose reader
+// never opens its window held it until the answer's deadline: many such
+// streams ran the coordinator out of memory (audit M14).
 func (s *Server) handleTranscript(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
-	t := transcript.Transcript{Start: hex.EncodeToString(s.start.Hash[:]), Contributions: slices.Clone(s.entries)}
-	s.mu.Unlock()
-	if t.Contributions == nil {
-		t.Contributions = []transcript.Entry{}
+	if s.transcriptJSON == nil {
+		t := transcript.Transcript{Start: hex.EncodeToString(s.start.Hash[:]), Contributions: s.entries}
+		if t.Contributions == nil {
+			t.Contributions = []transcript.Entry{}
+		}
+		data, err := json.Marshal(t)
+		if err != nil {
+			s.mu.Unlock()
+			s.cfg.Log.Printf("encoding the transcript: %v", err)
+			s.fail(w, http.StatusInternalServerError, "the transcript is unavailable")
+			return
+		}
+		s.transcriptJSON = append(data, '\n')
 	}
-	s.reply(w, t)
+	data := s.transcriptJSON
+	s.mu.Unlock()
+	answerWithin(w, transcriptTime)
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(data); err != nil {
+		s.cfg.Log.Printf("writing the transcript: %v", err)
+	}
 }
+
+// replyTime and transcriptTime are how long an answer has to be written
+// (answerWithin): a reader stalled longer holds a stream for nothing
+// (audit M14). A state's download keeps a pace (sendFile) instead.
+var (
+	replyTime      = 30 * time.Second // a var for tests, which shorten it
+	transcriptTime = 2 * time.Minute
+)
 
 // publicDownloads bounds the public downloads of states (GET /v1/states/{i})
 // at once, from everywhere; a network address has one at a time (audit R-010).
