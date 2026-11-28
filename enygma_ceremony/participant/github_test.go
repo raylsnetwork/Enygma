@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"enygma_ceremony/coordinator"
 )
 
 // signInRig is a coordinator naming app for a GitHub phase, with notice,
@@ -199,5 +201,26 @@ func TestCoordinatorTextHidesCodes(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "ZXCV-BNMA") || !strings.Contains(out.String(), "Joined as [a code, hidden]") {
 		t.Errorf("the name joined under:\n%s", out.String())
+	}
+}
+
+// TestUploadWaitsForTheCheck (audit L8): the program waits for the upload's
+// answer as long as the coordinator may take to check it, and for every
+// other request's ReplyTimeout.
+func TestUploadWaitsForTheCheck(t *testing.T) {
+	c := &Client{HTTP: HTTPClient()}
+	header := func(cl *http.Client) time.Duration {
+		t.Helper()
+		pe, ok := cl.Transport.(plainErrors)
+		if !ok {
+			t.Fatalf("transport %T, want HTTPClient's, its errors plain", cl.Transport)
+		}
+		return pe.rt.(*http.Transport).ResponseHeaderTimeout
+	}
+	if got := header(c.uploadClient()); got < coordinator.CheckTime {
+		t.Fatalf("the upload waits %v for its answer, want at least coordinator.CheckTime", got)
+	}
+	if got := header(c.HTTP); got != ReplyTimeout {
+		t.Fatalf("other requests wait %v, want ReplyTimeout", got)
 	}
 }

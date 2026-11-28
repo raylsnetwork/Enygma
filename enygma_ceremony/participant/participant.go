@@ -317,9 +317,32 @@ func loopback(host string) bool {
 }
 
 // ReplyTimeout is how long a coordinator may take to start answering a
-// request: it checks an upload before it answers, which takes minutes for
-// the largest states.
+// request; the upload, which it answers once it has checked it, has
+// coordinator.CheckTime and a minute more (uploadClient).
 const ReplyTimeout = 5 * time.Minute
+
+// uploadClient is c.HTTP for the upload: the coordinator answers it once it
+// has checked the contribution, which it may take coordinator.CheckTime to
+// do, so the answer's headers are waited for that long and a minute more,
+// where every other request waits ReplyTimeout (audit L8).
+func (c *Client) uploadClient() *http.Client {
+	rt, wrapped := c.HTTP.Transport, false
+	if pe, ok := rt.(plainErrors); ok { // HTTPClient's
+		rt, wrapped = pe.rt, true
+	}
+	t, ok := rt.(*http.Transport)
+	if !ok || t.ResponseHeaderTimeout == 0 || t.ResponseHeaderTimeout >= coordinator.CheckTime+time.Minute {
+		return c.HTTP
+	}
+	t = t.Clone()
+	t.ResponseHeaderTimeout = coordinator.CheckTime + time.Minute
+	longer := *c.HTTP
+	longer.Transport = t
+	if wrapped {
+		longer.Transport = plainErrors{t}
+	}
+	return &longer
+}
 
 // HTTPClient is the HTTP client for a coordinator, as the ceremony program
 // uses it:
@@ -785,7 +808,7 @@ func (c *Client) upload(ctx context.Context, data []byte) (coordinator.Reply, er
 		return coordinator.Reply{}, err
 	}
 	req.ContentLength = total
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.uploadClient().Do(req)
 	if err != nil {
 		return coordinator.Reply{}, err
 	}
