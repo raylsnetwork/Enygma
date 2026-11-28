@@ -276,7 +276,10 @@ function renderTranscript(t) {
   const rows = t.contributions.slice().reverse().map(e => {
     const tr = document.createElement("tr");
     const idx = document.createElement("td"); idx.className = "num"; idx.textContent = e.index;
-    const who = document.createElement("td"); who.textContent = e.participant;
+    // A GitHub login, with the account's id: the account is the id, and a login can be renamed, and taken later (audit L17).
+    const id = typeof e.identity === "string" ? /^github:(\d+)$/.exec(e.identity) : null;
+    const gh = id ? ` (#${id[1]})` : "";
+    const who = document.createElement("td"); who.textContent = e.participant + gh;
     if ((e.identity || "").startsWith("github:")) {
       const b = document.createElement("span"); b.className = "badge github"; b.textContent = "GitHub";
       who.append(b);

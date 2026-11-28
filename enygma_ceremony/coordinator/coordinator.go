@@ -1046,7 +1046,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		account, err := s.githubUser(r.Context(), reg.GitHubToken)
 		switch {
 		case errors.Is(err, errGitHubTokenForm):
-			s.fail(w, http.StatusBadRequest, "want a GitHub token")
+			s.fail(w, http.StatusBadRequest, "want a GitHub OAuth app's token (gho_), as the ceremony's program signs in for")
 			return
 		case errors.Is(err, errGitHubToken):
 			s.fail(w, http.StatusUnauthorized, "GitHub did not accept the sign-in as one with this coordinator's app")

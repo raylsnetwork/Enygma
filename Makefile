@@ -11,12 +11,14 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-# CEREMONY_URL (ceremony-dist, below) is data, not code (audit M8): taken as
+# CEREMONY_URL and CEREMONY_GITHUB_APP (ceremony-dist, below) are data, not
+# code (audit M8): each taken as
 # written, never expanded. Here, before any $(shell ...): make 4.4 and later
 # export each command-line variable to $(shell ...) as they parse, expanding
 # a recursive one, so a value given on the command line would run as make
 # code before ceremony-dist's check.
 override CEREMONY_URL := $(value CEREMONY_URL)
+override CEREMONY_GITHUB_APP := $(value CEREMONY_GITHUB_APP)
 
 # go-ethereum needs CGo. Homebrew's clang on macOS points at an SDK path that
 # does not exist, so use Apple's clang there.
@@ -537,26 +539,32 @@ auctions-gnark: ## Start the auctions gnark proof server (keep running)
 #
 # CEREMONY_URL, taken as written (at the top), reaches the recipe only
 # through the environment, and is refused unless a plain https://host[:port].
+# CEREMONY_GITHUB_APP, the client ID of the ceremony's GitHub OAuth app, is
+# taken so too, and refused unless letters, digits, dots, dashes and
+# underscores: built in, it makes the program refuse a coordinator naming
+# another app (audit M4).
 CEREMONY_TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 CEREMONY_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' enygma_ceremony/go.mod)
 CEREMONY_ENV := GOENV=off GOFLAGS= GOWORK=off GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= GOFIPS140=off CGO_ENABLED=0
 
 ceremony-dist: export CEREMONY_URL := $(CEREMONY_URL)
+ceremony-dist: export CEREMONY_GITHUB_APP := $(CEREMONY_GITHUB_APP)
 ceremony-dist: ## Build the ceremony program for each OS and CPU into enygma_ceremony/dist, with SHA256SUMS and BUILD; CEREMONY_URL=https://host[:port] makes it join that coordinator when run
 	@[[ -z "$$CEREMONY_URL" || "$$CEREMONY_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$$ ]] || { echo "CEREMONY_URL is a plain https://host[:port], nothing else" >&2; exit 1; }
+	@[[ -z "$$CEREMONY_GITHUB_APP" || "$$CEREMONY_GITHUB_APP" =~ ^[A-Za-z0-9._-]{1,64}$$ ]] || { echo "CEREMONY_GITHUB_APP is a GitHub OAuth app's client ID: letters, digits, dots, dashes and underscores" >&2; exit 1; }
 	@test -n "$(CEREMONY_TOOLCHAIN)" || { echo "enygma_ceremony/go.mod pins no toolchain" >&2; exit 1; }
 	@rm -rf enygma_ceremony/dist
 	@mkdir -p enygma_ceremony/dist
 	@for target in $(CEREMONY_TARGETS); do \
 		os=$${target%/*}; arch=$${target#*/}; ext=; [ $$os = windows ] && ext=.exe; \
 		GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) $(CEREMONY_ENV) GOOS=$$os GOARCH=$$arch go build -C enygma_ceremony -trimpath \
-			-ldflags "-X main.defaultURL=$$CEREMONY_URL" -o dist/ceremony-$$os-$$arch$$ext ./cmd/ceremony || exit 1; \
+			-ldflags "-X main.defaultURL=$$CEREMONY_URL -X main.defaultGitHubApp=$$CEREMONY_GITHUB_APP" -o dist/ceremony-$$os-$$arch$$ext ./cmd/ceremony || exit 1; \
 	done
 	@printf '%s\n' \
 		"Built from commit $$(git rev-parse HEAD), in a clean clone with LF line endings (Go stamps the commit, and whether the tree had changes, into the program), with:" \
-		"  GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) $(CEREMONY_ENV) GOOS=<os> GOARCH=<arch> go build -C enygma_ceremony -trimpath -ldflags '-X main.defaultURL=$$CEREMONY_URL' -o dist/ceremony-<os>-<arch>[.exe] ./cmd/ceremony" \
+		"  GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) $(CEREMONY_ENV) GOOS=<os> GOARCH=<arch> go build -C enygma_ceremony -trimpath -ldflags '-X main.defaultURL=$$CEREMONY_URL -X main.defaultGitHubApp=$$CEREMONY_GITHUB_APP' -o dist/ceremony-<os>-<arch>[.exe] ./cmd/ceremony" \
 		"for each <os>/<arch> of: $(CEREMONY_TARGETS)" \
-		"or: make ceremony-dist CEREMONY_URL=$$CEREMONY_URL" \
+		"or: make ceremony-dist CEREMONY_URL=$$CEREMONY_URL CEREMONY_GITHUB_APP=$$CEREMONY_GITHUB_APP" \
 		"On Windows, clone with: git clone -c core.autocrlf=false" \
 		> enygma_ceremony/dist/BUILD
 	@cd enygma_ceremony/dist && shasum -a 256 ceremony-* | tee SHA256SUMS

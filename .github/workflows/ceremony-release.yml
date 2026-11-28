@@ -20,8 +20,10 @@
 #
 # Before pushing the tag:
 # - set the repository variable CEREMONY_URL to the coordinator's address, a
-#   plain https://host[:port]: the binaries join it when run with no command.
-#   No attestation covers it: the rebuild does.
+#   plain https://host[:port]: the binaries join it when run with no command;
+#   and, for a phase that signs in with GitHub, CEREMONY_GITHUB_APP to the
+#   ceremony's OAuth app's client ID: the binaries refuse a coordinator naming
+#   another. No attestation covers either: the rebuild does.
 # - turn on immutable releases (organization-enforced, if you can), so assets
 #   and tags cannot change once published; the notes can still be edited.
 # - protect refs/tags/ceremony-v* with a ruleset that restricts creation and
@@ -41,6 +43,7 @@ jobs:
       contents: read
     env:
       CEREMONY_URL: ${{ vars.CEREMONY_URL }}
+      CEREMONY_GITHUB_APP: ${{ vars.CEREMONY_GITHUB_APP }}
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

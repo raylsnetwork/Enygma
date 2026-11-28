@@ -27,9 +27,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/coordinator"
@@ -136,6 +138,11 @@ type Client struct {
 	// MaxState is the most to download as one state; ceremony.DefaultMaxState
 	// when zero. A coordinator sending more is refused before it is decoded.
 	MaxState int64
+	// GitHubApp is the client ID of the ceremony's GitHub OAuth app, as the
+	// release was built with it: a coordinator naming another for a GitHub
+	// phase is refused before anything is asked of GitHub (audit M4). Empty
+	// checks nothing, and the sign-in says to check the app's name.
+	GitHubApp string
 
 	cfg         coordinator.ClientConfig
 	made        []ceremony.Receipt // every contribution this run made, uploaded or not
@@ -182,14 +189,21 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 	if err := c.patiently(ctx, func() error { return c.call(ctx, http.MethodGet, "/v1/config", nil, &c.cfg) }); err != nil {
 		return Result{}, err
 	}
-	if c.cfg.Notice != "" {
-		fmt.Fprintf(c.Out, "Notice from the coordinator: %s\n", printable(c.cfg.Notice))
+	// A GitHub phase's notice comes after the sign-in, never beside its
+	// code, where a second code would look like the program's own (audit
+	// L16).
+	if c.cfg.Auth != coordinator.AuthGitHub {
+		c.notice()
 	}
 	if c.Heartbeat == 0 && c.cfg.Heartbeat > 0 {
 		// As often as the coordinator asks, within bounds (audit R-059).
 		c.Heartbeat = min(max(time.Duration(c.cfg.Heartbeat*float64(time.Second)), 10*time.Millisecond), time.Minute)
 	}
-	if err := c.join(ctx); err != nil {
+	err := c.join(ctx)
+	if c.cfg.Auth == coordinator.AuthGitHub {
+		c.notice() // after the sign-in, whatever came of it
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	// rejoined counts the times the coordinator forgot this participant
@@ -233,7 +247,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		case coordinator.Closed:
 			c.unheard()
 			if r.Notice != "" {
-				return Result{}, fmt.Errorf("%w (%s)", ErrClosed, printable(r.Notice))
+				return Result{}, fmt.Errorf("%w (%s)", ErrClosed, fromCoordinator(r.Notice))
 			}
 			return Result{}, ErrClosed
 		case coordinator.Queued:
@@ -268,7 +282,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 			}
 			return res, err
 		default:
-			return Result{}, fmt.Errorf("the coordinator answered %q", r.Status)
+			return Result{}, fmt.Errorf("the coordinator answered %q", fromCoordinator(r.Status))
 		}
 	}
 }
@@ -411,6 +425,50 @@ func (c *Client) waiting(r coordinator.Reply) {
 	}
 }
 
+// notice shows the coordinator's notice, as fromCoordinator shows it, and
+// says so when parts of it are hidden.
+func (c *Client) notice() {
+	if c.cfg.Notice == "" {
+		return
+	}
+	shown := fromCoordinator(c.cfg.Notice)
+	fmt.Fprintf(c.Out, "Notice from the coordinator: %s\n", shown)
+	if shown != printable(c.cfg.Notice) {
+		fmt.Fprintln(c.Out, "(Parts of it are hidden: they name a GitHub sign-in page or code, and this program takes none from a coordinator.)")
+	}
+}
+
+// fromCoordinator is text a coordinator chose (a notice, an error, a name),
+// as the program shows it: printable, with what names GitHub's sign-in page,
+// or looks like a sign-in code, hidden. This program takes no code from a
+// coordinator, and a coordinator could start a sign-in of its own, for an
+// app with access to the participant's repositories, and ask for that code
+// too (audit L16, M5). It is a filter, so best-effort: a code written some
+// other way passes.
+func fromCoordinator(s string) string {
+	s = devicePage.ReplaceAllString(printable(s), "[a GitHub sign-in page, hidden]")
+	return deviceCode.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.IndexFunc(m, unicode.IsLetter) < 0 {
+			return m // digits alone: a time or a year range, not a code
+		}
+		return "[a code, hidden]"
+	})
+}
+
+// clientID matches a GitHub OAuth app's client ID.
+var clientID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// devicePage matches GitHub's device sign-in page, with or without its
+// scheme and host.
+var devicePage = regexp.MustCompile(`(?i)(https?://)?(www\.)?(github\.com/)?login/device\S*`)
+
+// deviceCode matches what looks like a GitHub device-flow code: two
+// groups of four capitals or digits, joined by a dash of any kind
+// (WDJB-MJHT); fromCoordinator hides those holding a letter. Ordinary
+// words, in lower case, do not match; nor does a code written in lower
+// case, or without its dash.
+var deviceCode = regexp.MustCompile(`\b[A-Z0-9]{4}[-\x{2010}\x{2011}\x{2013}\x{2014}\x{2212}][A-Z0-9]{4}\b`)
+
 // join gets the session token the coordinator will know this participant by.
 func (c *Client) join(ctx context.Context) error {
 	switch c.cfg.Auth {
@@ -420,6 +478,15 @@ func (c *Client) join(ctx context.Context) error {
 		}
 		return c.register(ctx, coordinator.Registration{Name: c.Name})
 	case coordinator.AuthGitHub:
+		// A client ID is letters, digits, dots, dashes and underscores: one
+		// that is anything else is no app's, and could carry a message.
+		if !clientID.MatchString(c.cfg.GitHubClientID) {
+			return errors.New("the coordinator names no GitHub app a sign-in could be for: stopping, with nothing asked of GitHub")
+		}
+		if c.GitHubApp != "" && c.cfg.GitHubClientID != c.GitHubApp {
+			return fmt.Errorf("the coordinator signs in with the GitHub app %s, not %s, the ceremony's, this program was built for: "+
+				"stopping, with nothing asked of GitHub (audit M4)", printable(c.cfg.GitHubClientID), printable(c.GitHubApp))
+		}
 		if c.githubToken == "" {
 			token, err := c.githubSignIn(ctx, c.cfg.GitHubClientID)
 			if err != nil {
@@ -429,7 +496,7 @@ func (c *Client) join(ctx context.Context) error {
 		}
 		return c.register(ctx, coordinator.Registration{GitHubToken: c.githubToken})
 	}
-	return fmt.Errorf("the coordinator admits participants by %q, which this program does not know: is it out of date?", c.cfg.Auth)
+	return fmt.Errorf("the coordinator admits participants by %q, which this program does not know: is it out of date?", fromCoordinator(string(c.cfg.Auth)))
 }
 
 // register registers with the coordinator, waiting while it takes no more
@@ -456,7 +523,7 @@ func (c *Client) register(ctx context.Context, reg coordinator.Registration) err
 			return fmt.Errorf("joining: %w", err)
 		}
 		c.session = s.Token
-		name := printable(s.Participant)
+		name := fromCoordinator(s.Participant)
 		fmt.Fprintf(c.Out, "Joined as %s.\n", name)
 		c.event(Event{Stage: StageJoined, Name: name})
 		return nil
@@ -882,7 +949,7 @@ func replyError(code int, data []byte, retryAfter string) error {
 	if json.Unmarshal(data, &body) != nil || body.Error == "" {
 		body.Error = strings.TrimSpace(string(data))
 	}
-	body.Error = printable(body.Error)
+	body.Error = fromCoordinator(body.Error)
 	switch code {
 	case http.StatusConflict:
 		return fmt.Errorf("%w: %s", errTurnLost, body.Error)
@@ -918,7 +985,7 @@ func parseHash(s string) ([32]byte, error) {
 	var h [32]byte
 	b, err := hex.DecodeString(s)
 	if err != nil || len(b) != len(h) {
-		return h, fmt.Errorf("the coordinator sent %q for a sha256", s)
+		return h, fmt.Errorf("the coordinator sent %q for a sha256", fromCoordinator(s))
 	}
 	copy(h[:], b)
 	return h, nil

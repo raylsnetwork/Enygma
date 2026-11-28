@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"enygma_ceremony/internal/termsafe"
@@ -27,8 +28,9 @@ var (
 	// this coordinator's app.
 	errGitHubToken = errors.New("GitHub did not accept the token")
 	// errGitHubTokenForm is a token that cannot be one: not printable ASCII,
-	// or too long (audit R-049).
-	errGitHubTokenForm = errors.New("not a GitHub token")
+	// or too long (audit R-049), or not an OAuth app's (gho_), the only
+	// kind a ceremony takes (audit M4).
+	errGitHubTokenForm = errors.New("not a GitHub OAuth app's token")
 	// errGitHubBusy is GitHub asked as often as githubLookups allows.
 	errGitHubBusy = errors.New("too many GitHub sign-ins at once")
 )
@@ -59,6 +61,12 @@ func (s *Server) githubUser(ctx context.Context, token string) (githubAccount, e
 		if token[i] < 0x21 || token[i] > 0x7e {
 			return githubAccount{}, errGitHubTokenForm
 		}
+	}
+	// A GitHub App's token (ghu_) carries account permissions no scope
+	// shows, and is refused before GitHub is asked, so it costs none of the
+	// lookups (audit M4, M6).
+	if !strings.HasPrefix(token, "gho_") {
+		return githubAccount{}, errGitHubTokenForm
 	}
 	if !s.githubLookup(s.cfg.now()) {
 		return githubAccount{}, errGitHubBusy
@@ -122,9 +130,22 @@ func (s *Server) githubOurs(ctx context.Context, token string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	// Read to its end, so the connection to GitHub serves the next lookup.
+	defer func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)) }()
 	switch resp.StatusCode {
 	case http.StatusOK:
+		// The app's own, and opening nothing: a token with scopes, or one
+		// of an installation, is not one a ceremony asks for (audit M4).
+		var check struct {
+			Scopes       []string        `json:"scopes"`
+			Installation json.RawMessage `json:"installation"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&check); err != nil {
+			return fmt.Errorf("GitHub's answer checking the token: %w", err)
+		}
+		if len(check.Scopes) > 0 || (len(check.Installation) > 0 && string(check.Installation) != "null") {
+			return errGitHubToken
+		}
 		return nil
 	case http.StatusNotFound, http.StatusUnprocessableEntity: // not a token of this app
 		return errGitHubToken

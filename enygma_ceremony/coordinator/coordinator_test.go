@@ -818,7 +818,9 @@ const (
 
 // fakeGitHub answers GitHub's /user for the accounts it knows, by token, and
 // GitHub's "check a token" for testClientID: every token it knows is the
-// app's, but those starting "other-app-", which are another app's.
+// app's, but those starting "gho_other-app-", which are another app's; it
+// says one starting "gho_scoped-" carries a scope, and one starting
+// "gho_installed-" is an installation's.
 func fakeGitHub(t *testing.T, accounts map[string]githubAccount) string {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/applications/"+testClientID+"/token" {
@@ -834,11 +836,20 @@ func fakeGitHub(t *testing.T, accounts map[string]githubAccount) string {
 				http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
 				return
 			}
-			if _, known := accounts[body.AccessToken]; !known || strings.HasPrefix(body.AccessToken, "other-app-") {
+			if _, known := accounts[body.AccessToken]; !known || strings.HasPrefix(body.AccessToken, "gho_other-app-") {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			fmt.Fprint(w, `{}`)
+			switch {
+			case strings.HasPrefix(body.AccessToken, "gho_scoped-"):
+				fmt.Fprint(w, `{"scopes":["repo"],"installation":null}`)
+			case strings.HasPrefix(body.AccessToken, "gho_installed-"):
+				fmt.Fprint(w, `{"scopes":[],"installation":{"id":1}}`)
+			case strings.HasPrefix(body.AccessToken, "gho_garbled-"):
+				fmt.Fprint(w, `not an answer`)
+			default:
+				fmt.Fprint(w, `{"scopes":[],"installation":null}`)
+			}
 			return
 		}
 		a, ok := accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
@@ -860,12 +871,16 @@ func fakeGitHub(t *testing.T, accounts map[string]githubAccount) string {
 func TestGitHubPhase(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	api := fakeGitHub(t, map[string]githubAccount{
-		"old-token":           {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
-		"young-token":         {Login: "newbie", ID: 99, Created: now.AddDate(0, 0, -3)},
-		"other-app-old-token": {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
-		"no-id-token":         {Login: "nobody", Created: now.AddDate(-5, 0, 0)},
-		"no-age-token":        {Login: "ageless", ID: 7},
-		"odd-login-token":     {Login: "octo‮cat", ID: 8, Created: now.AddDate(-5, 0, 0)},
+		"gho_old-token":           {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
+		"gho_young-token":         {Login: "newbie", ID: 99, Created: now.AddDate(0, 0, -3)},
+		"gho_other-app-old-token": {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
+		"gho_no-id-token":         {Login: "nobody", Created: now.AddDate(-5, 0, 0)},
+		"gho_no-age-token":        {Login: "ageless", ID: 7},
+		"gho_odd-login-token":     {Login: "octo‮cat", ID: 8, Created: now.AddDate(-5, 0, 0)},
+		"gho_scoped-token":        {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
+		"gho_installed-token":     {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
+		"gho_garbled-token":       {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
+		"ghu_app-token":           {Login: "octocat", ID: 583231, Created: now.AddDate(-5, 0, 0)},
 	})
 	github := func(t *testing.T) *harness {
 		return newHarness(t, Config{Auth: AuthGitHub, GitHubClientID: testClientID, GitHubClientSecret: testClientSecret,
@@ -874,7 +889,7 @@ func TestGitHubPhase(t *testing.T) {
 
 	t.Run("admits an account under its login, once", func(t *testing.T) {
 		h := github(t)
-		if s := h.register("octocat", Registration{GitHubToken: "old-token"}); s.Participant != "octocat" {
+		if s := h.register("octocat", Registration{GitHubToken: "gho_old-token"}); s.Participant != "octocat" {
 			t.Fatalf("registered as %q", s.Participant)
 		}
 		h.ask("octocat")
@@ -882,45 +897,67 @@ func TestGitHubPhase(t *testing.T) {
 		if e := h.transcript().Contributions[0]; e.Participant != "octocat" || e.Identity != "github:583231" {
 			t.Fatalf("entry %+v", e)
 		}
-		h.register("octocat", Registration{GitHubToken: "old-token"})
+		h.register("octocat", Registration{GitHubToken: "gho_old-token"})
 		if r := h.ask("octocat"); r.Status != Done {
 			t.Fatalf("octocat registering again: %+v, want done", r)
 		}
 	})
 	t.Run("remembers an account's contribution across a restart", func(t *testing.T) {
 		h := github(t)
-		h.register("octocat", Registration{GitHubToken: "old-token"})
+		h.register("octocat", Registration{GitHubToken: "gho_old-token"})
 		h.ask("octocat")
 		h.mustContribute("octocat")
 		h.restart()
-		h.register("octocat", Registration{GitHubToken: "old-token"})
+		h.register("octocat", Registration{GitHubToken: "gho_old-token"})
 		if r := h.ask("octocat"); r.Status != Done || r.Index != 1 {
 			t.Fatalf("octocat after a restart: %+v, want done with contribution 1", r)
 		}
 	})
 	t.Run("refuses a sign-in GitHub does not accept", func(t *testing.T) {
 		h := github(t)
-		if code, body := h.tryRegister("x", Registration{GitHubToken: "forged"}); code != http.StatusUnauthorized {
+		if code, body := h.tryRegister("x", Registration{GitHubToken: "gho_forged"}); code != http.StatusUnauthorized {
 			t.Fatalf("%d %s, want 401", code, body)
+		}
+	})
+	// Audit M4, M6: a GitHub App's token is refused before GitHub is asked,
+	// and costs none of the lookups.
+	t.Run("refuses a GitHub App's token unasked", func(t *testing.T) {
+		h := github(t)
+		if code, body := h.tryRegister("x", Registration{GitHubToken: "ghu_app-token"}); code != http.StatusBadRequest || !strings.Contains(string(body), "OAuth app's token") {
+			t.Fatalf("%d %s, want 400, saying what it takes", code, body)
+		}
+		h.srv.mu.Lock()
+		asked := h.srv.githubAsked
+		h.srv.mu.Unlock()
+		if asked != 0 {
+			t.Fatalf("%d GitHub lookups spent on a token refused unasked", asked)
 		}
 	})
 	t.Run("refuses an account younger than the minimum", func(t *testing.T) {
 		h := github(t)
-		if code, body := h.tryRegister("newbie", Registration{GitHubToken: "young-token"}); code != http.StatusForbidden {
+		if code, body := h.tryRegister("newbie", Registration{GitHubToken: "gho_young-token"}); code != http.StatusForbidden {
 			t.Fatalf("%d %s, want 403", code, body)
 		}
 	})
 	// Audit R-022: a token /user accepts may be any app's.
 	t.Run("refuses a token of another app", func(t *testing.T) {
 		h := github(t)
-		if code, body := h.tryRegister("x", Registration{GitHubToken: "other-app-old-token"}); code != http.StatusUnauthorized {
+		for _, token := range []string{"gho_scoped-token", "gho_installed-token"} { // audit M4
+			if code, body := h.tryRegister("x", Registration{GitHubToken: token}); code != http.StatusUnauthorized {
+				t.Errorf("%s: %d %s, want it refused: it opens more than a public profile", token, code, body)
+			}
+		}
+		if code, body := h.tryRegister("x", Registration{GitHubToken: "gho_garbled-token"}); code == http.StatusOK {
+			t.Errorf("a token GitHub's check answered unreadably: admitted, %s", body)
+		}
+		if code, body := h.tryRegister("x", Registration{GitHubToken: "gho_other-app-old-token"}); code != http.StatusUnauthorized {
 			t.Fatalf("%d %s, want 401", code, body)
 		}
 	})
 	// Audit R-047: an answer missing a field admits no one.
 	t.Run("refuses an answer without an id, a creation time, or a login that is a name", func(t *testing.T) {
 		h := github(t)
-		for _, token := range []string{"no-id-token", "no-age-token", "odd-login-token"} {
+		for _, token := range []string{"gho_no-id-token", "gho_no-age-token", "gho_odd-login-token"} {
 			if code, body := h.tryRegister("x", Registration{GitHubToken: token}); code != http.StatusBadGateway {
 				t.Errorf("%s: %d %s, want 502", token, code, body)
 			}

@@ -24,7 +24,7 @@ const usage = `usage: ceremony [<command> [flags]]
 
 participant
   (no command)                            join the ceremony this program was built for, and contribute
-  join        [-url URL] [-name NAME] [-mine SHA256]
+  join        [-url URL] [-github-app ID] [-name NAME] [-mine SHA256]
                                           join a coordinator, contribute on your turn, upload
   contribute  -in STATE -out STATE [-prev SHA256]
                                           add your randomness to a state handed to you by hand
@@ -73,6 +73,12 @@ coordinator
 //
 //	go build -ldflags "-X main.defaultURL=https://ceremony.example.org" ./cmd/ceremony
 var defaultURL string
+
+// defaultGitHubApp is the client ID of the ceremony's GitHub OAuth app, set
+// as defaultURL is (-X main.defaultGitHubApp=...): a coordinator whose GitHub
+// phase names another app is refused before anything is asked of GitHub
+// (audit M4).
+var defaultGitHubApp string
 
 func main() {
 	disableCoreDumps()

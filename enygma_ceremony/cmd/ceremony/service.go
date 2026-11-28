@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	neturl "net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -34,6 +35,7 @@ import (
 // participant runs, when their program was not built for the ceremony.
 func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
+	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
@@ -41,10 +43,11 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *url == "" || len(args) != 0 || *maxState < 1 {
 			return fmt.Errorf("%w: join takes -url, and a positive -max-state", errUsage)
 		}
-		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState}
+		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp}
 		if isTerminal(os.Stdin) {
 			c.AskName = askName(bufio.NewReader(os.Stdin), w)
 		}
+		fmt.Fprint(w, addressWarning(*url))
 		return joinAndReport(c, w)
 	}
 }
@@ -56,7 +59,7 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 func joinDefault(stdout, stderr io.Writer) int {
 	interactive := isTerminal(os.Stdin)
 	in := bufio.NewReader(os.Stdin)
-	c := &participant.Client{URL: defaultURL}
+	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp}
 	if interactive {
 		c.AskName = askName(in, stdout)
 	}
@@ -239,7 +242,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				missing = append(missing, h)
 				continue
 			}
-			fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q, accepted %s.\n", e.Index, h, e.Participant, e.At.Format(time.RFC3339))
+			fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q%s, accepted %s.\n", e.Index, h, e.Participant, githubID(e.Identity), e.At.Format(time.RFC3339))
 		}
 		if len(missing) > 0 {
 			return fmt.Errorf("not in the chain checked: %s", strings.Join(missing, ", "))
@@ -293,6 +296,49 @@ func phaseOf(start ceremony.Info) string {
 	return fmt.Sprintf("Phase 1 for circuits of up to %d constraints", start.N)
 }
 
+// addressWarning is a warning when url is not the coordinator this program
+// was built for: a server of another name could pass a participant's
+// GitHub sign-in on as theirs (audit L17).
+func addressWarning(url string) string {
+	if defaultURL == "" || sameAddress(url, defaultURL) {
+		return ""
+	}
+	return fmt.Sprintf("This program was built for the coordinator at %s, and you asked for %s: join only an address the ceremony announced.\n", defaultURL, url)
+}
+
+// sameAddress reports whether a and b name one coordinator, written with or
+// without https://, a trailing slash, or its default port, its host in any
+// case.
+func sameAddress(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.TrimSpace(s)
+		if !strings.Contains(s, "://") {
+			s = "https://" + s
+		}
+		u, err := neturl.Parse(s)
+		if err != nil {
+			return s
+		}
+		port := u.Port()
+		if port == "" || u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
+			port = ""
+		}
+		return strings.ToLower(u.Scheme+"://"+u.Hostname()+":"+port) + strings.TrimSuffix(u.EscapedPath(), "/")
+	}
+	return norm(a) == norm(b)
+}
+
+// githubID is ", GitHub account #<id>" for a GitHub identity, and nothing
+// for another: the account is its id, and a login can be renamed, and taken
+// by another account later (audit L17). The identity comes from the host
+// checked, so an id that is not all digits is shown as none.
+func githubID(identity string) string {
+	if id, ok := strings.CutPrefix(identity, "github:"); ok && id != "" && strings.Trim(id, "0123456789") == "" {
+		return ", GitHub account #" + id
+	}
+	return ""
+}
+
 // versionCmd prints the commit this program was built from.
 func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 	return func(args []string, w io.Writer) error {
@@ -306,6 +352,9 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 		fmt.Fprintf(w, "ceremony, commit %s\n", v)
 		if defaultURL != "" {
 			fmt.Fprintf(w, "built for the coordinator at %s\n", defaultURL)
+		}
+		if defaultGitHubApp != "" {
+			fmt.Fprintf(w, "built for the GitHub app %s\n", defaultGitHubApp)
 		}
 		return nil
 	}
