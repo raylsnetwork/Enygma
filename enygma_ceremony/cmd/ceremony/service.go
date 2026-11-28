@@ -416,7 +416,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	away := fs.Duration("away", 10*time.Minute, "how long a queued participant may go quiet and keep their place")
 	poll := fs.Duration("poll", 5*time.Second, "how often queued participants ask")
 	closeAt := fs.String("close-at", "", "when to stop handing out turns, RFC 3339 (2026-12-01T15:00:00Z); a phase closed at its time stays closed. "+
-		"The last turn may run -turn past it: announce a drand round at least -turn after it (ceremony beacon -close-at … -turn …)")
+		"The last turn may run -turn past it: announce the drand round ceremony beacon -close-at … -turn … names, and give it as -drand")
+	drandRound := fs.Uint64("drand", 0, "with -close-at, the drand quicknet round announced as the beacon: refused unless out after the close, a -turn and "+
+		coordinator.BeaconMargin.String()+" to check the last upload; the closed marker records it, and the seal takes no other")
 	srsIn := srsFlags(fs, false) // Phase 2: the SRS it started from, to check state-0 before serving (with -r1cs)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	notice := fs.String("notice", "", "a message for participants, shown on the page and by their program")
@@ -440,6 +442,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		switch {
 		case *maxPerAddress < 1, *maxPerNetwork < 1:
 			return fmt.Errorf("%w: -max-per-address and -max-per-network are at least 1 (-no-address-limit lifts the bounds)", errUsage)
+		case *turn <= 0: // zero would be the default of 60 minutes, which beacon does not know (audit I13)
+			return fmt.Errorf("%w: -turn is more than zero", errUsage)
+		case *drandRound != 0 && *closeAt == "":
+			return fmt.Errorf("%w: -drand takes -close-at, the close it is announced for", errUsage)
 		case *githubMinAge <= 0, *maxQueue < 1, *maxTurns < 1, *ipv6Prefix < 1, *ipv6Prefix > 128:
 			return fmt.Errorf("%w: -github-min-age, -max-queue and -max-turns are positive, and -ipv6-prefix from 1 to 128", errUsage)
 		case *maxContributions < 1, *maxContributionsPerAddress < 1, *minFreeMiB < 1, *maxSessions < 1:
@@ -545,7 +551,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
 			Turn: *turn, TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
-			CloseAt: closes, Notice: *notice, ReleaseURL: *releaseURL, Phase1: phase1, Log: logger,
+			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Phase1: phase1, Log: logger,
 		})
 		if err != nil {
 			return err
@@ -832,27 +838,38 @@ func toHTTPS(w http.ResponseWriter, r *http.Request) {
 
 // beacon prints the drand round to announce for a phase's close, or a
 // round's beacon. The last turn handed out before the close may run -turn
-// past it (audit R-031), so the round to announce is the first out at least
-// -turn after the close: no contribution can follow it.
+// past it (audit R-031), and its upload is checked after that, so the round
+// to announce is the first out strictly after the close plus -turn plus
+// coordinator.BeaconMargin (audit L12): no contribution can follow it, nor
+// be accepted after it. coordinate -drand takes it.
 func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 	closeAt := fs.String("close-at", "", "when the phase closes, RFC 3339 (2026-12-01T15:00:00Z): print the drand round to announce for it")
-	turn := fs.Duration("turn", 60*time.Minute, "the phase's -turn: the last turn handed out may run this long past the close")
+	turn := fs.Duration("turn", 60*time.Minute, "the phase's -turn, more than zero: the last turn handed out may run this long past the close")
 	round := fs.Uint64("round", 0, "a drand round: fetch it, check its signature, and print its randomness as the beacon")
 	return func(args []string, w io.Writer) error {
-		if (*closeAt == "") == (*round == 0) || len(args) != 0 || *turn < 0 {
-			return fmt.Errorf("%w: beacon takes -close-at (and -turn), or -round", errUsage)
+		// A zero -turn is coordinate's default of 60 minutes, not none: a
+		// round for no turn at all would come out during the last (audit I13).
+		if (*closeAt == "") == (*round == 0) || len(args) != 0 || *closeAt != "" && (*turn <= 0 || *turn > coordinator.MaxTurn) {
+			return fmt.Errorf("%w: beacon takes -close-at (and a -turn of more than zero, at most %s), or -round", errUsage, coordinator.MaxTurn)
 		}
 		if *closeAt != "" {
 			t, err := time.Parse(time.RFC3339, *closeAt)
 			if err != nil {
 				return fmt.Errorf("%w: -close-at: %v", errUsage, err)
 			}
-			r := drand.RoundAt(t.Add(*turn))
-			fmt.Fprintf(w, "drand quicknet round %d, out at %s: the first out at least %s after the close, once the last turn is over\n",
-				r, drand.Time(r).UTC().Format(time.RFC3339), *turn)
+			r, err := drand.RoundAt(t.Add(*turn + coordinator.BeaconMargin).Add(time.Nanosecond)) // strictly after
+			if err != nil {
+				return err
+			}
+			out, err := drand.Time(r)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "drand quicknet round %d, out at %s: the first out after the close, the last turn (%s), and %s to check its upload. "+
+				"Announce it, and pass it to coordinate as -drand.\n", r, out.UTC().Format(time.RFC3339), *turn, coordinator.BeaconMargin)
 			return nil
 		}
-		b, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays, *round)
+		b, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays(), *round)
 		if err != nil {
 			return err
 		}

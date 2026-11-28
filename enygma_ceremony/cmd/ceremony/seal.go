@@ -71,6 +71,8 @@ type chain struct {
 	head    string     // the sha256 of the last, as announced
 	include [][32]byte // receipts that must be among them (-include)
 	last    time.Time  // when the last was accepted, as its entry says; zero for files given by hand
+	closes  time.Time  // when the phase closed, as its closed marker says; zero when none
+	round   uint64     // the drand round the phase closed with, as its closed marker says; zero when none
 }
 
 // sealed is c as the library seals it: up to its head, with its receipts.
@@ -177,7 +179,11 @@ func loadChain(dir, head string, w io.Writer) (chain, error) {
 	if err != nil {
 		return chain{}, err
 	}
-	c := chain{head: head}
+	closes, round, err := coordinator.ClosedWith(dir)
+	if err != nil {
+		return chain{}, err
+	}
+	c := chain{head: head, closes: closes, round: round}
 	for _, e := range t.Contributions {
 		c.paths = append(c.paths, transcript.Path(dir, e.Index))
 		c.last = e.At
@@ -242,12 +248,17 @@ func (b *beaconChoice) usage() error {
 	return nil
 }
 
-// read returns the beacon, after a chain whose last contribution was
-// accepted at last (zero when unknown).
-func (b *beaconChoice) read(w io.Writer, last time.Time) (ceremony.Beacon, beaconRecord, error) {
+// read returns the beacon for c: after its last contribution, and, when
+// it closed with a drand round (its closed marker), that round and no
+// other, with the close the marker records.
+func (b *beaconChoice) read(w io.Writer, c chain) (ceremony.Beacon, beaconRecord, error) {
 	if err := b.usage(); err != nil {
 		return ceremony.Beacon{}, beaconRecord{}, err
 	}
+	if c.round != 0 && *b.round != c.round {
+		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("the phase closed with drand round %d as its beacon (its closed marker says so): seal with -drand %d", c.round, c.round)
+	}
+	last := c.last
 	if *b.round == 0 {
 		beacon, err := hex.DecodeString(*b.unverified)
 		if err != nil {
@@ -258,6 +269,10 @@ func (b *beaconChoice) read(w io.Writer, last time.Time) (ceremony.Beacon, beaco
 	closes, err := time.Parse(time.RFC3339, *b.closeAt)
 	if err != nil {
 		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("%w: -close-at: %v", errUsage, err)
+	}
+	if !c.closes.IsZero() && !closes.Equal(c.closes) {
+		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("the phase closed at %s (its closed marker says so), not %s: seal with -close-at %s",
+			c.closes.UTC().Format(time.RFC3339), closes.UTC().Format(time.RFC3339), c.closes.UTC().Format(time.RFC3339))
 	}
 	return drandBeacon(w, *b.round, closes, last)
 }
@@ -276,7 +291,10 @@ func unverifiedBeacon(w io.Writer, beacon []byte) (ceremony.Beacon, beaconRecord
 // a phase that closed at closes and whose last contribution was accepted at
 // last (zero when unknown): the round must come out after both.
 func drandBeacon(w io.Writer, round uint64, closes, last time.Time) (ceremony.Beacon, beaconRecord, error) {
-	out := drand.Time(round)
+	out, err := drand.Time(round)
+	if err != nil {
+		return ceremony.Beacon{}, beaconRecord{}, err
+	}
 	if !out.After(closes) {
 		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("drand round %d came out at %s, not after the close at %s: "+
 			"a beacon known before the close could have been chosen", round, out.UTC().Format(time.RFC3339), closes.UTC().Format(time.RFC3339))
@@ -285,7 +303,7 @@ func drandBeacon(w io.Writer, round uint64, closes, last time.Time) (ceremony.Be
 		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("drand round %d came out at %s, not after the last contribution, accepted at %s",
 			round, out.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339))
 	}
-	beacon, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays, round)
+	beacon, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays(), round)
 	if err != nil {
 		return ceremony.Beacon{}, beaconRecord{}, err
 	}

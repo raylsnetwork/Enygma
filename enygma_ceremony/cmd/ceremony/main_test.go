@@ -174,9 +174,27 @@ func TestVerify(t *testing.T) {
 // after the close, once the last turn is over (audit R-031), and a seal takes
 // its beacon one way, never both.
 func TestBeacon(t *testing.T) {
+	// Strictly after the close, the last turn and the margin to check its
+	// upload (audit L12): 15:05:00 is a round's time, so the next.
 	code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "60m")
-	if want := "drand quicknet round 34444612, out at 2026-12-01T15:00:00Z"; code != 0 || !strings.Contains(stdout, want) {
+	if want := "drand quicknet round 34444713, out at 2026-12-01T15:05:03Z"; code != 0 || !strings.Contains(stdout, want) {
 		t.Fatalf("beacon -close-at: exit %d\n%s%s\nwant %q", code, stdout, stderr, want)
+	}
+	// A zero -turn is no turn to beacon, but 60 minutes to coordinate (audit I13).
+	if code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "0"); code != 2 {
+		t.Fatalf("beacon -turn 0: exit %d, want 2\n%s%s", code, stdout, stderr)
+	}
+	// No round is out in 2400: quicknet's last is in 2315.
+	if code, stdout, stderr := runCommand("beacon", "-close-at", "2400-01-01T00:00:00Z", "-turn", "60m"); code != 1 || !strings.Contains(stderr, "no such round") {
+		t.Fatalf("beacon for a close in 2400: exit %d\n%s%s", code, stdout, stderr)
+	}
+	// coordinate refuses a round out before the last turn, and its check, can end.
+	dir := t.TempDir()
+	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
+		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runCommand("coordinate", "-dir", dir, "-insecure-http", "-close-at", "2026-12-01T14:00:00Z", "-drand", "34444612"); code != 1 || !strings.Contains(stderr, "announce a later round") {
+		t.Fatalf("coordinate -drand out at the end of the last turn: exit %d\n%s%s", code, stdout, stderr)
 	}
 	code, stdout, stderr = runCommand("phase1-seal", "-unverified-beacon", strings.Repeat("a5", 32), "-drand", "1000",
 		"-head", strings.Repeat("0", 64), "-out", "srs", "p1-1")
@@ -204,6 +222,9 @@ func TestCoordinateNeedsTLS(t *testing.T) {
 		{"coordinate", "-dir", dir, "-insecure-http", "-max-contributions", "0"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-min-free-mib", "-1"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-max-sessions", "0"},
+		// Audit I13, L12: a turn is more than zero, and a beacon round is for a close.
+		{"coordinate", "-dir", dir, "-insecure-http", "-turn", "0"},
+		{"coordinate", "-dir", dir, "-insecure-http", "-drand", "34444713"},
 	} {
 		if code, stdout, stderr := runCommand(args...); code != 2 {
 			t.Errorf("%s: exit %d, want 2\n%s%s", strings.Join(args, " "), code, stdout, stderr)
@@ -316,6 +337,24 @@ func TestSealBindings(t *testing.T) {
 		}
 		if record.Kind != "srs" || record.Head != head || record.Contributions != 2 || !record.Beacon.Unverified {
 			t.Fatalf("record %+v, want the SRS of 2 contributions to head %s, its beacon unverified", record, head)
+		}
+	})
+	// Audit L12: a phase that closed with a drand round takes that one alone.
+	t.Run("refuses another beacon than the round the phase closed with", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), []byte("2026-12-01T14:00:00Z\ndrand 34444713\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
+		if code != 1 || !strings.Contains(stderr, "seal with -drand 34444713") {
+			t.Fatalf("seal with another beacon than the round announced: exit %d\n%s%s", code, stdout, stderr)
+		}
+		// A marker it cannot read is no pin: the seal stops.
+		if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), []byte("2026-12-01T14:00:00Z\ndrand 12x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr = runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
+		if code != 1 || !strings.Contains(stderr, "names no drand round") {
+			t.Fatalf("seal of a phase whose marker names no round it can read: exit %d\n%s%s", code, stdout, stderr)
 		}
 	})
 }

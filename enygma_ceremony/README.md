@@ -286,16 +286,19 @@ in:
 
    So 2^18 = 262,144 serves all four.
 2. Pick when Phase 1 closes, and the beacon: a round of [drand](https://drand.love)'s quicknet
-   that comes out after the close and after the last turn can end, so nobody can know it while
-   contributing. The last turn handed out before the close may run `-turn` past it, so
-   `ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round at least that
-   long after the close. Announce both.
+   that comes out after the close and after the last turn can end, its upload checked, so nobody
+   can know it while contributing, or while the last contribution can still be refused. The last
+   turn handed out before the close may run `-turn` past it, and its check takes about a minute,
+   so `ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round out after
+   the close, a turn and 5 minutes more (audit L12). Announce both, and give the round to
+   `coordinate` as `-drand`: it refuses one too early, and records it at the close, so the seal
+   takes no other. `-turn` is more than zero, in both commands.
 3. Serve it:
 
    ```bash
    ceremony coordinate -dir p1 -auth open -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
-       -close-at 2026-12-08T15:00:00Z \
+       -close-at 2026-12-08T15:00:00Z -drand <R> \
        -notice "Phase 1 closes 8 Dec 15:00 UTC; the beacon is drand quicknet round <R>."
    ```
 
@@ -372,7 +375,9 @@ in:
      `ceremony append -dir <dir> -in <next> -name <their name>`, which checks it on top of the
      latest, writes it and its entry as an upload would be (`hand:<its sha256, cut short>` for
      identity), and prints the new head. It is the organizers' own step: it does not hold to
-     `-max-contributions` or `-min-free-mib`. Then
+     `-max-contributions` or `-min-free-mib`; but it refuses once the phase's beacon round
+     (`-drand`) is within 5 minutes of coming out, as no seal could then take the chain: the
+     rescue is done before, or the phase is run again. Then
      **announce the head at once, before the beacon round is out:** the seal takes it, and
      refuses a chain that does not end there, so no contribution can be added after the beacon is
      known, nor any left off the end. The phase stays closed: the directory records it
@@ -422,7 +427,8 @@ in:
    ```
 
    `-include` refuses a chain without every receipt given, and the record lists them. This
-   refuses round R unless it came out after the close and after the last contribution, then
+   refuses round R unless it came out after the close and after the last contribution, and is
+   the round the phase closed with (`<dir>/closed`, when `coordinate` was given `-drand`), then
    fetches it and checks its signature against quicknet's public key (pinned in `drand/`). It
    replays and checks every contribution up to the head (about 45 s each at 2^18), and writes the
    SRS. The SRS carries what it was sealed from (the head, the number of contributions, the round,
