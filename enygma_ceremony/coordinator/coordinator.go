@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"enygma_ceremony/ceremony"
+	"enygma_ceremony/drand"
 	"enygma_ceremony/transcript"
 )
 
@@ -103,6 +104,12 @@ type Config struct {
 	// or /48, or many IPv4 addresses in one /24, and could otherwise queue
 	// ahead of everyone from each.
 	FairPrefix4, FairPrefix6 int
+	// DrandRound is the drand quicknet round announced as the phase's
+	// beacon (audit L12), with CloseAt: New refuses one out sooner than
+	// CloseAt plus Turn plus BeaconMargin, so every turn, its upload
+	// checked, ends before it; and the closed marker records it, for the
+	// seal to hold to. Zero when none was given.
+	DrandRound uint64
 	// Deny is the networks this phase takes no part from (Server.Deny
 	// changes it while serving): an operator who sees a network hold the
 	// queue denies it here when the firewall cannot, such as behind a proxy
@@ -415,6 +422,8 @@ func New(cfg Config) (_ *Server, err error) {
 		return nil, fmt.Errorf("coordinator: FairPrefix4 is %d, more bits than an IPv4 address has", cfg.FairPrefix4)
 	case cfg.FairPrefix6 > cfg.IPv6Prefix:
 		return nil, fmt.Errorf("coordinator: FairPrefix6 (%d) is narrower than IPv6Prefix (%d): turns are shared by networks no smaller than an address", cfg.FairPrefix6, cfg.IPv6Prefix)
+	case cfg.Turn > MaxTurn:
+		return nil, fmt.Errorf("coordinator: Turn (%s) is longer than %s", cfg.Turn, MaxTurn)
 	case cfg.UploadWithin > cfg.Turn:
 		return nil, fmt.Errorf("coordinator: UploadWithin (%s) is longer than Turn (%s)", cfg.UploadWithin, cfg.Turn)
 	case cfg.TurnPresence < 2*cfg.Poll:
@@ -438,10 +447,27 @@ func New(cfg Config) (_ *Server, err error) {
 	default:
 		return nil, fmt.Errorf("coordinator: Auth is %q, want %s or %s", cfg.Auth, AuthOpen, AuthGitHub)
 	}
+	if cfg.DrandRound != 0 && cfg.CloseAt.IsZero() {
+		return nil, errors.New("coordinator: DrandRound, the beacon's round, takes CloseAt, the close it is announced for")
+	}
 	if cfg.ReleaseURL != "" {
 		// The page makes it a link: an https address, nothing else.
 		if u, err := url.Parse(cfg.ReleaseURL); err != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, fmt.Errorf("coordinator: ReleaseURL %q is not an https address", cfg.ReleaseURL)
+		}
+	}
+	if cfg.DrandRound != 0 {
+		beaconAt, err := drand.Time(cfg.DrandRound)
+		if err != nil {
+			return nil, fmt.Errorf("coordinator: DrandRound: %w", err)
+		}
+		// No turn is handed out after the close, so the last ends by
+		// CloseAt plus Turn, and its upload is checked within BeaconMargin
+		// (audit L12): every contribution is settled before the round is out.
+		if earliest := cfg.CloseAt.Add(cfg.Turn + BeaconMargin); !beaconAt.After(earliest) {
+			return nil, fmt.Errorf("coordinator: drand round %d is out at %s, not after the close plus a turn plus %s (%s): "+
+				"the last turn could end as the beacon is known; announce a later round (ceremony beacon -close-at -turn)",
+				cfg.DrandRound, beaconAt.UTC().Format(time.RFC3339), BeaconMargin, earliest.UTC().Format(time.RFC3339))
 		}
 	}
 	s := &Server{
@@ -483,10 +509,18 @@ func New(cfg Config) (_ *Server, err error) {
 	if got := hex.EncodeToString(s.latest.hash[:]); got != t.Latest() {
 		return nil, fmt.Errorf("%s has sha256 %s, its entry says %s", s.path(s.latest.index), got, t.Latest())
 	}
-	// A phase closed at its time stays closed (ClosedFile).
+	// A phase closed at its time stays closed (ClosedFile), with the round
+	// it closed with.
 	switch _, err := os.Stat(filepath.Join(cfg.Dir, ClosedFile)); {
 	case err == nil:
 		s.closed = true
+		_, round, err := ClosedWith(cfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.DrandRound != 0 && round != 0 && cfg.DrandRound != round {
+			return nil, fmt.Errorf("coordinator: the phase closed with drand round %d as its beacon (%s), not %d", round, ClosedFile, cfg.DrandRound)
+		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	}
@@ -573,6 +607,44 @@ func unlockDir(f *os.File) {
 	}
 }
 
+// MaxTurn is the longest turn: a day, room for any laptop, and short
+// enough that a turn and BeaconMargin added never overflow.
+const MaxTurn = 24 * time.Hour
+
+// BeaconMargin is how long before the announced drand round (Config.
+// DrandRound) every turn ends, its upload checked: the check of a large
+// upload takes about a minute, and the rest is room for clocks that differ
+// (audit L12). The beacon command names a round past it.
+const BeaconMargin = 5 * time.Minute
+
+// ClosedWith is when the phase in dir closed, and the drand round it closed
+// with, as its closed marker records them (ClosedFile, Config.DrandRound):
+// zero when it has no marker, or one naming no round. The seal holds to
+// both.
+func ClosedWith(dir string) (closes time.Time, round uint64, err error) {
+	path := filepath.Join(dir, ClosedFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, 0, nil
+	}
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	lines := strings.Split(string(data), "\n")
+	if closes, err = time.Parse(time.RFC3339, strings.TrimSpace(lines[0])); err != nil {
+		return time.Time{}, 0, fmt.Errorf("%s names no close: %q", path, lines[0])
+	}
+	for _, line := range lines[1:] {
+		if r, ok := strings.CutPrefix(line, "drand "); ok {
+			round, err = strconv.ParseUint(strings.TrimSpace(r), 10, 64)
+			if err != nil || round == 0 {
+				return time.Time{}, 0, fmt.Errorf("%s names no drand round: %q", path, line)
+			}
+		}
+	}
+	return closes, round, nil
+}
+
 // ClosedFile, in a phase's directory, marks a phase that has closed at its
 // scheduled time (Config.CloseAt): a coordinator started on it again serves
 // it closed, whatever its own CloseAt. An interrupted phase (Stop) is not
@@ -588,8 +660,12 @@ func (s *Server) advance(now time.Time) {
 		s.cfg.Log.Printf("closed, as scheduled: no new turns")
 		s.closed = true
 		mark := []byte(s.cfg.CloseAt.UTC().Format(time.RFC3339) + "\n")
+		if s.cfg.DrandRound != 0 {
+			mark = fmt.Appendf(mark, "drand %d\n", s.cfg.DrandRound)
+		}
 		if err := os.WriteFile(filepath.Join(s.cfg.Dir, ClosedFile), mark, 0o644); err != nil {
-			s.cfg.Log.Printf("marking the phase closed: %v", err)
+			// Without the marker the seal holds to no round: say so loudly.
+			s.cfg.Log.Printf("WARNING: marking the phase closed, with its beacon round: %v; the seal will not check -drand against it", err)
 		}
 	}
 	if t := s.turn; t != nil && !t.uploading {
@@ -1601,6 +1677,21 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 		return transcript.Entry{}, errors.New("the coordinator has released the directory")
 	case s.serving:
 		return transcript.Entry{}, errors.New("the coordinator is serving the phase: stop it first")
+	}
+	// A contribution added once the beacon round could be out would leave
+	// the phase unsealable: the seal takes only the round it closed with,
+	// and only one out after the last contribution (audit L12).
+	if _, round, err := ClosedWith(s.cfg.Dir); err != nil {
+		return transcript.Entry{}, err
+	} else if round != 0 {
+		out, err := drand.Time(round)
+		if err != nil {
+			return transcript.Entry{}, err
+		}
+		if !s.cfg.now().Add(BeaconMargin).Before(out) {
+			return transcript.Entry{}, fmt.Errorf("the phase closed with drand round %d as its beacon, out at %s: "+
+				"a contribution added now could not be sealed with it; announce nothing, and run the phase again", round, out.UTC().Format(time.RFC3339))
+		}
 	}
 	prev := s.latest
 	tmp, hash, err := copyIn(in, filepath.Join(s.cfg.Dir, "incoming"))

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
+
+	"enygma_ceremony/drand"
 )
 
 // TestAddressWarning (audit L17): a program built for a coordinator warns
@@ -51,5 +56,25 @@ func TestVersionNamesTheApp(t *testing.T) {
 	defaultGitHubApp = "Ov23.ceremony"
 	if code, stdout, stderr := runCommand("version"); code != 0 || !strings.Contains(stdout, "built for the GitHub app Ov23.ceremony") {
 		t.Fatalf("version: %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+// TestSealTakesTheRoundAnnounced (audit L12): a phase that closed with a
+// drand round, as its closed marker says, is sealed with that round alone.
+func TestSealTakesTheRoundAnnounced(t *testing.T) {
+	round, closeAt, unverified := uint64(456), "2026-12-01T14:00:00Z", ""
+	b := &beaconChoice{round: &round, closeAt: &closeAt, unverified: &unverified}
+	if _, _, err := b.read(io.Discard, chain{round: 123}); err == nil || !strings.Contains(err.Error(), "seal with -drand 123") {
+		t.Fatalf("another round than the one the phase closed with: %v, want it refused", err)
+	}
+	closed := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	if _, _, err := b.read(io.Discard, chain{round: 456, closes: closed}); err == nil || !strings.Contains(err.Error(), "seal with -close-at 2026-12-01T15:00:00Z") {
+		t.Fatalf("another close than the one the phase closed at: %v, want it refused", err)
+	}
+	// A round quicknet never has is refused before anything is fetched.
+	far := drand.MaxRound + 1
+	b.round = &far
+	if _, _, err := b.read(io.Discard, chain{}); !errors.Is(err, drand.ErrRound) {
+		t.Fatalf("a round past MaxRound: %v, want drand.ErrRound", err)
 	}
 }

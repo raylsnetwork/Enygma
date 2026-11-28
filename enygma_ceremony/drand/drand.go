@@ -16,7 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,38 +43,58 @@ const (
 // Period is the time between quicknet's rounds.
 const Period = 3 * time.Second
 
-// Relays are public HTTP relays of quicknet. Any one will do: each answer's
-// signature is checked against the pinned key.
-var Relays = []string{
+// relays are public HTTP relays of quicknet. Any one will do: each answer's
+// signature is checked against the pinned key. Unexported, so no code can
+// empty or change them (audit I11): Relays hands out a copy.
+var relays = []string{
 	"https://api.drand.sh",
 	"https://drand.cloudflare.com",
 	"https://api2.drand.sh",
 	"https://api3.drand.sh",
 }
 
+// Relays returns quicknet's public HTTP relays, for Fetch.
+func Relays() []string { return slices.Clone(relays) }
+
+// MaxRound is the last round whose offset from genesis a time.Duration
+// holds without overflow: out in the year 2315 (audit I12).
+const MaxRound = uint64(math.MaxInt64/int64(Period)) + 1
+
 var (
 	// ErrSignature is a signature that is not quicknet's of the round.
 	ErrSignature = errors.New("not quicknet's signature of the round")
 	// ErrNotYet is a round whose time has not come.
 	ErrNotYet = errors.New("round not out yet")
+	// ErrRound is a round quicknet never has: 0, or past MaxRound.
+	ErrRound = errors.New("no such round")
 )
 
-// Time returns when round is out.
-func Time(round uint64) time.Time {
-	return time.Unix(genesis, 0).Add(time.Duration(round-1) * Period)
+// Time returns when round is out: an error for round 0, which quicknet
+// never has, and for a round past MaxRound, whose time would overflow.
+func Time(round uint64) (time.Time, error) {
+	if round == 0 || round > MaxRound {
+		return time.Time{}, fmt.Errorf("%w: round %d, out of 1 to %d", ErrRound, round, MaxRound)
+	}
+	return time.Unix(genesis, 0).Add(time.Duration(round-1) * Period), nil
 }
 
 // RoundAt returns the first round out at or after t: the round to announce
-// for a beacon nobody can know before t.
-func RoundAt(t time.Time) uint64 {
+// for a beacon nobody can know before t. An error when that round is past
+// MaxRound.
+func RoundAt(t time.Time) (uint64, error) {
 	if !t.After(time.Unix(genesis, 0)) {
-		return 1
+		return 1, nil
 	}
-	r := uint64(t.Sub(time.Unix(genesis, 0))/Period) + 1 // the last round out by t
-	if Time(r).Before(t) {
+	d := t.Sub(time.Unix(genesis, 0)) // saturates, for a t past what a Duration holds
+	r := uint64(d/Period) + 1         // the last round out by t: at most MaxRound, as d is at most MaxInt64
+	at, _ := Time(r)
+	if at.Before(t) {
 		r++
+		if _, err := Time(r); err != nil {
+			return 0, err
+		}
 	}
-	return r
+	return r, nil
 }
 
 // groupKey is publicKey as a point.
@@ -124,8 +146,17 @@ func Verify(round uint64, sig []byte) ([32]byte, error) {
 // Fetch gets round from relays, in order, and returns its randomness from
 // the first answer whose signature Verify accepts.
 func Fetch(ctx context.Context, client *http.Client, relays []string, round uint64) ([32]byte, error) {
-	if due := Time(round); time.Now().Before(due) {
+	due, err := Time(round)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if time.Now().Before(due) {
 		return [32]byte{}, fmt.Errorf("%w: round %d is out at %s", ErrNotYet, round, due.UTC().Format(time.RFC3339))
+	}
+	// With no relay to ask, no answer was checked: never a zero beacon
+	// passed off as one (audit I11).
+	if len(relays) == 0 {
+		return [32]byte{}, errors.New("no drand relay to fetch the round from")
 	}
 	var errs []error
 	for _, relay := range relays {

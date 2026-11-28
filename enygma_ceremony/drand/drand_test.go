@@ -64,18 +64,69 @@ func TestVerify(t *testing.T) {
 // TestRoundAt: the round announced for a time is the first one out at or
 // after it, never one already out before it.
 func TestRoundAt(t *testing.T) {
-	at := Time(round)
-	if got := RoundAt(at); got != round {
+	must := func(at time.Time, err error) time.Time {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	round1 := func(r uint64, err error) uint64 {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	at := must(Time(round))
+	if got := round1(RoundAt(at)); got != round {
 		t.Errorf("RoundAt(round %d's time) = %d", round, got)
 	}
-	if got := RoundAt(at.Add(time.Nanosecond)); got != round+1 {
+	if got := round1(RoundAt(at.Add(time.Nanosecond))); got != round+1 {
 		t.Errorf("RoundAt(just after round %d) = %d, want %d", round, got, round+1)
 	}
-	if got := RoundAt(at.Add(-time.Nanosecond)); got != round {
+	if got := round1(RoundAt(at.Add(-time.Nanosecond))); got != round {
 		t.Errorf("RoundAt(just before round %d) = %d, want %d", round, got, round)
 	}
-	if got := RoundAt(Time(1).Add(-time.Hour)); got != 1 {
+	if got := round1(RoundAt(must(Time(1)).Add(-time.Hour))); got != 1 {
 		t.Errorf("RoundAt(before quicknet began) = %d, want 1", got)
+	}
+}
+
+// TestRoundRange (audit I12): rounds outside 1 to MaxRound have no time,
+// and the times of those within run in order to the last.
+func TestRoundRange(t *testing.T) {
+	for _, r := range []uint64{0, MaxRound + 1, 3074457346 + 1e9, ^uint64(0)} {
+		if at, err := Time(r); !errors.Is(err, ErrRound) {
+			t.Errorf("Time(%d) = %s, %v; want ErrRound", r, at, err)
+		}
+	}
+	last, err := Time(MaxRound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := Time(MaxRound - 1)
+	if err != nil || !before.Before(last) {
+		t.Fatalf("Time(MaxRound-1) = %s, %v; want before Time(MaxRound) = %s", before, err, last)
+	}
+	if r, err := RoundAt(last.Add(time.Nanosecond)); !errors.Is(err, ErrRound) {
+		t.Errorf("RoundAt(past the last round) = %d, %v; want ErrRound", r, err)
+	}
+	if _, err := Fetch(context.Background(), http.DefaultClient, []string{"http://127.0.0.1:1"}, 0); !errors.Is(err, ErrRound) {
+		t.Errorf("Fetch(round 0): %v, want ErrRound", err)
+	}
+}
+
+// TestFetchFromNoRelay (audit I11): with no relay, Fetch fails: it never
+// hands back a beacon nothing checked.
+func TestFetchFromNoRelay(t *testing.T) {
+	if b, err := Fetch(context.Background(), http.DefaultClient, nil, round); err == nil {
+		t.Fatalf("Fetch from no relay: %x, no error", b)
+	}
+	r := Relays()
+	r[0] = "changed"
+	if Relays()[0] == "changed" {
+		t.Fatal("Relays hands out the list itself, not a copy")
 	}
 }
 
@@ -134,7 +185,10 @@ func TestFetch(t *testing.T) {
 	})
 	t.Run("asks no relay for a round not out yet", func(t *testing.T) {
 		hits.Store(0)
-		future := RoundAt(time.Now().Add(time.Hour))
+		future, err := RoundAt(time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := Fetch(context.Background(), http.DefaultClient, []string{good}, future); !errors.Is(err, ErrNotYet) {
 			t.Fatalf("Fetch: %v, want %v", err, ErrNotYet)
 		}

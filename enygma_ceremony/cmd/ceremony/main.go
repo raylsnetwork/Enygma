@@ -262,7 +262,7 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		b, rec, err := beacon.read(w, c.last)
+		b, rec, err := beacon.read(w, c)
 		if err != nil {
 			return err
 		}
@@ -339,7 +339,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		b, rec, err := beacon.read(w, c.last)
+		b, rec, err := beacon.read(w, c)
 		if err != nil {
 			return err
 		}
