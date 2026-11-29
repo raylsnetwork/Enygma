@@ -129,7 +129,8 @@ comes at sealing.
 2. Phase 1: `ceremony phase1-seal -transcript <the phase dir, or your copy> -head <the head> -include <lined-up receipts>
    -drand R -close-at C -out phase1.srs`. Announce the SRS's sha256 beside the head and round.
 3. **Before any Phase 2 opens**, at least one party independent of the operator reseals Phase 1 from
-   the static copy with the announced head, round and close, and publishes the sha256 they got. It
+   the static copy with the announced head, round and close, and the published receipts of
+   contributors they trust (`-include`), and publishes the sha256 they got. It
    must be the announced one. A Phase 2 is only as sound as the SRS it starts from.
 4. Each Phase 2 starts from that SRS (`phase2-new … -srs phase1.srs -srs-sha256 <announced>`), is
    served with it (`coordinate -srs … -srs-sha256 … -r1cs …`), closes as above, and is sealed with
@@ -144,9 +145,10 @@ comes at sealing.
 
 1. Re-export the circuits at the announced commit and compare their R1CS sha256s with the
    announcement.
-2. Reseal Phase 1 yourself, from a static copy, with the announced head, round and close; compare
-   the SRS's sha256.
-3. Reseal each protocol's Phase 2 with your own SRS and R1CS files; compare every key's sha256, and
+2. Reseal Phase 1 yourself, from a static copy, with the announced head, round and close, and
+   `-include` the published receipts of contributors you trust; compare the SRS's sha256.
+3. Reseal each protocol's Phase 2 with your own SRS and R1CS files, and `-include` the receipts you
+   trust; compare every key's sha256, and
    `ceremony-seal.json`'s `srs_sha256`, with yours.
 4. `ceremony verify -static <copy> -dir <a new directory> -head <announced head> -key <announced
    key> -drand <announced round> -mine <receipts>` for the published receipt of every trusted

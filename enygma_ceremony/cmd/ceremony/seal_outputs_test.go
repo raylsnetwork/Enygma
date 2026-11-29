@@ -22,7 +22,7 @@ func TestSealChecksItsOutputsFirst(t *testing.T) {
 	if err := os.WriteFile(srs+".json", []byte(`{"kind":"srs"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, _, stderr := runCommand("phase1-seal", "-transcript", filepath.Join(dir, "no-transcript"), "-head", strings.Repeat("ab", 32),
+	code, _, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", filepath.Join(dir, "no-transcript"), "-head", strings.Repeat("ab", 32),
 		"-unverified-beacon", strings.Repeat("a5", 32), "-out", srs)
 	if code == 0 || !strings.Contains(stderr, "phase1.srs.json: an output is there already") {
 		t.Fatalf("phase1-seal with its record there: exit %d, %s; want it refused for the record, first", code, stderr)

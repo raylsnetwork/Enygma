@@ -107,6 +107,11 @@ func readApprovedSeal(path, pin, kind string) (sealRecord, error) {
 	if record.Kind != kind || record.Contributions < 1 || record.Beacon.Unverified || record.Beacon.DrandRound == 0 {
 		return sealRecord{}, fmt.Errorf("%s is not a contributed %s seal with a verified drand round", path, kind)
 	}
+	// A rehearsal's seal, or one that found no contributor lined up in its
+	// chain, is no production seal (the remediation review, §2).
+	if record.Rehearsal || len(record.Included) == 0 {
+		return sealRecord{}, fmt.Errorf("%s is a rehearsal's seal, or names no contributor lined up for the phase it sealed (included)", path)
+	}
 	return record, nil
 }
 

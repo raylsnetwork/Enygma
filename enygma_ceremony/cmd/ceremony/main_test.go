@@ -37,7 +37,7 @@ func TestCommandsRunACeremony(t *testing.T) {
 		func() []string { return []string{"contribute", "-in", p("p1-0"), "-out", p("p1-1")} },
 		func() []string { return []string{"check", "-prev", p("p1-0"), "-next", p("p1-1")} },
 		func() []string {
-			return []string{"phase1-seal", "-unverified-beacon", beacon, "-head", head("p1-1"), "-out", p("srs"), p("p1-1")}
+			return []string{"phase1-seal", "-rehearsal", "-unverified-beacon", beacon, "-head", head("p1-1"), "-out", p("srs"), p("p1-1")}
 		},
 		func() []string {
 			return []string{"phase2-new", "-ceremony", "test", "-srs", p("srs"), "-srs-sha256", head("srs"), "-rehearsal",
@@ -63,6 +63,9 @@ func TestCommandsRunACeremony(t *testing.T) {
 	}
 	if err := testcircuits.CheckKeys(p("keys"), p("r1cs")); err != nil {
 		t.Fatal(err)
+	}
+	if record := string(readFile(t, filepath.Join(p("keys"), phase2SealFile))); !strings.Contains(record, `"rehearsal": true`) {
+		t.Errorf("the record of a phase2-seal made with -rehearsal does not say so:\n%s", record)
 	}
 
 	t.Run("contribute prints the sha256 of the contribution it wrote", func(t *testing.T) {
@@ -163,11 +166,17 @@ func TestVerify(t *testing.T) {
 		}
 	}
 	mine := fmt.Sprintf("%x", sha256.Sum256(readFile(t, filepath.Join(dir, "state-2"))))
-	code, stdout, stderr := runCommand("verify", "-url", url, "-dir", t.TempDir(), "-mine", mine)
+	code, stdout, stderr := runCommand("verify", "-url", url, "-dir", t.TempDir(), "-head", mine, "-mine", mine)
 	if code != 0 || !strings.Contains(stdout, "OK: Phase 1 for circuits of up to 8 constraints: the start, and 2 contributions") || !strings.Contains(stdout, "Contribution 2 is sha256 "+mine) {
 		t.Fatalf("verify: exit %d\n%s%s", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand("verify", "-url", url, "-dir", t.TempDir(), "-mine", strings.Repeat("0", 64)); code != 1 {
+	// Found in a chain no head names, a receipt is found in the chain this
+	// host served: no verdict (the remediation review, other table).
+	code, stdout, stderr = runCommand("verify", "-url", url, "-dir", t.TempDir(), "-mine", mine)
+	if code != 1 || !strings.Contains(stdout, "Contribution 2 is sha256 "+mine) || !strings.Contains(stdout+stderr, "NOT VERIFIED: without -head") {
+		t.Fatalf("verify -mine without -head: exit %d, want 1\n%s%s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runCommand("verify", "-url", url, "-dir", t.TempDir(), "-head", mine, "-mine", strings.Repeat("0", 64)); code != 1 {
 		t.Fatalf("verify of a contribution nobody made: exit %d, want 1\n%s%s", code, stdout, stderr)
 	}
 }
@@ -199,7 +208,7 @@ func TestBeacon(t *testing.T) {
 	if code, stdout, stderr := runCommand("coordinate", "-dir", dir, "-insecure-http", "-close-at", "2026-12-01T14:00:00Z", "-drand", "34444612"); code != 1 || !strings.Contains(stderr, "announce a later round") {
 		t.Fatalf("coordinate -drand out at the end of the last turn: exit %d\n%s%s", code, stdout, stderr)
 	}
-	code, stdout, stderr = runCommand("phase1-seal", "-unverified-beacon", strings.Repeat("a5", 32), "-drand", "1000",
+	code, stdout, stderr = runCommand("phase1-seal", "-rehearsal", "-unverified-beacon", strings.Repeat("a5", 32), "-drand", "1000",
 		"-head", strings.Repeat("0", 64), "-out", "srs", "p1-1")
 	if code != 2 {
 		t.Fatalf("phase1-seal with -unverified-beacon and -drand: exit %d, want 2\n%s%s", code, stdout, stderr)
@@ -298,34 +307,34 @@ func TestSealBindings(t *testing.T) {
 
 	t.Run("refuses a chain that does not end at the announced head", func(t *testing.T) {
 		first := fmt.Sprintf("%x", sha256.Sum256(readFile(t, filepath.Join(dir, "state-1"))))
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", first, "-unverified-beacon", beacon, "-out", srs)
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", first, "-unverified-beacon", beacon, "-out", srs)
 		if code != 1 || !strings.Contains(stderr, "would leave contributions out") {
 			t.Fatalf("seal to a head short of the transcript's end: exit %d\n%s%s", code, stdout, stderr)
 		}
-		code, stdout, stderr = runCommand("phase1-seal", "-head", head, "-unverified-beacon", beacon, "-out", srs, filepath.Join(dir, "state-1"))
+		code, stdout, stderr = runCommand("phase1-seal", "-rehearsal", "-head", head, "-unverified-beacon", beacon, "-out", srs, filepath.Join(dir, "state-1"))
 		if code != 1 || !strings.Contains(stderr, "would leave contributions out") {
 			t.Fatalf("seal of files short of the head: exit %d\n%s%s", code, stdout, stderr)
 		}
 	})
 	t.Run("refuses a drand round out before the close", func(t *testing.T) {
 		closes := "2026-12-01T15:00:00Z"
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-drand", "34444611", "-close-at", closes, "-out", srs)
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-drand", "34444611", "-close-at", closes, "-out", srs)
 		if code != 1 || !strings.Contains(stderr, "not after the close") {
 			t.Fatalf("seal with a round out before the close: exit %d\n%s%s", code, stdout, stderr)
 		}
-		if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-drand", "34444612", "-out", srs); code != 2 {
+		if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-drand", "34444612", "-out", srs); code != 2 {
 			t.Fatalf("-drand without -close-at: exit %d, want 2\n%s%s", code, stdout, stderr)
 		}
 	})
 	t.Run("refuses a drand round out before the last contribution", func(t *testing.T) {
 		// The contributions above were accepted just now; this round came out in 2020.
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-drand", "2", "-close-at", "2020-01-01T00:00:00Z", "-out", srs)
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-drand", "2", "-close-at", "2020-01-01T00:00:00Z", "-out", srs)
 		if code != 1 || !strings.Contains(stderr, "not after the last contribution") {
 			t.Fatalf("seal with a round out before the last contribution: exit %d\n%s%s", code, stdout, stderr)
 		}
 	})
 	t.Run("seals the transcript to its head, and records it", func(t *testing.T) {
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
 		if code != 0 || !strings.Contains(stdout, "WARNING: -unverified-beacon") {
 			t.Fatalf("seal: exit %d\n%s%s", code, stdout, stderr)
 		}
@@ -348,7 +357,7 @@ func TestSealBindings(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), []byte("2026-12-01T14:00:00Z\ndrand 34444713\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
 		if code != 1 || !strings.Contains(stderr, "seal with -drand 34444713") {
 			t.Fatalf("seal with another beacon than the round announced: exit %d\n%s%s", code, stdout, stderr)
 		}
@@ -356,7 +365,7 @@ func TestSealBindings(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), []byte("2026-12-01T14:00:00Z\ndrand 12x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		code, stdout, stderr = runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
+		code, stdout, stderr = runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-unverified-beacon", beacon, "-out", srs)
 		if code != 1 || !strings.Contains(stderr, "names no drand round") {
 			t.Fatalf("seal of a phase whose marker names no round it can read: exit %d\n%s%s", code, stdout, stderr)
 		}

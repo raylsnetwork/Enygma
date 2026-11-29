@@ -130,6 +130,12 @@ func TestSignedAcceptances(t *testing.T) {
 		t.Fatalf("/v1/status: sign_key %q, drand_round %d (%v), want the key %s and its round", status.SignKey, status.DrandRound, err, pub)
 	}
 
+	// An acceptance found in a chain no head names is found in the chain
+	// this host served: no verdict.
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-key", pub, "-accepted", accepted); code != 1 ||
+		!strings.Contains(stdout+stderr, "NOT VERIFIED: without -head") {
+		t.Errorf("verify -accepted without -head: exit %d, want 1\n%s%s", code, stdout, stderr)
+	}
 	code, stdout, stderr = runCommand("verify", "-dir", dir, "-head", head, "-size", "8", "-key", pub, "-accepted", accepted, "-accepted", line)
 	if code != 0 || !strings.Contains(stdout, "each signed with the key "+pub) || strings.Count(stdout, "accepted and signed") != 2 {
 		t.Fatalf("verify -key -accepted: exit %d\n%s%s", code, stdout, stderr)
@@ -194,7 +200,7 @@ func TestSignedAcceptances(t *testing.T) {
 		}
 	}
 	// A signed chain seals only with the round it was run with.
-	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", filepath.Join(t.TempDir(), "srs")); code == 0 || !strings.Contains(stdout+stderr, "signed for drand round") {
+	if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", filepath.Join(t.TempDir(), "srs")); code == 0 || !strings.Contains(stdout+stderr, "signed for drand round") {
 		t.Errorf("phase1-seal of a signed chain with another beacon: exit %d\n%s%s", code, stdout, stderr)
 	}
 	key, err := readSigningKey(keyFile)
@@ -388,7 +394,7 @@ func TestAppendSigns(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := sha256Hex(t, filepath.Join(dir, "state-2"))
-	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-drand", fmt.Sprint(e2.Round), "-close-at", "2026-12-08T15:00:00Z",
+	if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-drand", fmt.Sprint(e2.Round), "-close-at", "2026-12-08T15:00:00Z",
 		"-out", filepath.Join(t.TempDir(), "srs")); code == 0 || !strings.Contains(stdout+stderr, "one run of a phase has one round") {
 		t.Fatalf("phase1-seal of a chain signed for two rounds: exit %d\n%s%s", code, stdout, stderr)
 	}
@@ -535,7 +541,7 @@ func TestSignedPhase2Join(t *testing.T) {
 		func() []string { return []string{"phase1-new", "-size", "64", "-out", p("p1-0")} },
 		func() []string { return []string{"contribute", "-in", p("p1-0"), "-out", p("p1-1")} },
 		func() []string {
-			return []string{"phase1-seal", "-unverified-beacon", beacon, "-head", sha256Hex(t, p("p1-1")), "-out", p("srs"), p("p1-1")}
+			return []string{"phase1-seal", "-rehearsal", "-unverified-beacon", beacon, "-head", sha256Hex(t, p("p1-1")), "-out", p("srs"), p("p1-1")}
 		},
 	} {
 		if code, stdout, stderr := runCommand(args()...); code != 0 {

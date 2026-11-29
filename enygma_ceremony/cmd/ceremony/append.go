@@ -73,7 +73,7 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal with their receipts:\n"+
 			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start), signFlags(e, signKey), sealCommand(start), *dir, e.SHA256)
+			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start, ""), signFlags(e, signKey), sealCommand(start, ""), *dir, e.SHA256)
 		if signKey != nil {
 			fmt.Fprintf(w, "Give %s their signed acceptance, to keep and check with (verify -accepted, ADR 0009):\n%s\n",
 				e.Participant, transcript.Acceptance{Phase: transcript.Phase(start), Entry: e}.Line())
