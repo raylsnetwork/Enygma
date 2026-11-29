@@ -23,7 +23,7 @@ func phase1Transcript(t *testing.T) (dir, srs, srsHash string) {
 			t.Fatalf("join: %d\n%s%s", code, stdout, stderr)
 		}
 	}
-	srs = filepath.Join(t.TempDir(), "phase1.srs")
+	srs = filepath.Join(t.TempDir(), "sealed", "phase1.srs") // sealed/ not made yet: the seal makes it first (audit I8)
 	head := sha256Hex(t, filepath.Join(dir, "state-2"))
 	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", srs); code != 0 {
 		t.Fatalf("phase1-seal: %d\n%s%s", code, stdout, stderr)
@@ -156,7 +156,13 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 			t.Fatalf("phase2-seal: exit %d\n%s%s", code, stdout, stderr)
 		}
 		var record struct {
-			SRS    string `json:"srs_sha256"`
+			SRS      string `json:"srs_sha256"`
+			Circuits []struct {
+				PK     string `json:"pk"`
+				PKHash string `json:"pk_sha256"`
+				VK     string `json:"vk"`
+				VKHash string `json:"vk_sha256"`
+			} `json:"circuits"`
 			Phase1 *struct {
 				Head          string `json:"head"`
 				Contributions uint32 `json:"contributions"`
@@ -169,6 +175,16 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		if record.SRS != srsHash || record.Phase1 == nil || record.Phase1.Head != sha256Hex(t, filepath.Join(p1, "state-2")) ||
 			record.Phase1.Contributions != 2 || !record.Phase1.Unverified {
 			t.Fatalf("the seal recorded SRS %s, Phase 1 %+v", record.SRS, record.Phase1)
+		}
+		// The record's keys are the keys written (audit I8: made from what
+		// the seal wrote, not read back).
+		if len(record.Circuits) == 0 {
+			t.Fatal("the seal recorded no circuits")
+		}
+		for _, c := range record.Circuits {
+			if c.PKHash != sha256Hex(t, filepath.Join(keys, c.PK)) || c.VKHash != sha256Hex(t, filepath.Join(keys, c.VK)) {
+				t.Fatalf("the seal recorded %s %s, %s %s: not the keys' sha256s", c.PK, c.PKHash, c.VK, c.VKHash)
+			}
 		}
 	})
 }

@@ -105,7 +105,9 @@ program at once, without showing what the certificate says.
    `ceremony-v1`. The `ceremony-release` workflow builds the program and publishes it as that tag's
    GitHub release (see "1. Release the participant program" below).
 2. On a server with a DNS name pointing at it (ports 80 and 443 open), with the program from that
-   release:
+   release. Ports below 1024 need the right to bind them: as an ordinary user, give the program
+   it once (`sudo setcap cap_net_bind_service=+ep ./ceremony-linux-amd64`), or run it as the
+   systemd service below. `phase1-new` makes `p1`:
 
    ```bash
    ./ceremony-linux-amd64 phase1-new -size 262144 -out p1/state-0
@@ -122,12 +124,17 @@ program at once, without showing what the certificate says.
 ### What the coordinator needs
 
 - **A machine:** a Linux VM with 2 vCPUs, 4 GB of memory and 20 GB of disk, reachable on a DNS
-  name with ports 80 and 443 open. It cannot run on a serverless host (Cloudflare Pages or
-  Workers, Lambda): it keeps the queue in memory, the transcript on disk, and needs about 600 MB
-  and 45 s of CPU to check each Phase 1 upload.
+  name with ports 80 and 443 open. The coordinator cannot run on a serverless host (Cloudflare
+  Pages or Workers, Lambda): it keeps the queue in memory, the transcript on disk, and needs
+  about 600 MB and 45 s of CPU to check each Phase 1 upload. `coordinate` and `append` run on
+  Linux, macOS, FreeBSD and DragonFly BSD, and refuse to run elsewhere (Windows): there they
+  could not lock a phase's directory, sync it to disk, or tell its free space. The participant's
+  program, `verify` and the seals run everywhere, the seals into a directory whose file system
+  takes hard links (not FAT or exFAT): they check that before their work.
 - **Disk:** 50 MB per Phase 1 contribution: 5 GB for 100 participants.
 - **Slow steps:** auctions' Phase 2 start and seal take about 5 minutes and 550 MB each. They
-  need not run on the server.
+  need not run on the server; but `coordinate`, given `-srs` and `-r1cs` to check a Phase 2's
+  start, checks it each time it starts, which takes as long.
 
 ### 1. Release the participant program
 
@@ -203,8 +210,8 @@ in:
     address the turn was given to and the one the contribution was uploaded from. The per-address
     count starts again when the coordinator restarts. Each contribution is a state file kept for
     the phase's life (50 MB at 2^18);
-  - no turn is given while the disk under `-dir` has less free space than another state plus
-    `-min-free-mib` (1024). The coordinator logs a warning, and turns resume once there is room;
+  - no turn is given while the disk under `-dir` has less free space than two states the size of
+    the latest plus `-min-free-mib` (1024). The coordinator logs a warning, and turns resume once there is room;
   - it keeps at most `-max-sessions` (10,000) registrations at once, one address at most 16 (or
     twice `-max-per-address`; `-no-address-limit` lifts it). Full, it forgets a registration
     that neither queued its participant nor holds the turn, rather than refuse everyone new: of
@@ -236,7 +243,8 @@ in:
     shows it. The participant's program waits as long as it is told, for up to two hours in
     all (it gives up on a coordinator it cannot reach after ten minutes);
   - anyone may download the transcript's states (`verify` does), 16 downloads at once and one per
-    network address. Each must keep up a pace of about 34 KiB/s. `verify` waits for a free slot.
+    network address. Each must keep up a pace of about 34 KiB/s. `verify` waits for a free slot:
+    it asks up to 20 times, waiting as the coordinator says between (a minute at most).
 
   A "network address" is an IPv4 address, or an IPv6 `/64` (`-ipv6-prefix`): one host is given a
   whole `/64`. The log names the address each registration, queueing, turn and contribution came
@@ -250,9 +258,10 @@ in:
   limits cannot be turned off by accident: `-max-per-address` and `-max-per-network` are at least
   1, and `-no-address-limit` lifts them and the per-address contribution limit, for a phase whose
   participants all come from one address.
-- **One coordinator to a phase.** `coordinate` locks `<dir>/.lock` (on Linux and macOS), and
-  refuses a directory another coordinator is serving. It syncs each accepted contribution, and
-  the directory, to disk before telling its participant it is in.
+- **One coordinator to a phase.** `coordinate` locks `<dir>/.lock`, and refuses a directory
+  another coordinator is serving. It syncs each accepted contribution, and the directory, to disk
+  before telling its participant it is in (on macOS, out of the drive's cache too). The states
+  and entries it writes are readable by anyone, to be published as they are.
 - **The GitHub sign-in needs an OAuth app.**
   1. Create one under Settings → Developer settings → OAuth Apps → New OAuth App (any homepage
      and callback URL), and tick **Enable Device Flow**.
@@ -427,8 +436,9 @@ in:
      phase and tell its participants, close it with `-close-at`: after an interrupt, their programs
      keep trying to reach the coordinator for 10 minutes before they give up.
    - **Restarts are safe:** the directory is the transcript, and participants' programs join
-     again by themselves. The queue, sessions and the hourly registration counts are in memory,
-     and start afresh.
+     again by themselves. The queue, sessions, the hourly registration counts, the turns given
+     without a contribution (`-max-turns`) and the contributions counted to each address are in
+     memory, and start afresh.
    - **The start is checked** before the phase is served: a Phase 1's `state-0` must be where every
      Phase 1 of its size starts. For a Phase 2, give `-srs` and `-r1cs` (as `phase2-seal` takes
      them) to check its start too.
@@ -441,6 +451,9 @@ in:
    After=network-online.target
 
    [Service]
+   # An account of its own, which owns /srv/ceremony (useradd --system ceremony), not root.
+   User=ceremony
+   Group=ceremony
    WorkingDirectory=/srv/ceremony
    ExecStart=/srv/ceremony/ceremony coordinate -dir p1 -acme-domain ceremony.example.org -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 -close-at 2026-12-08T15:00:00Z
    AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -470,7 +483,10 @@ in:
    replays and checks every contribution up to the head (about 45 s each at 2^18), and writes the
    SRS. The SRS carries what it was sealed from (the head, the number of contributions, the round,
    the close and the beacon), so its sha256 names that Phase 1, and so does every Phase 2 receipt
-   built on it. Beside it goes `phase1.srs.json`, the same as a record. The contributions can also
+   built on it. Beside it goes `phase1.srs.json`, the same as a record. A seal checks before its
+   work that neither is there already, and writes the record last, whole, as its mark that the
+   seal is done: an SRS or keys with no record beside them are from a seal that did not finish.
+   (`phase2-seal` likewise writes the keys, then `ceremony-seal.json`.) The contributions can also
    be given as files, in order, instead of `-transcript`, for a chain handed over by hand: the last
    must be the head. For tests and rehearsals only, `-unverified-beacon <hex>` takes a beacon
    nothing checks, says so loudly, and records it, in the SRS too.

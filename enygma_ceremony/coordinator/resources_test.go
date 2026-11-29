@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,37 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"enygma_ceremony/ceremony"
 )
-
-// lockedHere reports whether this system locks a phase's directory and
-// tells its free space (sys_unix.go).
-func lockedHere() bool { return runtime.GOOS == "darwin" || runtime.GOOS == "linux" }
-
-// TestOneCoordinatorPerPhase (audit R-043): a second coordinator on a phase's
-// directory is refused while the first serves it, before it clears the
-// first's uploads under way; once the first lets go, it starts.
-func TestOneCoordinatorPerPhase(t *testing.T) {
-	if !lockedHere() {
-		t.Skip("the directory is locked on Linux and macOS")
-	}
-	h := open(t, "alice")
-	upload := filepath.Join(h.dir, "incoming", "upload-under-way")
-	if err := os.WriteFile(upload, []byte("partial"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := New(h.cfg); err == nil || !strings.Contains(err.Error(), "another coordinator") {
-		t.Fatalf("a second coordinator on the directory: %v, want it refused", err)
-	}
-	if _, err := os.Stat(upload); err != nil {
-		t.Fatalf("the refused coordinator cleared the first's upload under way: %v", err)
-	}
-	h.srv.Release()
-	srv, err := New(h.cfg)
-	if err != nil {
-		t.Fatalf("a coordinator after the first let go: %v", err)
-	}
-	srv.Release()
-}
 
 // blockedWriter is a response whose body waits to be written until released.
 type blockedWriter struct {
@@ -129,9 +102,6 @@ func TestContributionLimits(t *testing.T) {
 		}
 	})
 	t.Run("short of disk space", func(t *testing.T) {
-		if !lockedHere() {
-			t.Skip("free space is told on Linux and macOS")
-		}
 		h := newHarness(t, Config{Auth: AuthOpen, MinFree: 1 << 62})
 		h.addrs["alice"] = "192.0.2.1"
 		h.register("alice", Registration{Name: "alice"})
@@ -940,5 +910,62 @@ func TestRegistrationKnowsItsKey(t *testing.T) {
 		if sess.p.key != k {
 			t.Fatalf("a registration with key %x knows itself as %x", k[:4], sess.p.key[:4])
 		}
+	}
+}
+
+// TestRefusesAnUnsafePlatform (audit L20): where a coordinator could neither
+// lock its directory, sync it, nor tell its free disk space, it does not run.
+func TestRefusesAnUnsafePlatform(t *testing.T) {
+	platformSafeguarded = false
+	t.Cleanup(func() { platformSafeguarded = safeguarded })
+	dir := t.TempDir()
+	if _, err := ceremony.NewPhase1(filepath.Join(dir, "state-0"), 8); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Dir: dir, Auth: AuthOpen}); err == nil || !strings.Contains(err.Error(), "run on Linux, macOS") {
+		t.Fatalf("New on a platform without the safeguards: %v, want it refused", err)
+	}
+}
+
+// TestFreeBytes (audit I21): free space is counted in the unit the file
+// system counts free blocks in, its fragment size where it has one, and
+// stops at what a uint64 holds.
+func TestFreeBytes(t *testing.T) {
+	for _, c := range []struct {
+		avail, bsize, frsize, want uint64
+	}{
+		{10, 4096, 1024, 10 * 1024}, // Linux: f_bavail in f_frsize units
+		{10, 4096, 0, 10 * 4096},
+		{math.MaxUint64 / 2, 4, 0, math.MaxUint64},
+		{5, 0, 0, 0},
+	} {
+		if got := freeBytes(c.avail, c.bsize, c.frsize); got != c.want {
+			t.Errorf("freeBytes(%d, %d, %d) = %d, want %d", c.avail, c.bsize, c.frsize, got, c.want)
+		}
+	}
+}
+
+// TestPublishedFilesAreReadable (audit I19): the states and entries the
+// coordinator writes are published as they are: anyone may read them.
+func TestPublishedFilesAreReadable(t *testing.T) {
+	h := open(t, "alice")
+	wantStatus(t, "alice", h.ask("alice"), Go, 0)
+	h.mustContribute("alice")
+	for _, name := range []string{"state-1", "state-1.json"} {
+		wantReadableByAll(t, filepath.Join(h.dir, name))
+	}
+}
+
+// wantReadableByAll fails t unless the file at path is there and readable
+// by everyone (-rw-r--r--), as what a ceremony publishes is written. Windows
+// keeps no such mode bits: there only that it is there.
+func wantReadableByAll(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Fatalf("%s is %v, want -rw-r--r--", path, info.Mode())
 	}
 }

@@ -149,7 +149,7 @@ func TestPhase2NamesArePlain(t *testing.T) {
 // coordinator chose: the parent reads the receipt's line whole.
 func TestChildReceiptHasNoNames(t *testing.T) {
 	srs, r1cs := sealedSRS(t)
-	start := filepath.Join(t.TempDir(), "p2-0")
+	start := filepath.Join(t.TempDir(), "p2", "state-0") // p2 not made yet: phase2-new makes it (audit I19)
 	if code, stdout, stderr := runCommand("phase2-new", "-ceremony", "retail", "-srs", srs, "-srs-sha256", sha256Hex(t, srs), "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic,Committed", "-out", start); code != 0 {
 		t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
 	}

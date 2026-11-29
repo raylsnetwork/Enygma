@@ -22,6 +22,7 @@ import (
 // verifies under the head append prints; append refuses what is no
 // contribution on top of the latest, and a directory a coordinator serves.
 func TestAppendCommand(t *testing.T) {
+	needsCoordinator(t)
 	dir, work := t.TempDir(), t.TempDir()
 	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
@@ -58,6 +59,7 @@ func TestAppendCommand(t *testing.T) {
 	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-size", "8", "-head", head, "-mine", head); code != 0 {
 		t.Fatalf("verify after append: exit %d\n%s%s", code, stdout, stderr)
 	}
+	wantReadableByAll(t, filepath.Join(dir, "state-1")) // published as it is (audit I19)
 	if code, stdout, stderr := runCommand("append", "-dir", dir, "-in", next, "-name", "Alice"); code != 1 {
 		t.Fatalf("append of what is no longer on top of the latest: exit %d, want 1\n%s%s", code, stdout, stderr)
 	}
@@ -67,6 +69,7 @@ func TestAppendCommand(t *testing.T) {
 // and SIGHUP re-reads it, without a restart; a file it cannot read keeps
 // the networks denied before.
 func TestDenyFile(t *testing.T) {
+	needsCoordinator(t)
 	dir := t.TempDir()
 	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
@@ -250,6 +253,7 @@ func TestInside(t *testing.T) {
 // for the last turn after an interrupt, ending that turn when its network
 // is denied.
 func TestSIGHUP(t *testing.T) {
+	needsCoordinator(t)
 	grace, notifyStop, notifyReload := readGrace, stopSignals, reloadSignals
 	readGrace = 100 * time.Millisecond
 	t.Cleanup(func() { readGrace, stopSignals, reloadSignals = grace, notifyStop, notifyReload })
@@ -328,5 +332,14 @@ func waitFor(t *testing.T, out *lockedBuffer, want string) {
 		if time.Now().After(deadline) {
 			t.Fatalf("coordinate never said %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// needsCoordinator skips a test that runs a coordinator where none runs
+// (coordinator.Supported), as on Windows.
+func needsCoordinator(t *testing.T) {
+	t.Helper()
+	if err := coordinator.Supported(); err != nil {
+		t.Skip(err)
 	}
 }

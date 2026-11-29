@@ -784,12 +784,29 @@ func TestPhase2StartsOnlyFromTheAnnouncedSRS(t *testing.T) {
 	if _, err := NewPhase2(f.path("p2-rehearsal"), "test", notRehearsal, f.circuits); !errors.Is(err, ErrSRS) {
 		t.Fatalf("NewPhase2 from a rehearsal's SRS, not told so: %v, want %v", err, ErrSRS)
 	}
-	phase1, err := SealPhase2(f.path("keys"), "test", announced, f.circuits, beaconB, chainOf(t, f.p2[1:]))
+	sealed, err := SealPhase2(f.path("keys"), "test", announced, f.circuits, beaconB, chainOf(t, f.p2[1:]))
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase1 := sealed.Phase1
 	if want := sha256.Sum256(readFile(t, f.p1[2])); phase1.Head != want || phase1.Contributions != 2 {
 		t.Fatalf("SealPhase2 reports %+v, want Phase 1's head %x", phase1, want)
+	}
+	// What it reports it wrote is what it wrote (audit I8: the record is
+	// made from these, not from reading the keys back).
+	if len(sealed.Keys) != len(f.circuits) {
+		t.Fatalf("SealPhase2 reports %d circuits' keys, want %d", len(sealed.Keys), len(f.circuits))
+	}
+	for i, c := range f.circuits {
+		k := sealed.Keys[i]
+		if k.R1CS != sha256.Sum256(readFile(t, c.R1CS)) ||
+			k.PK != sha256.Sum256(readFile(t, filepath.Join(f.path("keys"), c.PK))) ||
+			k.VK != sha256.Sum256(readFile(t, filepath.Join(f.path("keys"), c.VK))) {
+			t.Fatalf("%s: SealPhase2 reports %x, %x, %x, not its files' sha256s", c.Name, k.R1CS, k.PK, k.VK)
+		}
+		for _, key := range []string{c.PK, c.VK} {
+			wantReadableByAll(t, filepath.Join(f.path("keys"), key))
+		}
 	}
 	i, err := Inspect(f.p2[3])
 	if err != nil {
@@ -872,5 +889,19 @@ func TestSealHoldsTheChain(t *testing.T) {
 	included.Include = [][32]byte{sha256.Sum256(readFile(t, f.p1[1]))}
 	if _, err := SealPhase1(f.path("srs-included"), Beacon{Value: beaconA}, included); err != nil {
 		t.Fatalf("SealPhase1 told to include a contribution in the chain: %v", err)
+	}
+}
+
+// wantReadableByAll fails t unless the file at path is there and readable
+// by everyone (-rw-r--r--), as what a ceremony publishes is written. Windows
+// keeps no such mode bits: there only that it is there.
+func wantReadableByAll(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Fatalf("%s is %v, want -rw-r--r--", path, info.Mode())
 	}
 }

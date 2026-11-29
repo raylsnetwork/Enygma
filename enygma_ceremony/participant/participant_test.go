@@ -58,6 +58,9 @@ func (p *phase) restart(t *testing.T) {
 	if p.srv != nil {
 		p.srv.Release() // as the stopped process would
 	}
+	if err := coordinator.Supported(); err != nil {
+		t.Skip(err)
+	}
 	srv, err := coordinator.New(p.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +343,9 @@ func (p *phase) restartBlocked(t *testing.T) {
 	t.Helper()
 	if p.srv != nil {
 		p.srv.Release()
+	}
+	if err := coordinator.Supported(); err != nil {
+		t.Skip(err)
 	}
 	srv, err := coordinator.New(p.cfg)
 	if err != nil {

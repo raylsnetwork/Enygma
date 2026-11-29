@@ -102,6 +102,7 @@ func TestPerSource(t *testing.T) {
 // TestHSTSBehindAProxy (audit L21): behind a TLS proxy of the operator's
 // own, the coordinator's answers tell browsers to come back over HTTPS.
 func TestHSTSBehindAProxy(t *testing.T) {
+	needsCoordinator(t)
 	dir := t.TempDir()
 	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)

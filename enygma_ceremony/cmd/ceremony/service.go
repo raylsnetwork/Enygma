@@ -426,6 +426,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	cert := fs.String("tls-cert", "", "a TLS certificate, to serve HTTPS on -listen (with -tls-key)")
 	key := fs.String("tls-key", "", "the certificate's key")
 	return func(args []string, w io.Writer) error {
+		if err := supported(); err != nil { // before a Phase 2's start is checked, which takes minutes
+			return err
+		}
 		// SIGHUP re-reads -deny-file, so an operator denies a network that
 		// holds the queue without a restart, which would empty the queue
 		// (audit H3). It never stops the coordinator, from the first moment:
@@ -750,6 +753,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		return nil
 	}
 }
+
+// supported is coordinator.Supported, which coordinate and append ask
+// first: a test of the refusal sets it.
+var supported = coordinator.Supported
 
 // readGrace is how long coordinate answers, read-only, after its last turn,
 // for the program that made it to read the transcript back.

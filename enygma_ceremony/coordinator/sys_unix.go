@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build darwin || linux || freebsd || dragonfly
 
 package coordinator
 
@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 	"syscall"
 )
+
+// safeguarded: here a coordinator locks its directory, syncs it, and tells
+// its free disk space (New).
+const safeguarded = true
 
 // lockDir takes dir's lock (LockFile), or fails if another coordinator holds
 // it. The lock is the open file's: closing it, or the process ending, lets it go.
@@ -27,16 +31,6 @@ func lockDir(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// syncDir makes the names in dir, as renames left them, survive a crash.
-func syncDir(dir string) error {
-	f, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return syscall.Fsync(int(f.Fd()))
-}
-
 // freeSpace is the disk space under dir that this process may use; ok is
 // false when it cannot be told.
 func freeSpace(dir string) (free uint64, ok bool) {
@@ -44,5 +38,5 @@ func freeSpace(dir string) (free uint64, ok bool) {
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return 0, false
 	}
-	return uint64(st.Bavail) * uint64(st.Bsize), true
+	return freeBytes(uint64(max(st.Bavail, 0)), uint64(max(st.Bsize, 0)), fragmentSize(&st)), true
 }

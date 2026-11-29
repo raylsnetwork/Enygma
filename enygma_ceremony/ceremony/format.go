@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"enygma_ceremony/internal/durable"
 )
 
 // magic opens every state file; its last byte is the format version. Format
@@ -272,6 +274,9 @@ func writeNew(path string, fill func(io.Writer) error) (err error) {
 	if err != nil {
 		return err
 	}
+	// Readable by anyone, whatever the umask, where the file system lets
+	// it: a start and an SRS are published as they are (audit I19).
+	_ = durable.Readable(f)
 	defer func() {
 		if err != nil {
 			f.Close()
