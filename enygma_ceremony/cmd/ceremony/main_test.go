@@ -251,9 +251,11 @@ func TestCoordinateNeedsTLS(t *testing.T) {
 		{"coordinate", "-dir", dir, "-insecure-http", "-max-contributions", "0"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-min-free-mib", "-1"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-max-sessions", "0"},
-		// Audit I13, L12: a turn is more than zero, and a beacon round is for a close.
+		// Audit I13, L12: a turn is more than zero, a beacon round is for a
+		// close, and a close outside a rehearsal has its round.
 		{"coordinate", "-dir", dir, "-insecure-http", "-turn", "0"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-drand", "34444713"},
+		{"coordinate", "-dir", dir, "-insecure-http", "-close-at", "2030-01-01T00:00:00Z"},
 	} {
 		if code, stdout, stderr := runCommand(args...); code != 2 {
 			t.Errorf("%s: exit %d, want 2\n%s%s", strings.Join(args, " "), code, stdout, stderr)

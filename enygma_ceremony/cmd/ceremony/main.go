@@ -70,7 +70,7 @@ coordinator
   and close (-phase1-head, -phase1-drand, -phase1-close-at): the transcript is resealed.
   -rehearsal, for tests and rehearsals only, takes what only a rehearsal may: an SRS or a beacon
   nothing checks (-unverified-beacon HEX), a seal with no -include or of contributions given as
-  files (STATE...), a Phase 2 served with its start unchecked.
+  files (STATE...), a Phase 2 served with its start unchecked, a phase closing with no drand round.
 `
 
 // defaultURL is the coordinator this program joins when run with no

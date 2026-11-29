@@ -357,6 +357,14 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if len(missing) > 0 {
 			return fmt.Errorf("not in the chain checked: %s", strings.Join(missing, ", "))
 		}
+		// The seal holds the beacon round to be out after the last entry's
+		// time: a chain whose times it cannot hold to, it refuses, so verify
+		// says so before the head is announced; after the signatures and
+		// the acceptances, whose evidence a coordinator could otherwise keep
+		// from its reader by one entry's time.
+		if terr := entryTimes(t); terr != nil {
+			return fmt.Errorf("NOT VERIFIED: no seal takes this chain: %w", terr)
+		}
 		if err != nil {
 			return fmt.Errorf("NOT VERIFIED: %d contributions, each a valid step on top of the one before it, but %w", len(t.Contributions), err)
 		}
@@ -786,6 +794,12 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("%w: -turn is more than zero", errUsage)
 		case *drandRound != 0 && *closeAt == "":
 			return fmt.Errorf("%w: -drand takes -close-at, the close it is announced for", errUsage)
+		case *closeAt != "" && *drandRound == 0 && !*srsIn.rehearsal:
+			// A close with no round announced cuts no contribution off before
+			// a round, so a late check could settle the head after the one
+			// chosen (audit L12, rerun against the remediation).
+			return fmt.Errorf("%w: -close-at takes -drand, the beacon round announced for it, which ceremony beacon names "+
+				"(a rehearsal with no round: -rehearsal)", errUsage)
 		case *githubMinAge <= 0, *maxQueue < 1, *maxTurns < 1, *ipv6Prefix < 1, *ipv6Prefix > 128:
 			return fmt.Errorf("%w: -github-min-age, -max-queue and -max-turns are positive, and -ipv6-prefix from 1 to 128", errUsage)
 		case *maxContributions < 1, *maxContributionsPerAddress < 1, *minFreeMiB < 1, *maxSessions < 1:
@@ -909,6 +923,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		})
 		if err != nil {
 			return err
+		}
+		if *closeAt != "" && *drandRound == 0 {
+			fmt.Fprintln(w, "REHEARSAL: this phase closes with no drand round announced, so no contribution is cut off before one: fit for a rehearsal only.")
 		}
 		handler := c.Handler()
 		// Behind a proxy of the operator's own, the proxy serves participants

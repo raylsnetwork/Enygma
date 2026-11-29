@@ -242,6 +242,80 @@ func TestTurnGiven(t *testing.T) {
 	}
 }
 
+// TestSealHoldsToTheEntriesTimes (audit L12, rerun against the
+// remediation): the seal holds the beacon round to be out after the last
+// contribution, so it refuses a chain whose entries name no time, or times
+// out of order; and coordinate takes a close with its round, but for a
+// rehearsal.
+func TestSealHoldsToTheEntriesTimes(t *testing.T) {
+	needsCoordinator(t)
+	dir, _, _ := phase1Transcript(t)
+	head := sha256Hex(t, filepath.Join(dir, "state-2"))
+	seal := func() (int, string) {
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-key", "", "-transcript", dir, "-head", head,
+			"-unverified-beacon", strings.Repeat("a5", 32), "-out", filepath.Join(t.TempDir(), "srs"))
+		return code, stdout + stderr
+	}
+	entry := func(i int) map[string]any {
+		var e map[string]any
+		if err := json.Unmarshal(readFile(t, filepath.Join(dir, fmt.Sprintf("state-%d.json", i))), &e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	write := func(i int, e map[string]any) {
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("state-%d.json", i)), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := entry(1), entry(2)
+	for _, c := range []struct {
+		what string
+		at   any
+		want string
+	}{
+		{"no time", nil, "names no time it was accepted"},
+		{"a time before the one before it", "2000-01-01T00:00:00Z", "out of order"},
+	} {
+		e := entry(2)
+		if c.at == nil {
+			delete(e, "at")
+		} else {
+			e["at"] = c.at
+		}
+		write(2, e)
+		if code, out := seal(); code == 0 || !strings.Contains(out, c.want) {
+			t.Errorf("a seal of a chain whose last entry has %s: exit %d\n%s", c.what, code, out)
+		}
+		// verify says so first, before the head is announced.
+		if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", head, "-size", "8", "-key", ""); code == 0 ||
+			!strings.Contains(stdout+stderr, "no seal takes this chain") {
+			t.Errorf("verify -entries of a chain whose last entry has %s: exit %d\n%s%s", c.what, code, stdout, stderr)
+		}
+	}
+	write(1, first)
+	write(2, second)
+	if code, out := seal(); code != 0 {
+		t.Fatalf("a seal of the chain as it was: exit %d\n%s", code, out)
+	}
+	// coordinate: a close takes its round, but for a rehearsal (each run
+	// ends at the later usage error, -max-queue 0, so neither serves).
+	for _, c := range []struct {
+		extra []string
+		want  bool
+	}{{nil, true}, {[]string{"-rehearsal"}, false}} {
+		args := append([]string{"coordinate", "-dir", dir, "-insecure-http", "-close-at", "2030-01-01T00:00:00Z", "-max-queue", "0"}, c.extra...)
+		code, stdout, stderr := runCommand(args...)
+		if code != 2 || strings.Contains(stderr, "-close-at takes -drand") != c.want {
+			t.Errorf("%s: exit %d, a close's round asked for: %v, want %v\n%s%s", strings.Join(args, " "), code, !c.want, c.want, stdout, stderr)
+		}
+	}
+}
+
 // TestCloseAdvice: at its close or stop, coordinate says to announce the
 // head before the round, when it comes out and the time left; a stop, that
 // the phase carries on; the round out, that a head announced now binds

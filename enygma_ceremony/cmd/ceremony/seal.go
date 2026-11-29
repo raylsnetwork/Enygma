@@ -236,6 +236,9 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey) (chain, err
 	if err != nil {
 		return chain{}, err
 	}
+	if err := entryTimes(t); err != nil {
+		return chain{}, err
+	}
 	c := chain{head: head, closes: closes, round: round}
 	for _, e := range t.Contributions {
 		c.paths = append(c.paths, transcript.Path(dir, e.Index))
@@ -247,6 +250,25 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey) (chain, err
 		}
 	}
 	return checkChain(c, w)
+}
+
+// entryTimes checks each entry of t names the time it was accepted, none
+// before the one before it: the seal holds the beacon round to be out
+// after the last, and verify says so before the head is announced (audit
+// L12, rerun against the remediation).
+func entryTimes(t transcript.Transcript) error {
+	var last time.Time
+	for _, e := range t.Contributions {
+		switch {
+		case e.At.IsZero():
+			return fmt.Errorf("contribution %d's entry names no time it was accepted, which the beacon round must be out after", e.Index)
+		case e.At.Before(last):
+			return fmt.Errorf("contribution %d's entry says it was accepted at %s, before contribution %d's %s: out of order",
+				e.Index, e.At.UTC().Format(time.RFC3339Nano), e.Index-1, last.UTC().Format(time.RFC3339Nano))
+		}
+		last = e.At
+	}
+	return nil
 }
 
 // checkChain checks that c ends at its head.
@@ -417,7 +439,8 @@ func srsFlags(fs *flag.FlagSet, reseal bool) *srsChoice {
 		path:   fs.String("srs", "", "the SRS Phase 2 starts from, as phase1-seal wrote it"),
 		sha256: fs.String("srs-sha256", "", "the SRS's sha256, as announced: the SRS must be that file"),
 		rehearsal: fs.Bool("rehearsal", false, "a rehearsal, fit for nothing else: take an SRS sealed with a beacon not from drand; a seal also takes contributions as files, "+
-			"no -include and -unverified-beacon, and coordinate serves a Phase 2 whose start it cannot check (no -srs or -r1cs)"),
+			"no -include and -unverified-beacon, and coordinate serves a Phase 2 whose start it cannot check (no -srs or -r1cs), "+
+			"or closes with no drand round (-close-at with no -drand)"),
 	}
 	if reseal {
 		c.phase1 = fs.String("phase1", "", "in place of -srs-sha256: Phase 1's transcript directory, resealed as the SRS says it was sealed; the SRS must be that seal")

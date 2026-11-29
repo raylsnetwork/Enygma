@@ -142,3 +142,19 @@ func TestFailedEntrySyncLeavesNoEntry(t *testing.T) {
 		}
 	}
 }
+
+// TestEntriesStampedInOrder (audit L12): an entry is never stamped before
+// the one before it, though the clock go back, so the seal, which holds
+// the times in order, can take the chain.
+func TestEntriesStampedInOrder(t *testing.T) {
+	h := open(t, "alice", "bob")
+	wantStatus(t, "alice", h.ask("alice"), Go, 0)
+	h.mustContribute("alice")
+	first := h.transcript().Contributions[0].At
+	h.tick(-time.Hour) // the clock corrected back
+	wantStatus(t, "bob", h.ask("bob"), Go, 0)
+	h.mustContribute("bob")
+	if second := h.transcript().Contributions[1].At; second.Before(first) {
+		t.Fatalf("contribution 2 stamped %s, before contribution 1's %s", second, first)
+	}
+}
