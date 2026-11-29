@@ -67,9 +67,12 @@ its notice or its status: those come from the party the announcement is there to
    that is there (empty will do): a network can then be denied with a reload, which re-reads only
    a file it was started with.
 9. **Timing.** Choose the close C and the turn length T. `ceremony beacon -close-at C -turn T` names
-   the drand round R: the first out after the close, a turn and its check. Give `coordinate`
-   `-close-at C -turn T -drand R`, the same T: it checks R against its own `-turn`. R can be out
-   about 3 minutes after the head is printed (see the close, below); to leave more time, choose a
+   the drand round R: the first out after the close, a turn, 5 minutes to check the last upload
+   and 5 to announce the head. Give `coordinate`
+   `-close-at C -turn T -drand R`, the same T: it checks R against its own `-turn`, and keeps C, R
+   and T in the phase's directory, so a coordinator started again takes them where none is given,
+   and once the phase has a contribution, or has closed, refuses others. The last contribution is committed at
+   least 5 minutes before R (see the close, below); to leave more time, choose a
    later round than `beacon` names (quicknet gives one every 3 s, so 200 rounds more is 10
    minutes): `coordinate` refuses only one too early.
 10. **Announce, for Phase 1:** the domain size, C, T and R. **For each Phase 2, also:** the
@@ -90,10 +93,13 @@ its notice or its status: those come from the party the announcement is there to
 
 ## At the close: before announcing the head
 
-Round R can be out about 3 minutes after `coordinate` prints the head, when a turn ran until its
-end (R is 5 minutes after the last turn's end, and the head comes after its upload is checked and
-30 s more), unless you chose a later round (Timing, above), so this is quick; the full replay
-comes at sealing.
+No contribution is committed less than 5 minutes before round R is out (one checked later is
+refused, and not added), and `coordinate` prints the head within a minute of the last turn's end,
+or of the close, and at the latest at that cut-off, should a turn still be under way then (it
+cannot add its contribution), with the time R comes out and the time left; to leave more time, choose a later round (Timing, above). A
+head not announced before R binds nothing: should R be out first (`coordinate` says so), the
+close failed: announce nothing, and run the phase again, in a new directory from a new start,
+with a new round.
 
 1. `coordinate` closes at C, and prints "Closed after N contributions", the head, and the commands
    for this and the seal, with the values it knows filled in (the receipts, the round and the

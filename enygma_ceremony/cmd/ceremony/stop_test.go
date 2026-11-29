@@ -87,6 +87,67 @@ func TestCoordinateStops(t *testing.T) {
 	}
 }
 
+// TestCoordinateAfterTheRound: a closed phase served again once its beacon
+// round is out says, at its stop, that a head announced now binds nothing,
+// and to check the head only as one announced before; never to announce it
+// (the remediation review, §3).
+func TestCoordinateAfterTheRound(t *testing.T) {
+	needsCoordinator(t)
+	dir := t.TempDir()
+	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
+		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
+	}
+	round, err := drand.RoundAt(time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closes := time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339)
+	if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), fmt.Appendf(nil, "%s\ndrand %d\n", closes, round), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	signals := make(chan chan<- os.Signal, 1)
+	notify := stopSignals
+	stopSignals = func(c chan<- os.Signal) { signals <- c }
+	t.Cleanup(func() { stopSignals = notify })
+
+	var out lockedBuffer
+	exited := make(chan int, 1)
+	go func() {
+		exited <- run([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, &out, &out)
+	}()
+	select {
+	case interrupt := <-signals:
+		interrupt <- os.Interrupt
+	case code := <-exited:
+		t.Fatalf("coordinate exited %d before serving:\n%s", code, out.String())
+	}
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("coordinate: exit %d\n%s", code, out.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("coordinate did not stop:\n%s", out.String())
+	}
+	got := out.String()
+	for _, want := range []string{"a head announced now binds nothing", "If it was announced in time, check it all the same: find every contributor"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("coordinate printed\n%s\nwant %q in it", got, want)
+		}
+	}
+	if strings.Contains(got, "Announce the head now") || strings.Contains(got, "Before you announce it") {
+		t.Errorf("coordinate, its round out, says to announce the head:\n%s", got)
+	}
+}
+
 // register registers name with the coordinator at url and returns its session token.
 func register(t *testing.T, url, name string) string {
 	t.Helper()

@@ -186,10 +186,11 @@ func TestVerify(t *testing.T) {
 // its beacon one way, never both.
 func TestBeacon(t *testing.T) {
 	needsCoordinator(t)
-	// Strictly after the close, the last turn and the margin to check its
-	// upload (audit L12): 15:05:00 is a round's time, so the next.
+	// Strictly after the close, the last turn and the margins to check its
+	// upload and to announce the head (audit L12; the remediation review,
+	// §3): 15:10:00 is a round's time, so the next.
 	code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "60m")
-	if want := "drand quicknet round 34444713, out at 2026-12-01T15:05:03Z"; code != 0 || !strings.Contains(stdout, want) {
+	if want := "drand quicknet round 34444813, out at 2026-12-01T15:10:03Z"; code != 0 || !strings.Contains(stdout, want) {
 		t.Fatalf("beacon -close-at: exit %d\n%s%s\nwant %q", code, stdout, stderr, want)
 	}
 	// A zero -turn is no turn to beacon, but 60 minutes to coordinate (audit I13).

@@ -314,7 +314,7 @@ func TestAppendSigns(t *testing.T) {
 		want string
 	}{
 		{"another key", coordinator.Config{Dir: dir, SignKey: otherKey}, "not signed with the key"},
-		{"another round", coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour), DrandRound: signed.Contributions[0].Round + 1}, "signed for drand round"},
+		{"another round", coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour), DrandRound: signed.Contributions[0].Round + 1}, "started to close at"},
 		{"no key", coordinator.Config{Dir: dir}, "is signed"},
 	} {
 		again, err := coordinator.New(c.cfg)
@@ -324,6 +324,18 @@ func TestAppendSigns(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("a coordinator started again on a signed phase, with %s: %v, want %q", c.what, err, c.want)
 		}
+	}
+	// With no schedule kept (a phase started before schedules were), the
+	// round its entries are signed for is held to all the same.
+	if err := os.Remove(filepath.Join(dir, coordinator.ScheduleFile)); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := coordinator.New(coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour),
+		DrandRound: signed.Contributions[0].Round + 1}); err == nil || !strings.Contains(err.Error(), "signed for drand round") {
+		if err == nil {
+			again.Release()
+		}
+		t.Errorf("a coordinator started again with another round than its entries are signed for: %v", err)
 	}
 	// A closed marker naming another round than the contributions' is no run
 	// of a phase either.

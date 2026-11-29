@@ -28,6 +28,30 @@ func CreatePublic(dir, pattern string) (*os.File, error) {
 	return f, nil
 }
 
+// WriteFile writes data to name in dir as a whole, readable by anyone: into
+// a new file beside it, synced, renamed over name, and dir synced. A reader,
+// or a crash, sees the old file or the new one, never part of one.
+func WriteFile(dir, name string, data []byte) error {
+	f, err := CreatePublic(dir, "."+name+"-")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(dir, name))
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return SyncDir(dir)
+}
+
 // Readable makes f readable by everyone (0644), unless it is already: a
 // file system that sets its own modes (FAT and exFAT mounts) may refuse a
 // chmod, whose error the callers let pass.
