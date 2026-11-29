@@ -259,7 +259,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		case coordinator.Queued:
 			rejoined, lastTurn = 0, "" // queued again, the next go is another turn
 			c.waiting(r)
-			if err := sleep(ctx, pollFor(r.Poll)); err != nil {
+			if err := c.wait(ctx, pollFor(r.Poll)); err != nil {
 				return Result{}, err
 			}
 		case coordinator.Go:
@@ -647,8 +647,8 @@ const (
 // coordinator tells it to (a 503 with Retry-After) before giving up.
 const toldPatience = 12
 
-// wait waits d, as patiently, the wait for a place in the queue, and
-// register's wait on a 429 do between tries.
+// wait waits d: every wait between tries, in Run, register and patiently,
+// goes through it, so a test can make them short.
 func (c *Client) wait(ctx context.Context, d time.Duration) error {
 	if c.pause != nil {
 		return c.pause(ctx, d)

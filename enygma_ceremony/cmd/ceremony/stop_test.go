@@ -238,8 +238,10 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		if code := <-exited; code != 0 {
 			t.Fatalf("coordinate: exit %d\n%s", code, out.String())
 		}
-		if !strings.Contains(out.String(), "-size 8 -mine <their published receipts") || !strings.Contains(out.String(), "-include <their receipts>") {
-			t.Fatalf("coordinate printed\n%s\nwant the check of the contributors lined up, and -include", out.String())
+		if !strings.Contains(out.String(), "-entries -head") || !strings.Contains(out.String(), "before sealing, check the whole chain") ||
+			strings.Count(out.String(), " -size 8 -mine <their published receipts") != 2 ||
+			!strings.Contains(out.String(), "-include <their receipts>") {
+			t.Fatalf("coordinate printed\n%s\nwant the quick look for the contributors lined up, the whole check, each naming the phase, and -include", out.String())
 		}
 	}
 }

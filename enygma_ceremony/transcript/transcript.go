@@ -141,7 +141,7 @@ func Path(dir string, i uint32) string { return filepath.Join(dir, fmt.Sprintf("
 // Load reads the transcript in dir: state-0's sha256 and each contribution's
 // entry, in order, checking that each entry is numbered in turn and builds
 // on the one before it, and that its name is fit to show. It hashes state-0
-// only, not the contributions: Check does that.
+// only, not the contributions: LoadHashed and Check do that.
 func Load(dir string) (Transcript, error) {
 	start, _, err := HashFile(Path(dir, 0))
 	if err != nil {
@@ -165,6 +165,29 @@ func Load(dir string) (Transcript, error) {
 			return Transcript{}, fmt.Errorf("%s.json: %w", Path(dir, i), err)
 		}
 	}
+}
+
+// LoadHashed reads the transcript in dir as Load does, and checks each
+// contribution's state has the sha256 its entry gives, reading each state
+// once and replaying none, as Check does: it says nothing of whether each is
+// a valid step, which holds only for a directory whose contributions were
+// each checked as they came in (a coordinator's own). An entry with no state
+// beside it is no contribution, as for Load.
+func LoadHashed(dir string) (Transcript, error) {
+	t, err := Load(dir)
+	if err != nil {
+		return t, err
+	}
+	for _, e := range t.Contributions {
+		h, _, err := HashFile(Path(dir, e.Index))
+		if err != nil {
+			return t, err
+		}
+		if got := hex.EncodeToString(h[:]); got != e.SHA256 {
+			return t, fmt.Errorf("state %d has sha256 %s, but its entry says %s", e.Index, got, e.SHA256)
+		}
+	}
+	return t, nil
 }
 
 // check checks that t is a chain: each entry numbered in turn, built on the

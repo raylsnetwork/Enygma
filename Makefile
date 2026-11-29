@@ -92,7 +92,7 @@ ERRCHECK_SKIP_MODULES ?= \
 	dvp-chain dvp-deploy dvp-init dvp-gnark dvp-keygen dvp-stack dvp-stack-stop dvp-test \
 	retail-setup retail-gnark retail-keygen retail-keys-check retail-test shield-test shield-stack shield-stack-stop primer-refresh shield-fixtures shield-demo-restart shield-demo-stale shield-gnark-restart \
 	payments-burn-keygen payments-keygen payments-keys-check payments-stack payments-stack-stop payments-test \
-	auctions-gnark auctions-keygen ceremony-dist ceremony-repro ceremony-fuzz
+	auctions-gnark auctions-keygen ceremony-dist ceremony-repro ceremony-fuzz ceremony-vulncheck
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -573,16 +573,18 @@ ceremony-repro: ## Rebuild the ceremony's release from two clean clones of HEAD 
 	@scripts/ceremony_reproducible.sh
 
 # What the ceremony reads from others, fuzzed: state files (an upload, or a
-# transcript a verifier fetches), transcripts, drand's beacon, names, every
-# request to the coordinator, and the filters that print what others wrote
-# to a terminal. go test runs each target's seeds; this
+# transcript a verifier fetches), transcripts and verify -sync over a copy,
+# drand's beacon, names, requests to the coordinator's handlers, a
+# coordinator's answers to the participant's registration, turn and state
+# download, and the filters that print what others wrote to a terminal. go test runs each target's seeds; this
 # runs a target's package's tests, then searches for FUZZTIME. An input that
 # fails one is saved under its package's testdata/fuzz, where go test then
 # runs it every time: commit it with the fix. A target no longer in its
 # package fails the run (go test -fuzz would match nothing, and pass).
 CEREMONY_FUZZ := ceremony.FuzzDecode ceremony.FuzzCheck ceremony.FuzzCheckEdits ceremony.FuzzContribute \
 	ceremony.FuzzReencode ceremony.FuzzPhase2Shapes \
-	transcript.FuzzLoad transcript.FuzzFetch drand.FuzzVerify \
+	transcript.FuzzLoad transcript.FuzzFetch transcript.FuzzFetchSync drand.FuzzVerify \
+	participant.FuzzAnswers \
 	coordinator.FuzzCleanName coordinator.FuzzRequests coordinator.FuzzUpload \
 	internal/termsafe.FuzzLine internal/termsafe.FuzzWriter
 FUZZTIME ?= 1m
@@ -590,6 +592,27 @@ FUZZTIME ?= 1m
 # A target taking two state files spent nearly all its time there: 62
 # inputs in 5 minutes, against 32,000 in one minute at 1 s.
 FUZZMINIMIZE ?= 1s
+
+# govulncheck, pinned: Go's vulnerability database, checked against the
+# ceremony's code and the dependencies it calls, for each target the release
+# builds (what is reachable differs by system), with the toolchain and the
+# environment it builds with (its standard library is the one the programs
+# ship): govulncheck built with it, without the user's own go settings, into
+# a directory of the user's own cache named for it (not a shared temp
+# folder, where another user could put a program in its place), and its go
+# first on PATH, for the go list govulncheck runs. It needs the network.
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
+
+ceremony-vulncheck: ## Check the ceremony's code and dependencies against Go's vulnerability database (govulncheck, pinned), for every target the release builds
+	@test -n "$(CEREMONY_TOOLCHAIN)" || { echo "enygma_ceremony/go.mod pins no toolchain" >&2; exit 1; }
+	@bin="$${XDG_CACHE_HOME:-$$HOME/.cache}/enygma-govulncheck-$(CEREMONY_TOOLCHAIN)" && \
+	goroot=$$(GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) GOENV=off GOFLAGS= GOWORK=off go env GOROOT) && \
+	GOBIN="$$bin" GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) GOENV=off GOFLAGS= GOWORK=off GOOS= GOARCH= go install $(GOVULNCHECK) && \
+	for target in $(CEREMONY_TARGETS); do \
+		os=$${target%/*}; arch=$${target#*/}; echo "== $$os/$$arch"; \
+		PATH="$$goroot/bin:$$PATH" GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) $(CEREMONY_ENV) GOOS=$$os GOARCH=$$arch \
+			"$$bin/govulncheck" -C enygma_ceremony ./... || exit 1; \
+	done
 
 ceremony-fuzz: ## Fuzz the ceremony's readers of untrusted input, FUZZTIME (1m) per target
 	@for t in $(CEREMONY_FUZZ); do \

@@ -154,6 +154,8 @@ func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 // verify checks a phase's transcript from end to end: one downloaded from a
 // coordinator into DIR (checking each step as it arrives), or DIR as it is.
+// With -entries it replays nothing: it checks DIR's entries and the states'
+// sha256s only, the check at the close of the coordinator's own directory.
 func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", "", "the coordinator to download the transcript from; without it (or -static), DIR is checked as it is")
 	static := fs.String("static", "", "in place of -url: a copy of the phase's directory published at this address, which the coordinator does not serve")
@@ -171,9 +173,25 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	name := fs.String("ceremony", "", "a Phase 2: the protocol announced, e.g. enygma_retail_payments; anything else is refused")
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
+	entries := fs.Bool("entries", false, "DIR as it is: check its entries make a chain to -head and each state has the sha256 its entry gives, replaying no contribution: "+
+		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
 	return func(args []string, w io.Writer) error {
 		if *dir == "" || len(args) != 0 || srsIn.given() != (*r1cs != "") || *maxState < 1 || *maxBytes < 1 || (*size != 0 && *name != "") || (*url != "" && *static != "") {
 			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256 or -phase1) and -r1cs for a Phase 2, at most one of -size and -ceremony, and positive limits", errUsage)
+		}
+		if *entries {
+			var other []string
+			fs.Visit(func(f *flag.Flag) {
+				switch f.Name {
+				case "entries", "dir", "head", "mine", "size", "ceremony":
+				default:
+					other = append(other, "-"+f.Name)
+				}
+			})
+			if len(other) > 0 {
+				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, and -size or -ceremony, not %s",
+					errUsage, strings.Join(other, ", "))
+			}
 		}
 		receipts, err := sha256List(strings.Join(mine, ","))
 		if err != nil {
@@ -207,6 +225,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				return err
 			}
 			err = transcript.CheckStart(*dir, p2, w)
+		} else if *entries {
+			t, err = transcript.LoadHashed(*dir)
 		} else {
 			t, err = transcript.CheckWith(*dir, p2, w)
 		}
@@ -255,6 +275,14 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("NOT VERIFIED: %d contributions, each a valid step on top of the one before it, but %w", len(t.Contributions), err)
 		}
+		if *entries {
+			fmt.Fprintf(w, "ENTRIES OK: %s: %d contributions, each entry on the one before it and each state the sha256 its entry gives; latest sha256 %s%s. "+
+				"Neither the start nor any contribution was checked here: that each is a valid step holds only if this is the coordinator's own directory, "+
+				"which checked each as it came in. "+
+				"Verify without -entries any other directory, and before sealing.\n",
+				phaseOf(start), len(t.Contributions), t.Latest(), ending)
+			return nil
+		}
 		fmt.Fprintf(w, "OK: %s: the start, and %d contributions, each a valid step on top of the one before it; latest sha256 %s%s\n",
 			phaseOf(start), len(t.Contributions), t.Latest(), ending)
 		return nil
@@ -289,6 +317,15 @@ func followHTTPS(req *http.Request, via []*http.Request) error {
 func phaseFlags(start ceremony.Info) string {
 	if start.Kind == ceremony.KindPhase2 {
 		return fmt.Sprintf("-ceremony %s -srs <the SRS> -srs-sha256 %x -r1cs <r1cs dir>", start.Ceremony, start.SRS)
+	}
+	return fmt.Sprintf("-size %d", start.N)
+}
+
+// quickFlags are the flags naming the phase that start is the start of, for
+// verify -entries, which reads no SRS: -size, or -ceremony.
+func quickFlags(start ceremony.Info) string {
+	if start.Kind == ceremony.KindPhase2 {
+		return "-ceremony " + start.Ceremony
 	}
 	return fmt.Sprintf("-size %d", start.N)
 }
@@ -747,12 +784,15 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				"If this stop ends it, announce the head now, before the beacon round is out:\n", len(t.Contributions))
 		}
 		fmt.Fprintf(w, "  head sha256 %s (contribution %d)\n"+
-			"Before you announce it, check that every contributor you lined up for this phase is in this chain (audit H2, H3):\n"+
-			"  ceremony verify -dir %s -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"Before you announce it, find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
+			"this replays nothing, each contribution checked as it came in, and reads every state once:\n"+
+			"  ceremony verify -dir %s -entries -head %s %s -mine <their published receipts, comma-separated>\n"+
 			"If one is missing, announce nothing and seal nothing: see the README, on running a ceremony.\n"+
-			"Then seal, with the round you announced and their receipts:\n"+
+			"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
+			"  ceremony verify -dir %s -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"and seal, with the round you announced and their receipts:\n"+
 			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			t.Latest(), len(t.Contributions), *dir, t.Latest(), phaseFlags(start), sealCommand(start), *dir, t.Latest())
+			t.Latest(), len(t.Contributions), *dir, t.Latest(), quickFlags(start), *dir, t.Latest(), phaseFlags(start), sealCommand(start), *dir, t.Latest())
 		return nil
 	}
 }
