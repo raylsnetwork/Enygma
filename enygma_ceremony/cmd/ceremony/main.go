@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"enygma_ceremony/ceremony"
+	"enygma_ceremony/internal/durable"
 	"enygma_ceremony/internal/termsafe"
 	"enygma_ceremony/transcript"
 )
@@ -218,8 +219,14 @@ func phase1New(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *size == 0 || *out == "" || len(args) != 0 {
 			return fmt.Errorf("%w: phase1-new takes -size and -out", errUsage)
 		}
+		if err := durable.MkdirAll(filepath.Dir(*out)); err != nil { // p1/state-0, with p1 not made yet (audit I19)
+			return err
+		}
 		r, err := ceremony.NewPhase1(*out, *size)
 		if err != nil {
+			return err
+		}
+		if err := durable.SyncDir(filepath.Dir(*out)); err != nil { // the start announced keeps its name
 			return err
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n  sha256 %x\n", describe(r.Info), *out, r.Hash)
@@ -258,6 +265,9 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err := beacon.usage(); err != nil {
 			return err
 		}
+		if err := mustBeNew(*out, *out+".json"); err != nil { // before the hours a seal can take (audit I8)
+			return err
+		}
 		c, err := chain(args, w)
 		if err != nil {
 			return err
@@ -266,9 +276,15 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := outputDir(filepath.Dir(*out)); err != nil { // after the chain and the beacon are checked, before the replay
+			return err
+		}
 		r, err := ceremony.SealPhase1(*out, b, c.sealed())
 		if err != nil {
 			return err
+		}
+		if err := durable.SyncDir(filepath.Dir(*out)); err != nil { // the SRS's name, as well as its bytes
+			return fmt.Errorf("the SRS is in place, but: %w (remove it before sealing again)", err)
 		}
 		record := sealRecord{Kind: "srs", Head: c.head, Contributions: len(c.paths), Beacon: rec, SRS: hex.EncodeToString(r.Hash[:]), Included: c.included()}
 		if err := writeRecord(*out+".json", record); err != nil {
@@ -298,8 +314,14 @@ func phase2New(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := durable.MkdirAll(filepath.Dir(*out)); err != nil {
+			return err
+		}
 		r, err := ceremony.NewPhase2(*out, *name, srs, circuits)
 		if err != nil {
+			return err
+		}
+		if err := durable.SyncDir(filepath.Dir(*out)); err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n  sha256 %x: announce it, with the SRS's and each circuit's\n", describe(r.Info), *out, r.Hash)
@@ -324,11 +346,23 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return err
 		}
 		recordPath := filepath.Join(*keys, phase2SealFile)
-		if _, err := os.Lstat(recordPath); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s: a seal's record is there already, or cannot be checked (%v)", recordPath, err)
-		}
 		circuits, err := circuitsIn(w)
 		if err != nil {
+			return err
+		}
+		// Every output, before the SRS (-phase1 reseals Phase 1) and the
+		// replay (audit I8).
+		outputs := []string{recordPath}
+		for _, c := range circuits {
+			outputs = append(outputs, filepath.Join(*keys, c.PK), filepath.Join(*keys, c.VK))
+		}
+		if err := mustBeNew(outputs...); err != nil {
+			return err
+		}
+		// Before reading the SRS, which with -phase1 reseals Phase 1, and
+		// the replay; the SRS is checked before the chain or the beacon, so
+		// a wrong one is refused before either is fetched.
+		if err := outputDir(*keys); err != nil {
 			return err
 		}
 		srs, _, err := srsIn.read(w)
@@ -343,10 +377,11 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		phase1, err := ceremony.SealPhase2(*keys, *name, srs, circuits, b.Value, c.sealed())
+		sealed, err := ceremony.SealPhase2(*keys, *name, srs, circuits, b.Value, c.sealed())
 		if err != nil {
 			return err
 		}
+		phase1 := sealed.Phase1
 		// The SRS's sha256 and provenance are those of the bytes the seal
 		// read: it refuses any file but the one pinned.
 		record := sealRecord{Kind: "keys", Ceremony: *name, Head: c.head, Contributions: len(c.paths), Beacon: rec, Included: c.included(),
@@ -355,17 +390,12 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 				DrandRound: phase1.Beacon.DrandRound, CloseAt: phase1.Beacon.CloseAt, Unverified: phase1.Beacon.DrandRound == 0,
 			}}
 		fmt.Fprintf(w, "Wrote, from %d contributions, into %s:\n", len(c.paths), *keys)
-		for _, ci := range circuits {
-			cr := circuitRecord{Name: ci.Name, PK: ci.PK, VK: ci.VK}
-			for _, h := range []struct {
-				path string
-				to   *string
-			}{{ci.R1CS, &cr.R1CS}, {filepath.Join(*keys, ci.PK), &cr.PKHash}, {filepath.Join(*keys, ci.VK), &cr.VKHash}} {
-				if *h.to, err = hashHex(h.path); err != nil {
-					return err
-				}
-			}
-			record.Circuits = append(record.Circuits, cr)
+		// The record is made from what the seal read and wrote, in hand,
+		// not from reading the keys back after they are in place (audit I8).
+		for i, ci := range circuits {
+			k := sealed.Keys[i]
+			record.Circuits = append(record.Circuits, circuitRecord{Name: ci.Name, PK: ci.PK, VK: ci.VK,
+				R1CS: hex.EncodeToString(k.R1CS[:]), PKHash: hex.EncodeToString(k.PK[:]), VKHash: hex.EncodeToString(k.VK[:])})
 			fmt.Fprintf(w, "  %-24s %s  %s\n", ci.Name, ci.PK, ci.VK)
 		}
 		if err := writeRecord(recordPath, record); err != nil {

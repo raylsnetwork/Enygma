@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"enygma_ceremony/ceremony"
+	"enygma_ceremony/internal/durable"
 	"enygma_ceremony/internal/termsafe"
 )
 
@@ -673,7 +674,7 @@ func saveEntry(dir string, e Entry) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".entry-")
+	f, err := durable.CreatePublic(dir, ".entry-")
 	if err != nil {
 		return err
 	}
@@ -736,7 +737,7 @@ func download(ctx context.Context, client *http.Client, url, dir, path, hash str
 	if resp.StatusCode != http.StatusOK {
 		return "", 0, fmt.Errorf("%s: %w", url, statusError(resp.StatusCode))
 	}
-	f, err := os.CreateTemp(dir, ".download-")
+	f, err := durable.CreatePublic(dir, ".download-")
 	if err != nil {
 		return "", 0, err
 	}

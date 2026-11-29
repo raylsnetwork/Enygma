@@ -39,6 +39,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -48,6 +49,7 @@ import (
 
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/drand"
+	"enygma_ceremony/internal/durable"
 	"enygma_ceremony/transcript"
 )
 
@@ -369,6 +371,9 @@ type turn struct {
 // contribution. It locks the directory (LockFile) until Release, or until
 // the Server is garbage collected.
 func New(cfg Config) (_ *Server, err error) {
+	if err := Supported(); err != nil {
+		return nil, err
+	}
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
@@ -854,7 +859,21 @@ func (s *Server) addressDone(addr string) bool {
 	return !s.cfg.NoAddressLimit && s.contributedFrom[addr] >= s.cfg.MaxContributionsPerAddress
 }
 
-// diskRoom reports whether the disk under Dir has room for one more state
+// platformSafeguarded is safeguarded, for New to read: a test of the
+// refusal sets it.
+var platformSafeguarded = safeguarded
+
+// Supported reports whether a coordinator runs here, as New would: coordinate
+// and append ask first, before any slow check of a phase's start.
+func Supported() error {
+	if !platformSafeguarded {
+		return fmt.Errorf("coordinate and append run on Linux, macOS, FreeBSD or DragonFly BSD: on %s they could not lock a phase's directory, sync it, or tell its free disk space (audit L20)", runtime.GOOS)
+	}
+	return nil
+}
+
+// diskRoom reports whether the disk under Dir has room for two more states
+// the size of the latest (the upload coming in, and a margin for one larger)
 // and Config.MinFree besides; when it has not, no turn is given until it has
 // (audit R-012). s.mu is held.
 func (s *Server) diskRoom() bool {
@@ -863,7 +882,7 @@ func (s *Server) diskRoom() bool {
 	if short != s.diskShort {
 		s.diskShort = short
 		if short {
-			s.cfg.Log.Printf("WARNING: %d MiB free under %s: no turns until there is room for another state and %d MiB besides",
+			s.cfg.Log.Printf("WARNING: %d MiB free under %s: no turns until there is room for two more states and %d MiB besides",
 				free>>20, s.cfg.Dir, s.cfg.MinFree>>20)
 		} else {
 			s.cfg.Log.Printf("disk space under %s is back: turns resume", s.cfg.Dir)
@@ -2004,7 +2023,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, deadline time.T
 	// A contribution is the size of the state it builds on, but for the
 	// challenge each gnark state gains in its first one: 32 bytes per circuit.
 	body := http.MaxBytesReader(w, r.Body, prevSize+1<<16)
-	f, err := os.CreateTemp(filepath.Join(s.cfg.Dir, "incoming"), "upload-")
+	f, err := durable.CreatePublic(filepath.Join(s.cfg.Dir, "incoming"), "upload-")
 	if err != nil {
 		return "", [32]byte{}, err
 	}
@@ -2104,7 +2123,7 @@ func copyIn(path, dir string) (string, [32]byte, error) {
 		return "", [32]byte{}, err
 	}
 	defer src.Close()
-	f, err := os.CreateTemp(dir, "by-hand-")
+	f, err := durable.CreatePublic(dir, "by-hand-")
 	if err != nil {
 		return "", [32]byte{}, err
 	}
@@ -2135,7 +2154,7 @@ func (s *Server) commit(tmp string, e transcript.Entry) error {
 	if err != nil {
 		return err
 	}
-	entry, err := os.CreateTemp(filepath.Join(s.cfg.Dir, "incoming"), "entry-")
+	entry, err := durable.CreatePublic(filepath.Join(s.cfg.Dir, "incoming"), "entry-")
 	if err != nil {
 		return err
 	}
@@ -2150,7 +2169,7 @@ func (s *Server) commit(tmp string, e transcript.Entry) error {
 		err = os.Rename(entry.Name(), s.path(e.Index)+".json")
 	}
 	if err == nil {
-		err = syncDir(s.cfg.Dir)
+		err = durable.SyncDir(s.cfg.Dir)
 	}
 	if err != nil {
 		return errors.Join(err, os.Remove(entry.Name()))
@@ -2160,7 +2179,7 @@ func (s *Server) commit(tmp string, e transcript.Entry) error {
 	}
 	// The state is in place, and the transcript holds it from here on: a
 	// failure to sync now is a warning, not a refusal.
-	if err := syncDir(s.cfg.Dir); err != nil {
+	if err := durable.SyncDir(s.cfg.Dir); err != nil {
 		s.cfg.Log.Printf("WARNING: syncing %s after state %d: %v: the state may not survive a crash", s.cfg.Dir, e.Index, err)
 	}
 	return nil

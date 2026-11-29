@@ -16,6 +16,8 @@ import (
 
 	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
 	cs "github.com/consensys/gnark/constraint/bn254"
+
+	"enygma_ceremony/internal/durable"
 )
 
 // Circuit is one circuit of a Phase 2 ceremony.
@@ -401,41 +403,43 @@ func NewPhase2(out, ceremony string, srs SRS, circuits []Circuit) (Receipt, erro
 // writes each circuit's proving and verifying key into keysDir at its PK
 // and VK paths, in the form gnark's ReadFrom loads, never over an existing
 // file. The keys appear all together or not at all: each is written in
-// full, and synced, before any is put in place. It returns what the SRS
-// says it was sealed from.
-func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []byte, chain Chain) (Provenance, error) {
+// full, and synced, before any is put in place, and the directories they
+// are put in are synced after (audit I8). It returns what it sealed.
+func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []byte, chain Chain) (Sealed, error) {
 	if err := checkBeacon(beacon); err != nil {
-		return Provenance{}, err
+		return Sealed{}, err
 	}
 	if len(chain.Paths) == 0 {
-		return Provenance{}, errors.New("no contributions to seal")
+		return Sealed{}, errors.New("no contributions to seal")
 	}
 	for _, c := range circuits { // before the hours a seal can take
 		for _, p := range []string{c.PK, c.VK} {
 			if _, err := os.Lstat(filepath.Join(keysDir, p)); !errors.Is(err, os.ErrNotExist) {
-				return Provenance{}, fmt.Errorf("%s: a key is there already, or cannot be checked (%v)", filepath.Join(keysDir, p), err)
+				return Sealed{}, fmt.Errorf("%s: a key is there already, or cannot be checked (%v)", filepath.Join(keysDir, p), err)
 			}
 		}
 	}
 	prev, seal, phase1, err := start(ceremony, srs, circuits)
 	if err != nil {
-		return Provenance{}, err
+		return Sealed{}, err
 	}
 	replayed := make([][32]byte, len(chain.Paths))
 	for i, path := range chain.Paths {
 		next := new(phase2State)
 		if replayed[i], err = open(path, KindPhase2, next); err != nil {
-			return Provenance{}, err
+			return Sealed{}, err
 		}
 		if err := checkPhase2Step(prev, next); err != nil {
-			return Provenance{}, fmt.Errorf("contribution %d (%s): %w", i+1, path, err)
+			return Sealed{}, fmt.Errorf("contribution %d (%s): %w", i+1, path, err)
 		}
 		prev = next
 	}
 	if err := chain.check(replayed); err != nil {
-		return Provenance{}, err
+		return Sealed{}, err
 	}
-	type written struct{ tmp, path string }
+	type written struct {
+		tmp, path string
+	}
 	var keys []written
 	var placed []string
 	undo := func(err error) error {
@@ -449,44 +453,77 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 		}
 		return err
 	}
+	sealed := Sealed{Phase1: phase1}
 	for i := range prev.circuits {
 		c := &prev.circuits[i]
 		pk, vk := c.mpc.Seal(seal[i].commons, &seal[i].evals, beacon)
+		made := SealedKeys{R1CS: c.r1cs}
 		for _, k := range []struct {
 			path string
 			key  io.WriterTo
-		}{{filepath.Join(keysDir, circuits[i].PK), pk}, {filepath.Join(keysDir, circuits[i].VK), vk}} {
-			tmp, err := writeKey(k.path, k.key)
+			hash *[32]byte
+		}{{filepath.Join(keysDir, circuits[i].PK), pk, &made.PK}, {filepath.Join(keysDir, circuits[i].VK), vk, &made.VK}} {
+			tmp, h, err := writeKey(k.path, k.key)
 			if err != nil {
-				return Provenance{}, undo(err)
+				return Sealed{}, undo(err)
 			}
+			*k.hash = h
 			keys = append(keys, written{tmp, k.path})
 		}
+		sealed.Keys = append(sealed.Keys, made)
 	}
 	for _, k := range keys {
 		// Link, not rename: it fails, rather than replace, if a key appeared there meanwhile.
 		if err := os.Link(k.tmp, k.path); err != nil {
-			return Provenance{}, undo(err)
+			return Sealed{}, undo(err)
 		}
 		placed = append(placed, k.path)
 	}
 	err = nil
+	// Every directory from each key's up to keysDir: writeKey's MkdirAll may
+	// have made any of them below keysDir, whose name is in the one above.
+	// (phase2-seal makes keysDir itself, and syncs above it, before.)
+	dirs := map[string]bool{filepath.Clean(keysDir): true}
 	for _, k := range keys {
 		err = errors.Join(err, os.Remove(k.tmp))
+		for d := filepath.Dir(k.path); ; d = filepath.Dir(d) {
+			dirs[d] = true
+			if d == filepath.Clean(keysDir) || d == filepath.Dir(d) {
+				break
+			}
+		}
 	}
-	return phase1, err
+	for dir := range dirs {
+		err = errors.Join(err, durable.SyncDir(dir))
+	}
+	if err != nil {
+		return sealed, fmt.Errorf("the keys are in place, but: %w (remove them before sealing again)", err)
+	}
+	return sealed, nil
 }
 
+// Sealed is what SealPhase2 sealed: what the SRS says it was sealed from,
+// and each circuit's files, in the circuits' order.
+type Sealed struct {
+	Phase1 Provenance
+	Keys   []SealedKeys
+}
+
+// SealedKeys are the sha256s of one circuit's constraint system, as the
+// seal read it, and of its proving and verifying keys, as it wrote them.
+type SealedKeys struct{ R1CS, PK, VK [32]byte }
+
 // writeKey writes a gnark key with its WriteTo, the form the gnark servers
-// load, to a new file beside path, synced, and returns that file's name. A
-// failed write leaves no file behind.
-func writeKey(path string, key io.WriterTo) (tmp string, err error) {
+// load, to a new file beside path that anyone may read, synced, and returns
+// that file's name and the key's sha256. A failed write leaves no file
+// behind.
+func writeKey(path string, key io.WriterTo) (tmp string, digest [32]byte, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", err
+		return "", digest, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".")
+	f, err := durable.CreatePublic(filepath.Dir(path), "."+filepath.Base(path)+".")
 	if err != nil {
-		return "", err
+		return "", digest, err
 	}
 	defer func() {
 		if err != nil {
@@ -494,18 +531,17 @@ func writeKey(path string, key io.WriterTo) (tmp string, err error) {
 			err = errors.Join(err, os.Remove(f.Name()))
 		}
 	}()
-	w := bufio.NewWriterSize(f, 1<<20)
+	h := sha256.New()
+	w := bufio.NewWriterSize(io.MultiWriter(f, h), 1<<20)
 	if _, err = key.WriteTo(w); err != nil {
-		return "", err
+		return "", digest, err
 	}
 	if err = w.Flush(); err != nil {
-		return "", err
+		return "", digest, err
 	}
 	if err = f.Sync(); err != nil {
-		return "", err
+		return "", digest, err
 	}
-	if err = f.Chmod(0o644); err != nil {
-		return "", err
-	}
-	return f.Name(), f.Close()
+	copy(digest[:], h.Sum(nil))
+	return f.Name(), digest, f.Close()
 }

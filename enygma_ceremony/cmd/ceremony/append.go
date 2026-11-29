@@ -23,6 +23,9 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 	in := fs.String("in", "", "the contribution, made with ceremony contribute on the phase's latest state")
 	name := fs.String("name", "", "the contributor's name, as the transcript shows it")
 	return func(args []string, w io.Writer) error {
+		if err := supported(); err != nil {
+			return err
+		}
 		if *dir == "" || *in == "" || *name == "" || len(args) != 0 {
 			return fmt.Errorf("%w: append takes -dir, -in and -name", errUsage)
 		}

@@ -18,6 +18,7 @@ import (
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/coordinator"
 	"enygma_ceremony/drand"
+	"enygma_ceremony/internal/durable"
 	"enygma_ceremony/transcript"
 )
 
@@ -464,22 +465,65 @@ type circuitRecord struct {
 	VKHash string `json:"vk_sha256"`
 }
 
-// writeRecord writes r as JSON at path, which must not exist.
+// writeRecord writes r as JSON at path, which must not exist. It is a
+// seal's last output, its mark that the seal is done, so it appears whole
+// or not at all: written beside path, synced, linked into place (never over
+// a file there), and its directory synced (audit I8).
 func writeRecord(path string, r sealRecord) error {
 	r.SealedBy = coordinator.Version()
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	dir := filepath.Dir(path)
+	f, err := durable.CreatePublic(dir, "."+filepath.Base(path)+".")
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err == nil {
+		err = os.Link(f.Name(), path)
+	}
+	// The name written beside goes before the directory is synced: a crash
+	// leaves the record, not a second copy of it under another name.
+	rerr := os.Remove(f.Name())
+	if err != nil {
+		return errors.Join(err, rerr)
+	}
+	switch serr := durable.SyncDir(dir); {
+	case serr != nil:
+		return fmt.Errorf("the record is in place, but: %w (remove the seal's outputs before sealing again)", errors.Join(rerr, serr))
+	case rerr != nil: // the seal is done; only the name written beside is left
+		return fmt.Errorf("the record is in place, and the seal done, but %s, written beside it, is left over: remove it (%w)", f.Name(), rerr)
+	}
+	return nil
+}
+
+// outputDir makes the directory a seal writes into, syncing what it makes,
+// and checks it takes hard links and a sync (durable.CheckDir): before the
+// hours a seal can take, not after (audit I8).
+func outputDir(dir string) error {
+	if err := durable.MkdirAll(dir); err != nil {
+		return err
+	}
+	return durable.CheckDir(dir)
+}
+
+// mustBeNew refuses if any of a seal's outputs is there already, or cannot
+// be checked: before the hours a seal can take, not after (audit I8).
+func mustBeNew(paths ...string) error {
+	for _, p := range paths {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s: an output is there already, or cannot be checked (%v)", p, err)
+		}
+	}
+	return nil
 }
 
 // hashHex is the sha256, in hex, of the file at path.

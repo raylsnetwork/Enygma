@@ -88,6 +88,7 @@ func TestCommandsRunACeremony(t *testing.T) {
 // address, printing the sha256 the transcript records for their
 // contribution; given no coordinator's address, it says so at once.
 func TestJoin(t *testing.T) {
+	needsCoordinator(t)
 	dir, url := openPhase(t)
 	for i, name := range []string{"alice", "bob"} {
 		code, stdout, stderr := runCommand("join", "-url", url, "-name", name)
@@ -112,6 +113,7 @@ func TestJoin(t *testing.T) {
 
 // openPhase starts an open Phase 1 at domain 8 in a new directory and serves it.
 func openPhase(t *testing.T) (dir, url string) {
+	needsCoordinator(t)
 	t.Helper()
 	dir = t.TempDir()
 	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
@@ -174,6 +176,7 @@ func TestVerify(t *testing.T) {
 // after the close, once the last turn is over (audit R-031), and a seal takes
 // its beacon one way, never both.
 func TestBeacon(t *testing.T) {
+	needsCoordinator(t)
 	// Strictly after the close, the last turn and the margin to check its
 	// upload (audit L12): 15:05:00 is a round's time, so the next.
 	code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "60m")
@@ -341,6 +344,7 @@ func TestSealBindings(t *testing.T) {
 	})
 	// Audit L12: a phase that closed with a drand round takes that one alone.
 	t.Run("refuses another beacon than the round the phase closed with", func(t *testing.T) {
+		srs := filepath.Join(t.TempDir(), "phase1.srs") // not the one sealed above, which the seal refuses first (audit I8)
 		if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), []byte("2026-12-01T14:00:00Z\ndrand 34444713\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}

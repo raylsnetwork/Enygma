@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,6 +200,10 @@ func TestFetch(t *testing.T) {
 		}
 		if _, err := Check(dir, io.Discard); err != nil {
 			t.Fatal(err)
+		}
+		// A copy is published as it is: anyone may read it (audit I19).
+		for _, path := range []string{Path(dir, 1), Path(dir, 1) + ".json"} {
+			wantReadableByAll(t, path)
 		}
 	})
 	t.Run("waits out a coordinator too busy to send a state", func(t *testing.T) { // audit R-010
@@ -466,5 +471,19 @@ func TestCheckPhase2Start(t *testing.T) {
 	substituted := ceremony.SRS{Path: other.Path, SHA256: startedFrom.SHA256, Rehearsal: true}
 	if _, err := CheckWith(dir, &Phase2Start{SRS: substituted, Circuits: circuits}, io.Discard); !errors.Is(err, ceremony.ErrSRS) {
 		t.Fatalf("CheckWith another file for the SRS announced: %v, want %v", err, ceremony.ErrSRS)
+	}
+}
+
+// wantReadableByAll fails t unless the file at path is there and readable
+// by everyone (-rw-r--r--), as what a ceremony publishes is written. Windows
+// keeps no such mode bits: there only that it is there.
+func wantReadableByAll(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Fatalf("%s is %v, want -rw-r--r--", path, info.Mode())
 	}
 }

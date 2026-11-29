@@ -22,6 +22,7 @@ import (
 // up on a phase it was told is closed; and on stopping, the coordinator says
 // the phase carries on.
 func TestCoordinateStops(t *testing.T) {
+	needsCoordinator(t)
 	dir := t.TempDir()
 	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
@@ -165,6 +166,7 @@ func (b *lockedBuffer) String() string {
 // to check the contributors lined up are in the chain before announcing
 // its head, and to seal with their receipts.
 func TestCoordinateAnswersAfterItStops(t *testing.T) {
+	needsCoordinator(t)
 	for _, c := range []struct{ turnUnderWay, contributed bool }{{true, false}, {false, true}, {false, false}} {
 		turnUnderWay := c.turnUnderWay
 		dir := t.TempDir()
