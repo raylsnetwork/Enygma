@@ -17,6 +17,7 @@ package participant
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -144,6 +145,12 @@ type Client struct {
 	// phase is refused before anything is asked of GitHub (audit M4). Empty
 	// checks nothing, and the sign-in says to check the app's name.
 	GitHubApp string
+	// SignKey is the public half of the key the coordinator signs its
+	// acceptances with, as announced and as the release was built with it
+	// (ADR 0009): a coordinator naming another is refused before anything is
+	// uploaded, and an acceptance not signed with it is not taken. Nil checks
+	// nothing.
+	SignKey ed25519.PublicKey
 
 	cfg         coordinator.ClientConfig
 	made        []ceremony.Receipt                         // every contribution this run made, uploaded or not
@@ -192,6 +199,14 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 	}
 	if err := c.patiently(ctx, func() error { return c.call(ctx, http.MethodGet, "/v1/config", nil, &c.cfg) }); err != nil {
 		return Result{}, err
+	}
+	if want := hex.EncodeToString(c.SignKey); c.SignKey != nil && c.cfg.SignKey != want {
+		signs := "signs nothing"
+		if c.cfg.SignKey != "" {
+			signs = "signs with the key " + printable(c.cfg.SignKey)
+		}
+		return Result{}, fmt.Errorf("the coordinator %s, not with %s, the key announced, which this program was built for: "+
+			"is it the coordinator announced? Stopping, with nothing sent (ADR 0009)", signs, want)
 	}
 	// A GitHub phase's notice comes after the sign-in, never beside its
 	// code, where a second code would look like the program's own (audit
@@ -735,7 +750,7 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 		return Result{}, fmt.Errorf("the coordinator recorded contribution %d sha256 %x, but yours is %d sha256 %x",
 			r.Index, got, receipt.Index, receipt.Hash)
 	}
-	return c.accepted(ctx, receipt.Index, receipt.Hash, &receipt.In, receipt.Info, false)
+	return c.accepted(ctx, r, receipt.Index, receipt.Hash, &receipt.In, receipt.Info, false)
 }
 
 // accepted reports a contribution of this participant's that the
@@ -745,8 +760,17 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 // contributor with none. Then the transcript is read back: one that cannot
 // be read leaves the receipt standing, unconfirmed; one read that does not
 // hold it, or is no chain, is the coordinator contradicting itself.
-func (c *Client) accepted(ctx context.Context, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, already bool) (Result, error) {
-	fmt.Fprintf(c.Out, "The coordinator accepted your contribution as number %d: sha256 %x\n", index, hash)
+func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, already bool) (Result, error) {
+	if c.SignKey == nil {
+		fmt.Fprintf(c.Out, "The coordinator accepted your contribution as number %d: sha256 %x\n", index, hash)
+	} else {
+		// Its word, until its signature checks: someone between the
+		// program and the coordinator, without its key, can say as much.
+		fmt.Fprintf(c.Out, "The coordinator says it accepted your contribution as number %d: sha256 %x. Checking its signature.\n", index, hash)
+		if err := c.signed(r, index, hash, prev, of); err != nil {
+			return Result{}, err
+		}
+	}
 	res := Result{Index: index, SHA256: hash, Of: of, Already: already}
 	if prev != nil {
 		res.Prev = *prev
@@ -761,6 +785,42 @@ func (c *Client) accepted(ctx context.Context, index uint32, hash [32]byte, prev
 	}
 	c.event(Event{Stage: StageDone, Index: index, SHA256: hex.EncodeToString(hash[:]), Already: already})
 	return res, nil
+}
+
+// signed checks that r, the coordinator's acceptance of contribution index
+// with sha256 hash, built on prev when prev is not nil, of the phase of
+// state of when this run made it, is signed with the key announced
+// (Client.SignKey; ADR 0009), and prints it for the participant to keep:
+// should the chain announced at the close not hold their contribution, it
+// shows the coordinator accepted it.
+func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info) error {
+	var err error
+	switch e := r.Entry; {
+	case e == nil:
+		err = errors.New("it sent no entry")
+	case e.Index != index || e.SHA256 != hex.EncodeToString(hash[:]) || prev != nil && e.Prev != hex.EncodeToString(prev[:]):
+		err = errors.New("the entry it sent is of another contribution")
+	case of.Hash != [32]byte{} && r.Phase != transcript.Phase(of):
+		// Signed for another phase than the one contributed to, it would
+		// prove nothing of this one.
+		err = errors.New("it names another phase than the one you contributed to")
+	default:
+		err = e.CheckSig(c.SignKey, r.Phase)
+	}
+	if err != nil {
+		return fmt.Errorf("the coordinator's acceptance does not stand (%v): take your contribution as not accepted, "+
+			"publish its sha256 %x all the same, and tell the organizers", err, hash)
+	}
+	line := transcript.Acceptance{Phase: r.Phase, Entry: *r.Entry}.Line()
+	if of.Hash == [32]byte{} {
+		// An earlier run's contribution: this run downloaded no state of
+		// the phase to check the one it names against.
+		fmt.Fprintln(c.Out, "This run made no contribution, so it could not check the phase the acceptance names against one it contributed to: compare it with the announcement yourself.")
+	}
+	fmt.Fprintf(c.Out, "The coordinator signed its acceptance with the key announced, for drand round %d of %s: check they are the round "+
+		"and the phase announced. Keep this line, in a file: should the chain announced at the close not hold your contribution, it shows the "+
+		"coordinator accepted it (ceremony verify ... -accepted <the file>):\n%s\n", r.Entry.Round, printable(r.Phase), line)
+	return nil
 }
 
 // unheard prints the receipts of contributions this run made whose
@@ -793,7 +853,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 		if m.Hash == h && m.Index == r.Index {
 			// This run's, its upload's answer lost: as contribute would have
 			// reported it.
-			return c.accepted(ctx, m.Index, m.Hash, &m.In, m.Info, false)
+			return c.accepted(ctx, r, m.Index, m.Hash, &m.In, m.Info, false)
 		}
 	}
 	if c.Mine != "" {
@@ -802,7 +862,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 			return Result{}, fmt.Errorf("%q is not a sha256 of a contribution", c.Mine)
 		}
 		if mine == h {
-			return c.accepted(ctx, r.Index, h, nil, ceremony.Info{}, true)
+			return c.accepted(ctx, r, r.Index, h, nil, ceremony.Info{}, true)
 		}
 	}
 	return Result{}, fmt.Errorf("the coordinator says you have contributed already, as contribution %d with sha256 %x, "+

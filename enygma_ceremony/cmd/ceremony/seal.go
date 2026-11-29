@@ -74,6 +74,7 @@ type chain struct {
 	last    time.Time  // when the last was accepted, as its entry says; zero for files given by hand
 	closes  time.Time  // when the phase closed, as its closed marker says; zero when none
 	round   uint64     // the drand round the phase closed with, as its closed marker says; zero when none
+	signed  uint64     // the drand round its contributions are signed for (ADR 0009); zero when they are not
 }
 
 // sealed is c as the library seals it: up to its head, with its receipts.
@@ -188,6 +189,11 @@ func loadChain(dir, head string, w io.Writer) (chain, error) {
 	for _, e := range t.Contributions {
 		c.paths = append(c.paths, transcript.Path(dir, e.Index))
 		c.last = e.At
+		if e.Index == 1 {
+			c.signed = e.Round
+		} else if e.Round != c.signed {
+			return chain{}, fmt.Errorf("contribution %d is signed for drand round %d, contribution 1 for %d: one run of a phase has one round", e.Index, e.Round, c.signed)
+		}
 	}
 	return checkChain(c, w)
 }
@@ -258,6 +264,9 @@ func (b *beaconChoice) read(w io.Writer, c chain) (ceremony.Beacon, beaconRecord
 	}
 	if c.round != 0 && *b.round != c.round {
 		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("the phase closed with drand round %d as its beacon (its closed marker says so): seal with -drand %d", c.round, c.round)
+	}
+	if c.signed != 0 && *b.round != c.signed {
+		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("the phase's contributions are signed for drand round %d, the round it was run with: seal with -drand %d", c.signed, c.signed)
 	}
 	last := c.last
 	if *b.round == 0 {
@@ -413,6 +422,9 @@ func resealPhase1(w io.Writer, dir string, p ceremony.Provenance) ([32]byte, err
 	c, err := loadChain(dir, hex.EncodeToString(p.Head[:]), w)
 	if err != nil {
 		return [32]byte{}, err
+	}
+	if c.signed != 0 && p.Beacon.DrandRound != c.signed {
+		return [32]byte{}, fmt.Errorf("the SRS says it was sealed with drand round %d, but Phase 1's contributions are signed for %d, the round it was run with", p.Beacon.DrandRound, c.signed)
 	}
 	beacon := ceremony.Beacon{Value: p.Beacon.Value}
 	if p.Beacon.DrandRound != 0 {

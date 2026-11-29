@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -36,6 +37,7 @@ import (
 func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
+	signKey := keyFlag(fs, "sign-key", "the key the coordinator signs its acceptances with, as announced: a coordinator naming another, or an acceptance not signed with it, is refused")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
@@ -43,7 +45,11 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *url == "" || len(args) != 0 || *maxState < 1 {
 			return fmt.Errorf("%w: join takes -url, and a positive -max-state", errUsage)
 		}
-		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp}
+		key, err := signKey()
+		if err != nil {
+			return err
+		}
+		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key}
 		if isTerminal(os.Stdin) {
 			c.AskName = askName(bufio.NewReader(os.Stdin), w)
 		}
@@ -64,7 +70,12 @@ func joinDefault(stdout, stderr io.Writer) int {
 		c.AskName = askName(in, stdout)
 	}
 	code := 0
-	if err := joinAndReport(c, stdout); err != nil {
+	key, err := builtKey()
+	if err == nil {
+		c.SignKey = key
+		err = joinAndReport(c, stdout)
+	}
+	if err != nil {
 		printError(stderr, "ceremony", err)
 		code = 1
 	}
@@ -110,7 +121,7 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 	}
 	if r.Already {
 		fmt.Fprintf(w, "You have contributed already: contribution %d, sha256 %x\n", r.Index, r.SHA256)
-		fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind))
+		fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind)+acceptedAdvice(c))
 		return nil
 	}
 	fmt.Fprintf(w, "\nThe coordinator accepted your contribution as number %d.\n", r.Index)
@@ -123,8 +134,18 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "  on top of sha256 %x\n", r.Prev)
 	fmt.Fprintf(w, "  your contribution sha256 %x  <- publish this yourself, where the coordinator has no say\n", r.SHA256)
-	fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind))
+	fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind)+acceptedAdvice(c))
 	return nil
+}
+
+// acceptedAdvice adds, for a coordinator that signs (c.SignKey), the key and
+// the signed acceptance to the check checkAdvice gives (ADR 0009).
+func acceptedAdvice(c *participant.Client) string {
+	if c.SignKey == nil {
+		return ""
+	}
+	return fmt.Sprintf("  adding -key %x -drand <the round announced for the phase> -accepted <a file holding the signed acceptance above>:\n"+
+		"  if your contribution is not in the chain announced, that says what the coordinator did, in proof anyone can check.\n", []byte(c.SignKey))
 }
 
 // checkAdvice says what a contribution of sha256 mine, to a phase of kind
@@ -173,6 +194,14 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	name := fs.String("ceremony", "", "a Phase 2: the protocol announced, e.g. enygma_retail_payments; anything else is refused")
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
+	keyIn := keyFlag(fs, "key", "the key the coordinator signs its acceptances with, as announced: every contribution must be signed with it, for one drand round")
+	announcedRound := fs.Uint64("drand", 0, "with -key: the drand round announced for the phase, which every contribution must be signed for")
+	var accepted []string
+	fs.Func("accepted", "with -key: an acceptance as the participant's program printed it (the line, or a file holding it), to find in the chain checked; "+
+		"another signed contribution in its place is equivocation, and one the chain ends before, a contribution accepted and left out; repeat it for more", func(v string) error {
+		accepted = append(accepted, v)
+		return nil
+	})
 	entries := fs.Bool("entries", false, "DIR as it is: check its entries make a chain to -head and each state has the sha256 its entry gives, replaying no contribution: "+
 		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
 	return func(args []string, w io.Writer) error {
@@ -183,15 +212,33 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			var other []string
 			fs.Visit(func(f *flag.Flag) {
 				switch f.Name {
-				case "entries", "dir", "head", "mine", "size", "ceremony":
+				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "accepted", "drand":
 				default:
 					other = append(other, "-"+f.Name)
 				}
 			})
 			if len(other) > 0 {
-				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, and -size or -ceremony, not %s",
+				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, -key, -accepted, -drand, and -size or -ceremony, not %s",
 					errUsage, strings.Join(other, ", "))
 			}
+		}
+		key, err := keyIn()
+		if err != nil {
+			return err
+		}
+		if (len(accepted) > 0 || *announcedRound != 0) && key == nil {
+			return fmt.Errorf("%w: -accepted and -drand take -key, the key announced", errUsage)
+		}
+		var acceptances []transcript.Acceptance
+		for _, a := range accepted {
+			acc, err := transcript.ReadAcceptance(a)
+			if err != nil {
+				return fmt.Errorf("-accepted: %w", err)
+			}
+			if err := acc.Entry.CheckSig(key, acc.Phase); err != nil {
+				return fmt.Errorf("-accepted: %w: it is no acceptance by the coordinator announced", err)
+			}
+			acceptances = append(acceptances, acc)
 		}
 		receipts, err := sha256List(strings.Join(mine, ","))
 		if err != nil {
@@ -216,7 +263,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		var t transcript.Transcript
 		if from := *url + *static; from != "" {
 			fmt.Fprintf(w, "Downloading the transcript from %s into %s, checking each step as it arrives.\n", from, *dir)
-			opt := transcript.FetchOptions{Static: *static != "", Sync: *sync, Check: true, MaxBytes: *maxBytes, MaxState: *maxState}
+			opt := transcript.FetchOptions{Static: *static != "", Sync: *sync, Check: true, MaxBytes: *maxBytes, MaxState: *maxState, Key: key}
 			client := participant.HTTPClient()
 			if opt.Static {
 				client = staticClient()
@@ -259,6 +306,27 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		} else if len(receipts) > 0 {
 			fmt.Fprintln(w, "Without -head, this checks the chain this host served, which may not be the one announced: give -head <the head announced at the close>.")
 		}
+		signed := ""
+		if key != nil {
+			phase := transcript.Phase(start)
+			round, serr := transcript.CheckSigned(t, key, phase)
+			switch {
+			case serr != nil:
+				return fmt.Errorf("NOT SIGNED: %w", serr)
+			case *announcedRound != 0 && len(t.Contributions) > 0 && round != *announcedRound:
+				return fmt.Errorf("NOT SIGNED for the round announced: every contribution in the chain checked is signed for drand round %d, not %d: "+
+					"it is not the run of the phase announced", round, *announcedRound)
+			case *announcedRound != 0:
+				round = *announcedRound
+			}
+			if err := checkAccepted(t, key, phase, round, len(announced) == 1, acceptances, w); err != nil {
+				return err
+			}
+			signed = fmt.Sprintf(", each signed with the key %x", []byte(key))
+			if round != 0 {
+				signed += fmt.Sprintf(" for drand round %d", round)
+			}
+		}
 		var missing []string
 		for _, r := range receipts {
 			h := hex.EncodeToString(r[:])
@@ -276,15 +344,15 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("NOT VERIFIED: %d contributions, each a valid step on top of the one before it, but %w", len(t.Contributions), err)
 		}
 		if *entries {
-			fmt.Fprintf(w, "ENTRIES OK: %s: %d contributions, each entry on the one before it and each state the sha256 its entry gives; latest sha256 %s%s. "+
+			fmt.Fprintf(w, "ENTRIES OK: %s: %d contributions, each entry on the one before it%s and each state the sha256 its entry gives; latest sha256 %s%s. "+
 				"Neither the start nor any contribution was checked here: that each is a valid step holds only if this is the coordinator's own directory, "+
 				"which checked each as it came in. "+
 				"Verify without -entries any other directory, and before sealing.\n",
-				phaseOf(start), len(t.Contributions), t.Latest(), ending)
+				phaseOf(start), len(t.Contributions), signed, t.Latest(), ending)
 			return nil
 		}
-		fmt.Fprintf(w, "OK: %s: the start, and %d contributions, each a valid step on top of the one before it; latest sha256 %s%s\n",
-			phaseOf(start), len(t.Contributions), t.Latest(), ending)
+		fmt.Fprintf(w, "OK: %s: the start, and %d contributions, each a valid step on top of the one before it%s; latest sha256 %s%s\n",
+			phaseOf(start), len(t.Contributions), signed, t.Latest(), ending)
 		return nil
 	}
 }
@@ -319,6 +387,46 @@ func phaseFlags(start ceremony.Info) string {
 		return fmt.Sprintf("-ceremony %s -srs <the SRS> -srs-sha256 %x -r1cs <r1cs dir>", start.Ceremony, start.SRS)
 	}
 	return fmt.Sprintf("-size %d", start.N)
+}
+
+// checkAccepted finds each acceptance in t, a chain of phase whose every
+// entry is signed with key for drand round (ADR 0009; zero when t holds
+// none and no round was announced). An acceptance of this run of the phase
+// that t holds otherwise is equivocation: two contributions the coordinator
+// signed as one. One the announced chain (headed: t ends at the announced
+// head) ends before is a contribution the coordinator accepted and left
+// out. Each is proof against it, printed for anyone to check with the key
+// alone.
+func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string, round uint64, headed bool, acceptances []transcript.Acceptance, w io.Writer) error {
+	for _, a := range acceptances {
+		e := a.Entry
+		switch {
+		case a.Phase != phase:
+			return fmt.Errorf("-accepted: contribution %d's acceptance is of another phase (%q), not this one (%q)", e.Index, a.Phase, phase)
+		case round != 0 && e.Round != round:
+			return fmt.Errorf("-accepted: contribution %d's acceptance is of the run of this phase with drand round %d, not this one, with %d: "+
+				"it says nothing of this chain, unless the organizers announced no run with round %d", e.Index, e.Round, round, e.Round)
+		case int(e.Index) > len(t.Contributions) && !headed:
+			return fmt.Errorf("-accepted: the chain checked ends at contribution %d, before contribution %d: give -head <the head announced>, "+
+				"so that it is the chain announced that is checked", len(t.Contributions), e.Index)
+		case int(e.Index) > len(t.Contributions) && round == 0:
+			return errors.New("-accepted: the chain checked holds no contribution, and no -drand names the round announced: " +
+				"give -drand <the round announced>, which tells this run of the phase from any other")
+		case int(e.Index) > len(t.Contributions):
+			return fmt.Errorf("LEFT OUT: the coordinator signed its acceptance of contribution %d, sha256 %s, and the chain announced ends at "+
+				"contribution %d: it accepted a contribution and left it out. Publish the acceptance, which anyone can check with its key:\n%s",
+				e.Index, e.SHA256, len(t.Contributions), a.Line())
+		case transcript.Equivocation(key, phase, e, t.Contributions[e.Index-1]):
+			return fmt.Errorf("EQUIVOCATION: the coordinator signed two contributions as number %d of this run of the phase, the one accepted "+
+				"and the one in the chain checked; publish both, which anyone can check with its key:\n%s",
+				e.Index, transcript.Evidence(phase, e, t.Contributions[e.Index-1]))
+		case !transcript.SameEntry(e, t.Contributions[e.Index-1]):
+			return fmt.Errorf("-accepted: the chain checked holds another contribution %d than the one accepted:\n%s",
+				e.Index, transcript.Evidence(phase, e, t.Contributions[e.Index-1]))
+		}
+		fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q, accepted and signed %s: in the chain checked.\n", e.Index, e.SHA256, e.Participant, e.At.Format(time.RFC3339))
+	}
+	return nil
 }
 
 // quickFlags are the flags naming the phase that start is the start of, for
@@ -398,6 +506,9 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 		if defaultGitHubApp != "" {
 			fmt.Fprintf(w, "built for the GitHub app %s\n", defaultGitHubApp)
 		}
+		if defaultSignKey != "" {
+			fmt.Fprintf(w, "built for the signing key %s\n", defaultSignKey)
+		}
 		return nil
 	}
 }
@@ -459,6 +570,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		"The last turn may run -turn past it: announce the drand round ceremony beacon -close-at … -turn … names, and give it as -drand")
 	drandRound := fs.Uint64("drand", 0, "with -close-at, the drand quicknet round announced as the beacon: refused unless out after the close, a -turn and "+
 		coordinator.BeaconMargin.String()+" to check the last upload; the closed marker records it, and the seal takes no other")
+	signKeyIn := signingKeyFlag(fs)
 	srsIn := srsFlags(fs, false) // Phase 2: the SRS it started from, to check state-0 before serving (with -r1cs)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	notice := fs.String("notice", "", "a message for participants, shown on the page and by their program")
@@ -584,6 +696,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		case err != nil:
 			return err
 		}
+		signKey, err := signKeyIn(w)
+		if err != nil {
+			return err
+		}
 		logger := log.New(w, "", log.LstdFlags)
 		c, err := coordinator.New(coordinator.Config{
 			Dir: *dir, Auth: coordinator.Auth(*auth),
@@ -595,6 +711,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			Turn: *turn, TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
 			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Phase1: phase1, Log: logger,
+			SignKey: signKey,
 		})
 		if err != nil {
 			return err
@@ -783,16 +900,21 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			fmt.Fprintf(w, "Stopped after %d contributions. The phase is not closed: started again, it carries on.\n"+
 				"If this stop ends it, announce the head now, before the beacon round is out:\n", len(t.Contributions))
 		}
+		signFlags := ""
+		if signKey != nil {
+			signFlags = fmt.Sprintf(" -key %x -drand %d", []byte(signKey.Public().(ed25519.PublicKey)), c.SignRound())
+		}
 		fmt.Fprintf(w, "  head sha256 %s (contribution %d)\n"+
 			"Before you announce it, find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
 			"this replays nothing, each contribution checked as it came in, and reads every state once:\n"+
-			"  ceremony verify -dir %s -entries -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"  ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"If one is missing, announce nothing and seal nothing: see the README, on running a ceremony.\n"+
 			"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
-			"  ceremony verify -dir %s -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal, with the round you announced and their receipts:\n"+
 			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			t.Latest(), len(t.Contributions), *dir, t.Latest(), quickFlags(start), *dir, t.Latest(), phaseFlags(start), sealCommand(start), *dir, t.Latest())
+			t.Latest(), len(t.Contributions), *dir, t.Latest(), quickFlags(start), signFlags, *dir, t.Latest(), phaseFlags(start), signFlags,
+			sealCommand(start), *dir, t.Latest())
 		return nil
 	}
 }

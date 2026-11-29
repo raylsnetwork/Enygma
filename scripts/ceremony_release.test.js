@@ -59,6 +59,7 @@ test('check refuses a tag, an address, a repository or a commit that is not plai
     CEREMONY_URL: ['', 'http://ceremony.example.org', 'https://a.example/path', 'https://a.example\nid',
       `https://a.example$(touch ${marker})`, "https://a.example'", 'https://a.example "-X main.x=y', 'https://a.example:123456'],
     CEREMONY_GITHUB_APP: [`Ov23$(touch ${marker})`, 'Ov23 x', "Ov23'", 'x'.repeat(65)],
+    CEREMONY_SIGN_KEY: ['ab'.repeat(31), 'AB'.repeat(32), 'ab'.repeat(32) + '\n', `${'ab'.repeat(31)}$(touch ${marker})`, "ab'"],
     GITHUB_REPOSITORY: ['owner', 'owner/repo;id', "o/r'x"],
     GITHUB_SHA: ['abc', 'F'.repeat(40), SHA + '\n'],
   };
@@ -264,7 +265,17 @@ test('publish fails, loudly, when the tag moves as the release is published', ()
   assert.ok(!gh.calls().some((c) => c.startsWith('release verify')), 'verified a release at another commit');
 });
 
-test('make ceremony-dist takes CEREMONY_URL and CEREMONY_GITHUB_APP as data, from the command line or the environment', () => {
+test('notes name the signing key, when the release has one', () => {
+  const key = 'ab'.repeat(32);
+  const dir = dist();
+  assert.strictEqual(run(['notes', dir], { ...GOOD, CEREMONY_SIGN_KEY: key }).status, 0);
+  assert.match(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), new RegExp(`signed with the key \`${key}\``));
+  // A program built from source checks the key too.
+  const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
+  assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 2, 'the from-source commands do not pass -sign-key');
+});
+
+test('make ceremony-dist takes CEREMONY_URL, CEREMONY_GITHUB_APP and CEREMONY_SIGN_KEY as data, from the command line or the environment', () => {
   const marker = path.join(tmp(), 'ran');
   const cases = [];
   for (const url of [`https://x$(shell touch ${marker})`, `https://x\`touch ${marker}\``, 'https://a.example "-X main.x=y']) {
@@ -272,6 +283,9 @@ test('make ceremony-dist takes CEREMONY_URL and CEREMONY_GITHUB_APP as data, fro
   }
   for (const app of [`Ov23$(shell touch ${marker})`, `Ov23\`touch ${marker}\``, 'Ov23 -X main.x=y']) {
     cases.push(['CEREMONY_GITHUB_APP', app, /CEREMONY_GITHUB_APP is a GitHub OAuth app's client ID/]);
+  }
+  for (const key of [`${'ab'.repeat(31)}$(shell touch ${marker})`, `${'ab'.repeat(31)}\`touch ${marker}\``, `${'ab'.repeat(32)} -X main.x=y`]) {
+    cases.push(['CEREMONY_SIGN_KEY', key, /CEREMONY_SIGN_KEY is the public half of the coordinator's signing key/]);
   }
   for (const [name, value, refusal] of cases) {
     for (const how of ['line', 'env']) {

@@ -21,6 +21,8 @@
 package coordinator
 
 import (
+	"cmp"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -113,6 +115,14 @@ type Config struct {
 	// checked, ends before it; and the closed marker records it, for the
 	// seal to hold to. Zero when none was given.
 	DrandRound uint64
+	// SignKey, when not nil, signs every contribution accepted, in its entry
+	// (transcript.Sign; ADR 0009), with the phase's drand round: DrandRound,
+	// or the round its signed entries hold, which its closed marker, if it
+	// has one, must hold too, or else its closed marker's. A phase is
+	// signed from its first contribution or not at all, with one key and one
+	// round: New refuses a directory that holds otherwise. Its public half is
+	// announced, and the participant's program takes no other.
+	SignKey ed25519.PrivateKey
 	// Deny is the networks this phase takes no part from (Server.Deny
 	// changes it while serving): an operator who sees a network hold the
 	// queue denies it here when the firewall cannot, such as behind a proxy
@@ -205,6 +215,7 @@ type ClientConfig struct {
 	GitHubClientID string  `json:"github_client_id,omitzero"`
 	Notice         string  `json:"notice,omitzero"`
 	Heartbeat      float64 `json:"heartbeat,omitzero"` // seconds between the turn holder's heartbeats
+	SignKey        string  `json:"sign_key,omitzero"`  // the public half of the key it signs acceptances with, in hex (Config.SignKey)
 }
 
 // Registration asks to join an open or GitHub phase (POST /v1/register).
@@ -230,6 +241,11 @@ type Reply struct {
 	Deadline time.Time `json:"deadline,omitzero"` // Go: by when the upload must have started (UploadWithin of the download, or the turn's end)
 	Poll     float64   `json:"poll,omitzero"`     // Queued: seconds until you ask again
 	Notice   string    `json:"notice,omitzero"`   // Closed
+	// Done: the phase (transcript.Phase), and your contribution's entry,
+	// signed when the coordinator signs (Config.SignKey), its signature
+	// naming that phase.
+	Phase string            `json:"phase,omitzero"`
+	Entry *transcript.Entry `json:"entry,omitzero"`
 }
 
 // Status is what anyone may see of the phase (GET /v1/status).
@@ -257,6 +273,8 @@ type Status struct {
 	Notice     string    `json:"notice,omitzero"`
 	ReleaseURL string    `json:"release_url,omitzero"` // where participants get the program (Config.ReleaseURL)
 	Version    string    `json:"version,omitzero"`     // the commit the coordinator was built from
+	SignKey    string    `json:"sign_key,omitzero"`    // the public half of the key it signs acceptances with (Config.SignKey)
+	DrandRound uint64    `json:"drand_round,omitzero"` // the round its signatures name, when it signs
 }
 
 // registrationsPerHour bounds the registrations one network address makes
@@ -265,8 +283,10 @@ const registrationsPerHour = 100
 
 // Server coordinates one phase.
 type Server struct {
-	cfg   Config
-	start ceremony.Info // state-0
+	cfg       Config
+	start     ceremony.Info // state-0
+	phase     string        // the phase, as each signature names it (transcript.Phase)
+	signRound uint64        // the drand round each signature names (Config.SignKey)
 
 	mu         sync.Mutex
 	entries    []transcript.Entry // entries[i] is state-(i+1)
@@ -546,6 +566,10 @@ func New(cfg Config) (_ *Server, err error) {
 			return nil, fmt.Errorf("coordinator: the phase closed with drand round %d as its beacon (%s), not %d", round, ClosedFile, cfg.DrandRound)
 		}
 	case !errors.Is(err, os.ErrNotExist):
+		return nil, err
+	}
+	s.phase = transcript.Phase(s.start)
+	if err := s.checkSigned(t); err != nil {
 		return nil, err
 	}
 	// An upload interrupted by a stop is not part of the phase.
@@ -1142,8 +1166,17 @@ func (s *Server) touch(p participant, now time.Time) {
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	s.reply(w, ClientConfig{
 		Auth: s.cfg.Auth, GitHubClientID: s.cfg.GitHubClientID, Notice: s.cfg.Notice,
-		Heartbeat: s.heartbeat().Seconds(),
+		Heartbeat: s.heartbeat().Seconds(), SignKey: s.signKey(),
 	})
+}
+
+// signKey is the public half of the key s signs with, in hex; empty when it
+// signs nothing.
+func (s *Server) signKey() string {
+	if s.cfg.SignKey == nil {
+		return ""
+	}
+	return hex.EncodeToString(s.cfg.SignKey.Public().(ed25519.PublicKey))
 }
 
 // heartbeat is how often the turn holder's program is to say it is still at
@@ -1516,7 +1549,7 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if i, ok := s.done[p.identity]; ok {
 		e := s.entries[i]
-		s.reply(w, Reply{Status: Done, Index: e.Index, SHA256: e.SHA256})
+		s.reply(w, Reply{Status: Done, Index: e.Index, SHA256: e.SHA256, Phase: s.phase, Entry: &e})
 		return
 	}
 	s.advance(now)
@@ -1970,14 +2003,14 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 		s.checkTimes = s.checkTimes[1:]
 	}
 	now := s.cfg.now()
-	e := transcript.Entry{
+	e := s.sign(transcript.Entry{
 		Index:       prev.index + 1,
 		Participant: p.name,
 		Identity:    string(p.identity),
 		SHA256:      hex.EncodeToString(hash[:]),
 		Prev:        hex.EncodeToString(prev.hash[:]),
 		At:          now.UTC(),
-	}
+	})
 	if err := s.commit(tmp, e); err != nil {
 		s.cfg.Log.Printf("saving %s's contribution: %v", p.name, err)
 		s.fail(w, http.StatusInternalServerError, "the coordinator could not save your contribution")
@@ -2002,7 +2035,7 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 	s.turn = nil
 	s.cfg.Log.Printf("%s's contribution is state %d, sha256 %s (from %s)", p.name, e.Index, e.SHA256, p.addr)
 	s.advance(now)
-	s.reply(w, Reply{Status: Done, Index: e.Index, SHA256: e.SHA256})
+	s.reply(w, Reply{Status: Done, Index: e.Index, SHA256: e.SHA256, Phase: s.phase, Entry: &e})
 }
 
 // receive writes the request body to a new file in the incoming directory,
@@ -2065,16 +2098,17 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 	}
 	// A contribution added once the beacon round could be out would leave
 	// the phase unsealable: the seal takes only the round it closed with,
-	// and only one out after the last contribution (audit L12).
+	// or, signed, the round its contributions name, and only one out after
+	// the last contribution (audit L12).
 	if _, round, err := ClosedWith(s.cfg.Dir); err != nil {
 		return transcript.Entry{}, err
-	} else if round != 0 {
+	} else if round = cmp.Or(round, s.signRound); round != 0 {
 		out, err := drand.Time(round)
 		if err != nil {
 			return transcript.Entry{}, err
 		}
 		if !s.cfg.now().Add(BeaconMargin).Before(out) {
-			return transcript.Entry{}, fmt.Errorf("the phase closed with drand round %d as its beacon, out at %s: "+
+			return transcript.Entry{}, fmt.Errorf("the phase's beacon is drand round %d, out at %s: "+
 				"a contribution added now could not be sealed with it; announce nothing, and run the phase again", round, out.UTC().Format(time.RFC3339))
 		}
 	}
@@ -2093,14 +2127,14 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 		return transcript.Entry{}, fmt.Errorf("%s is no contribution on top of state %d, the latest: %w", in, prev.index, err)
 	}
 	sum := hex.EncodeToString(hash[:])
-	e := transcript.Entry{
+	e := s.sign(transcript.Entry{
 		Index:       prev.index + 1,
 		Participant: name,
 		Identity:    "hand:" + sum[:16],
 		SHA256:      sum,
 		Prev:        hex.EncodeToString(prev.hash[:]),
 		At:          s.cfg.now().UTC(),
-	}
+	})
 	if err := s.commit(tmp, e); err != nil {
 		return transcript.Entry{}, err
 	}
@@ -2141,6 +2175,66 @@ func copyIn(path, dir string) (string, [32]byte, error) {
 	var digest [32]byte
 	copy(digest[:], h.Sum(nil))
 	return f.Name(), digest, nil
+}
+
+// checkSigned checks that t, the phase so far, is signed as s signs
+// (Config.SignKey): every entry with its key and one round, or, when it
+// signs nothing, none. It sets the round s signs with: DrandRound, or that
+// of the phase's signed contributions, or that of its closed marker.
+func (s *Server) checkSigned(t transcript.Transcript) error {
+	if s.cfg.SignKey == nil {
+		for _, e := range t.Contributions {
+			if e.Sig != "" {
+				return fmt.Errorf("coordinator: contribution %d is signed: a phase is signed from its first contribution on, so give the key it signs with", e.Index)
+			}
+		}
+		return nil
+	}
+	for _, e := range t.Contributions {
+		if e.Sig == "" {
+			return fmt.Errorf("coordinator: contribution %d is not signed: a phase is signed from its first contribution or not at all", e.Index)
+		}
+	}
+	_, closed, err := ClosedWith(s.cfg.Dir)
+	if err != nil {
+		return err
+	}
+	round := s.cfg.DrandRound
+	if round == 0 && len(t.Contributions) > 0 {
+		round = t.Contributions[0].Round
+	}
+	if closed != 0 && round != 0 && closed != round {
+		return fmt.Errorf("coordinator: the phase closed with drand round %d (%s), and its contributions are signed for %d: one run of a phase has one round", closed, ClosedFile, round)
+	}
+	if round = cmp.Or(round, closed); round == 0 {
+		return errors.New("coordinator: signing takes the phase's drand round, which each signature names, telling this run of the phase from any other: " +
+			"coordinate takes it as -drand; append signs with the round of the phase's contributions, or of its closed marker, so it adds none to a phase " +
+			"that has neither")
+	}
+	for _, e := range t.Contributions {
+		if e.Round != round {
+			return fmt.Errorf("coordinator: contribution %d is signed for drand round %d, not %d: one run of a phase has one round", e.Index, e.Round, round)
+		}
+		if err := e.CheckSig(s.cfg.SignKey.Public().(ed25519.PublicKey), s.phase); err != nil {
+			return fmt.Errorf("coordinator: %w, the one given", err)
+		}
+	}
+	s.signRound = round
+	return nil
+}
+
+// SignRound is the drand round s signs with (Config.SignKey); zero when it
+// signs nothing.
+func (s *Server) SignRound() uint64 { return s.signRound }
+
+// sign signs e, when s signs (Config.SignKey): its round, then its
+// signature.
+func (s *Server) sign(e transcript.Entry) transcript.Entry {
+	if s.cfg.SignKey == nil {
+		return e
+	}
+	e.Round = s.signRound
+	return transcript.Sign(s.cfg.SignKey, s.phase, e)
 }
 
 // commit makes the checked contribution at tmp state e.Index: its entry
@@ -2247,6 +2341,8 @@ func (s *Server) status() Status {
 		Notice:        s.cfg.Notice,
 		ReleaseURL:    s.cfg.ReleaseURL,
 		Version:       Version(),
+		SignKey:       s.signKey(),
+		DrandRound:    s.signRound,
 	}
 	if s.start.Kind == ceremony.KindPhase2 {
 		st.SRS = hex.EncodeToString(s.start.SRS[:])
