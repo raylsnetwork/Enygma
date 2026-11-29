@@ -8,6 +8,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -72,7 +73,7 @@ test('check refuses a tag, an address, a repository or a commit that is not plai
   assert.ok(!fs.existsSync(marker), 'a value ran as code');
 });
 
-test('notes give two steps for each system, quoted, and the pinned origin check', () => {
+test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origin check; the notes give none', () => {
   const dir = dist();
   const r = run(['notes', dir], GOOD);
   assert.strictEqual(r.status, 0, r.stderr);
@@ -89,19 +90,25 @@ test('notes give two steps for each system, quoted, and the pinned origin check'
   // From source, the build and the run only at the commit announced.
   assert.match(commands, /git checkout 'f{40}'\n\[ "\$\(git rev-parse HEAD\)" = 'f{40}' \] && cd enygma_ceremony\/cmd\/ceremony && go build && \.\/ceremony join -url 'https:\/\/ceremony\.example\.org:8443'/);
   assert.match(commands, /git checkout 'f{40}'\nif \(\(git rev-parse HEAD\) -eq 'f{40}'\) \{ cd enygma_ceremony\/cmd\/ceremony; go build; if \(\$\?\) \{ \.\\ceremony\.exe join -url 'https:\/\/ceremony\.example\.org:8443' \} \} else \{ throw/);
-  // Every system's commands on the page, none of them a comment, which
-  // interactive zsh would run as a command.
-  for (const f of FILES) {
-    assert.ok(notes.includes(`'https://github.com/owner/repo/releases/download/ceremony-v1.2/${f}'`), `no commands for ${f} in the notes`);
-  }
-  const blocks = [...notes.matchAll(/```(?:sh|powershell)\n([\s\S]*?)```/g)];
-  assert.strictEqual(blocks.length, 2 * FILES.length + 2, 'a block per step, and from source two');
-  for (const [, block] of blocks) {
-    assert.doesNotMatch(block, /^#/m, 'a code block holds a comment');
-  }
-  assert.ok(notes.startsWith("**Before you run anything, compare with the ceremony's announcement.**"), 'the notes do not open with the announcement');
-  assert.ok(notes.includes("--signer-workflow 'owner/repo/.github/workflows/ceremony-release.yml' --source-ref 'refs/tags/ceremony-v1.2' --source-digest '" + SHA + "' --deny-self-hosted-runners"),
+  // No command is a comment, which interactive zsh would run as one.
+  assert.doesNotMatch(commands, /^#/m, 'COMMANDS.txt holds a comment');
+  assert.ok(commands.includes("gh attestation verify FILE --repo 'owner/repo' --signer-workflow 'owner/repo/.github/workflows/ceremony-release.yml' --source-ref 'refs/tags/ceremony-v1.2' --source-digest '" + SHA + "' --deny-self-hosted-runners"),
     'the origin check is not pinned');
+  assert.ok(commands.includes("gh release verify-asset 'ceremony-v1.2' FILE --repo 'owner/repo'"), 'no check that a file is this release\'s');
+  // Each line pastes as it is: no placeholder the shell reads as a redirection.
+  assert.doesNotMatch(commands, /<[a-z ]+>/, 'COMMANDS.txt holds a <placeholder>');
+  // The notes say what the commands from source pass, and no more.
+  assert.match(notes, /which pass the coordinator's address to the program built/);
+  // The notes, editable after publishing, describe and run nothing: the
+  // commands are in COMMANDS.txt, whose sha256 the announcement gives
+  // (the remediation review, section 5).
+  assert.ok(notes.startsWith("**Before you run anything, compare with the ceremony's announcement.**"), 'the notes do not open with the announcement');
+  for (const command of ['```', 'curl ', 'Invoke-WebRequest', 'Get-FileHash', 'git clone', 'go build &&', 'gh attestation', 'gh release']) {
+    assert.ok(!notes.includes(command), `the notes hold a command: ${command}`);
+  }
+  assert.match(notes, /check its sha256 against the one the announcement gives, never against these notes/);
+  const sum = crypto.createHash('sha256').update(commands).digest('hex');
+  assert.match(r.stdout, new RegExp(`COMMANDS\\.txt has sha256 ${sum}: announce it`), 'the run does not say COMMANDS.txt\'s sha256, to announce');
   for (const [i, f] of FILES.entries()) {
     assert.ok(notes.includes(`| \`${f}\` | \`${String(i).repeat(64)}\` |`), `no sha256 for ${f} in the notes`);
   }
@@ -113,6 +120,14 @@ test('each command says what it takes', () => {
     assert.notStrictEqual(r.status, 0, `${args} ran`);
     assert.match(r.stderr, /notes DIST|publish DIST|usage:/);
   }
+});
+
+test('notes write COMMANDS.txt\'s sha256 to the job summary, when there is one', () => {
+  const dir = dist();
+  const summary = path.join(tmp(), 'summary');
+  assert.strictEqual(run(['notes', dir], { ...GOOD, GITHUB_STEP_SUMMARY: summary }).status, 0);
+  const sum = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, 'COMMANDS.txt'))).digest('hex');
+  assert.match(fs.readFileSync(summary, 'utf8'), new RegExp(`COMMANDS\\.txt has sha256 \`${sum}\``));
 });
 
 test('notes name the GitHub app, when the release has one', () => {

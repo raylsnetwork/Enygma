@@ -32,26 +32,43 @@ every step. The same program runs the coordinator and every check.
 ## Contributing
 
 Open the ceremony's announcement: it gives the release's address, its commit, each program's
-sha256, the coordinator's address, and who reviewed and rebuilt the commit. Take the commands from
-the release (its notes, or `COMMANDS.txt`, one of its attested files), not from the coordinator's.
+sha256, the sha256 of the release's `COMMANDS.txt`, the coordinator's address, the signing key,
+for GitHub sign-in the app, and who reviewed and rebuilt the commit. Take the commands from that
+`COMMANDS.txt`, checked against the announcement: never from the release's notes, which anyone with
+write access to the repository can edit after it is published (its files and tag they cannot),
+nor from the coordinator.
 
-1. **Download and check the program for your system**, in a terminal (PowerShell on Windows), with
-   the release's first command: it downloads the program and checks its sha256 against the
-   release. **Compare that sha256 with the announcement**: the release's notes can be edited after
-   it is published, by anyone with write access to the repository, its files and tag cannot. Then
-   run it with the second command. Downloaded this way, with `curl` or `Invoke-WebRequest`, the
-   program raises no operating-system warning, signed or not. Or **build it from source**, at the
-   commit announced (not the tag's name, which can be moved), the strongest option, since you trust
-   only the code you build:
+1. **Get the commands, and check them.** In a terminal (PowerShell on Windows), download
+   `COMMANDS.txt` from the release the announcement names, and print its sha256:
+
+   ```bash
+   curl -fsSLO https://github.com/<owner>/<repo>/releases/download/<the tag announced>/COMMANDS.txt && shasum -a 256 COMMANDS.txt
+   ```
+
+   ```powershell
+   Invoke-WebRequest -UseBasicParsing https://github.com/<owner>/<repo>/releases/download/<the tag announced>/COMMANDS.txt -OutFile COMMANDS.txt; (Get-FileHash COMMANDS.txt -Algorithm SHA256).Hash
+   ```
+
+   (`sha256sum COMMANDS.txt` on Linux; PowerShell prints the digits in upper case.) **Compare it
+   with the announcement**, and go on only if it matches. Then follow `COMMANDS.txt` for your
+   system: its first command downloads the program and checks its sha256 against the release:
+   **compare that sha256 with the announcement** too; then run it with the second. Downloaded this
+   way, with `curl` or `Invoke-WebRequest`, the program raises no operating-system warning, signed
+   or not. Or **build it from source**, at the commit announced (not the tag's name, which can be
+   moved), the strongest option, since you trust only the code you build:
 
    ```bash
    git clone https://github.com/<owner>/<repo>.git && cd <repo> && git checkout <the commit announced>
    [ "$(git rev-parse HEAD)" = <the commit announced> ] && cd enygma_ceremony/cmd/ceremony && go build \
-       && ./ceremony join -url <the coordinator's address>
+       && ./ceremony join -url <the coordinator's address> -sign-key <the key announced> -github-app <the app's client ID, as announced>
    ```
 
-   The second line builds and runs only at the commit announced, however the first went. (On
-   Windows, in PowerShell, the release's notes give the same steps.) The program first prints
+   (`-github-app` only for a ceremony that signs in with GitHub.) Built from source, the program
+   knows no key or app but those you pass it: it then refuses a coordinator naming another app,
+   and an acceptance signed with another key. The second line builds and runs only at the commit
+   announced, however the first went. (`COMMANDS.txt` gives the same steps for PowerShell, with
+   the address, key and app the release was built with filled in: compare them with the
+   announcement before you run them.) The program first prints
    the commit it was built from, and its own sha256: compare them with the announcement. Built
    from source, only the commit compares: your build has its own sha256. `go build` in a clone
    stamps the commit; `go run` does not, and the program then says so.
@@ -83,9 +100,13 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
 
    ```bash
    ceremony verify -static <the phase's published copy> -dir <a new directory> \
-       -head <the announced head> -mine <your receipt> \
+       -head <the announced head> -mine <your receipt> -size <the announced size> \
        -key <the announced key> -drand <the announced round> -accepted <the file holding your acceptance>
    ```
+
+   For a Phase 2, in place of `-size`: `-ceremony <the protocol> -srs <the SRS> -srs-sha256 <its
+   announced sha256> -r1cs <the circuits' directory>` (without `-srs` and `-r1cs` it ends NOT
+   VERIFIED: the start is not checked).
 
    If your contribution is not there, `-accepted` says what the coordinator did: it signed
    another contribution as yours (EQUIVOCATION), or accepted yours and left it out (LEFT OUT).
@@ -200,13 +221,17 @@ repository's control to check.
    - `ceremony-<os>-<arch>` for macOS, Linux and Windows on x86-64 and ARM64, which join that
      coordinator when run with no arguments;
    - `SHA256SUMS`, and `BUILD`, the exact build command;
-   - `COMMANDS.txt`, each system's commands: download and check, then run;
+   - `COMMANDS.txt`, each system's commands (download and check, then run; and from source, with
+     the coordinator's address, the GitHub app and the signing key passed in), and the provenance
+     check below; the build job prints its sha256, which the announcement gives;
    - a provenance attestation for each binary and for `COMMANDS.txt`. Check one with
      `gh attestation verify <file> --repo <owner>/<repo> --signer-workflow
      <owner>/<repo>/.github/workflows/ceremony-release.yml --source-ref refs/tags/<tag>
      --source-digest <the commit> --deny-self-hosted-runners`: that GitHub's runner built it, with
      this workflow, from that commit. It does not cover `CEREMONY_URL`, nor what the code does;
-   - release notes that open by asking participants to compare with the announcement.
+   - release notes that open by asking participants to compare with the announcement, and hold
+     no command: they can be edited after publishing, so they name `COMMANDS.txt` and say to check
+     its sha256 against the announcement.
 
    It ends with `gh release verify`, which fails unless the release is immutable.
 4. Have the reviewers rebuild the commit (`BUILD`) and compare with `SHA256SUMS`, then announce

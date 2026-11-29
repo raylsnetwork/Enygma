@@ -4,7 +4,8 @@
 #
 #   ceremony_release.sh check          refuse a tag, coordinator address,
 #                                      repository or commit that is not plain
-#   ceremony_release.sh notes DIST     write DIST/notes.md and DIST/COMMANDS.txt
+#   ceremony_release.sh notes DIST     write DIST/COMMANDS.txt, the commands,
+#                                      and DIST/notes.md, which holds none,
 #                                      from DIST/SHA256SUMS
 #   ceremony_release.sh publish DIST   publish DIST as the tag's release, only
 #                                      while the tag is the commit built
@@ -12,9 +13,10 @@
 # It reads TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
 # ceremony's GitHub OAuth app, for a GitHub phase; may be empty),
 # CEREMONY_SIGN_KEY (the public half of the key the coordinator signs its
-# acceptances with; may be empty), GITHUB_REPOSITORY and GITHUB_SHA from the environment. Each reaches participants' shells in the commands the notes
-# give, so each is checked to be plain before any is used (audit L14, M8),
-# and quoted where it is used all the same.
+# acceptances with; may be empty), GITHUB_REPOSITORY and GITHUB_SHA from
+# the environment. Each reaches participants' shells in the commands
+# COMMANDS.txt gives, so each is checked to be plain before any is used
+# (audit L14, M8), and quoted where it is used all the same.
 #
 #   node --test scripts/ceremony_release.test.js   (make page-check)
 set -euo pipefail
@@ -52,12 +54,13 @@ notes() {
     [[ "$(sum "$f")" =~ ^[0-9a-f]{64}$ ]] || die "no sha256 for $f in $dist/SHA256SUMS"
   done
 
-  # Two steps for each system: download and check, then run. Between them,
-  # the participant compares the sha256 with the announcement, which these
-  # notes, editable after publishing, cannot change (audit M9). The run
-  # checks again, so a pasted block never runs a program whose sha256 is
-  # not this release's. No step holds a comment: interactive zsh, macOS's
-  # shell, runs a pasted "#" line as a command.
+  # Two steps for each system, in COMMANDS.txt: download and check, then
+  # run. Between them, the participant compares the sha256 with the
+  # announcement, which the release's notes, editable after publishing,
+  # cannot change (audit M9). The run checks again, so a pasted step never
+  # runs a program whose sha256 is not this release's. No line holds a
+  # comment: interactive zsh, macOS's shell, runs a pasted "#" line as a
+  # command.
   local systems=(
     "macOS (Apple silicon)|ceremony-darwin-arm64|shasum -a 256"
     "macOS (Intel)|ceremony-darwin-amd64|shasum -a 256"
@@ -95,7 +98,11 @@ notes() {
 [ \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url '$CEREMONY_URL'$app_flag"
   local from_source_windows="git clone '$repo.git'; cd '$name'; git checkout '$GITHUB_SHA'
 if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; go build; if (\$?) { .\\ceremony.exe join -url '$CEREMONY_URL'$app_flag } } else { throw 'this is not the commit announced' }"
-  local system label file checker lang
+  local system label file checker
+  # What COMMANDS.txt's commands from source pass to the program built.
+  local passed="the coordinator's address"
+  [[ -n "${CEREMONY_GITHUB_APP:-}" ]] && passed+=", the GitHub app"
+  [[ -n "${CEREMONY_SIGN_KEY:-}" ]] && passed+=", the signing key"
   {
     echo "Commands for the Enygma setup ceremony's participant program, release $TAG of $GITHUB_REPOSITORY, commit $GITHUB_SHA."
     echo "Before running one, compare the commit and the program's sha256 with the ceremony's announcement."
@@ -115,10 +122,26 @@ if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; g
     echo
     echo "== From source, on Windows (PowerShell) =="
     printf '%s\n' "$from_source_windows"
+    echo
+    echo "== Where a program came from: GitHub's runner built it, with this workflow, from that commit; and that a file is this release's. Put the file's name for FILE =="
+    printf '%s\n' "gh attestation verify FILE --repo '$GITHUB_REPOSITORY' --signer-workflow '$workflow' --source-ref 'refs/tags/$TAG' --source-digest '$GITHUB_SHA' --deny-self-hosted-runners"
+    printf '%s\n' "gh release verify-asset '$TAG' FILE --repo '$GITHUB_REPOSITORY'"
   } > "$dist/COMMANDS.txt"
+  # The one sha256 participants take from the announcement before any
+  # command: the notes, editable after publishing, give none to run (the
+  # remediation review, section 5).
+  local commands_sum
+  commands_sum=$( (sha256sum "$dist/COMMANDS.txt" 2>/dev/null || shasum -a 256 "$dist/COMMANDS.txt") | awk '{ print $1 }')
+  echo "COMMANDS.txt has sha256 $commands_sum: announce it, beside the commit and each program's sha256."
+  [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] &&
+    echo "COMMANDS.txt has sha256 \`$commands_sum\`: announce it, beside the commit and each program's sha256." >> "$GITHUB_STEP_SUMMARY"
 
+  # The notes describe, and hold no command: they can be edited after the
+  # release is published, by anyone with write access to the repository,
+  # where COMMANDS.txt, attested, cannot, and the announcement gives its
+  # sha256 (the remediation review, section 5).
   {
-    echo "**Before you run anything, compare with the ceremony's announcement.** This release's commit, \`$GITHUB_SHA\`, and each program's sha256 below must be the ones the organizers announced. These notes can be edited after the release is published; its files and its tag cannot."
+    echo "**Before you run anything, compare with the ceremony's announcement.** This release's commit, \`$GITHUB_SHA\`, each program's sha256 below, and the sha256 of \`COMMANDS.txt\` must be the ones the organizers announced. These notes can be edited after the release is published; its files and its tag cannot."
     echo
     echo "The Enygma setup ceremony's participant program, built by this repository's \`ceremony-release\` workflow from tag \`$TAG\`. Run with no command, it joins the coordinator at $CEREMONY_URL and contributes. Leave it running until it says you are done, then publish the receipt it prints."
     if [[ -n "${CEREMONY_GITHUB_APP:-}" ]]; then
@@ -134,38 +157,11 @@ if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; g
     echo "| --- | --- |"
     for f in "${FILES[@]}"; do echo "| \`$f\` | \`$(sum "$f")\` |"; done
     echo
-    echo "Copy the commands for your system from here, or from \`COMMANDS.txt\`, an attested file of this release, never from the coordinator. \`gh release verify-asset '$TAG' <file> --repo '$GITHUB_REPOSITORY'\` checks a downloaded file is this release's."
-    for system in "${systems[@]}"; do
-      IFS='|' read -r label file checker <<< "$system"
-      lang='sh'
-      [[ -z "$checker" ]] && { lang=powershell; label="$label (PowerShell)"; }
-      echo
-      echo "**$label.** Download and check:"
-      echo
-      echo "\`\`\`$lang"
-      download "$file" "$checker"
-      echo '```'
-      echo
-      echo "Compare \`$(sum "$file")\` with the announcement, then run:"
-      echo
-      echo "\`\`\`$lang"
-      runs "$file" "$checker"
-      echo '```'
-    done
+    echo "**How to run it.** The commands, for each system and to build from source, are in \`COMMANDS.txt\`, a file of this release, attested as the programs are; these notes hold none. Download it, check its sha256 against the one the announcement gives, never against these notes, and follow it, as the repository's \`enygma_ceremony/README.md\` says under Contributing. Never take a command from the coordinator."
     echo
-    echo "**Where a program came from:** \`gh attestation verify <file> --repo '$GITHUB_REPOSITORY' --signer-workflow '$workflow' --source-ref 'refs/tags/$TAG' --source-digest '$GITHUB_SHA' --deny-self-hosted-runners\` checks GitHub's runner built it, with this workflow, from that commit. It does not cover the repository variables the coordinator's address, the GitHub app and the signing key came from (CEREMONY_URL, CEREMONY_GITHUB_APP, CEREMONY_SIGN_KEY), nor what the commit's code does: people independent of the organizers review the commit and rebuild it as \`BUILD\` says, and the announcement names them."
+    echo "**Where a program came from:** GitHub's attestation shows its runner built each program, and \`COMMANDS.txt\`, with this repository's \`ceremony-release\` workflow, from tag \`$TAG\` at commit \`$GITHUB_SHA\`; \`COMMANDS.txt\` gives the command that checks it. It does not cover the repository variables the coordinator's address, the GitHub app and the signing key came from (CEREMONY_URL, CEREMONY_GITHUB_APP, CEREMONY_SIGN_KEY), nor what the commit's code does: people independent of the organizers review the commit and rebuild it as \`BUILD\` says, and the announcement names them."
     echo
-    echo "**From source**, the strongest option: build the commit announced, not the tag's name, with \`go build\`, which stamps the commit into the program; it prints it, to compare with the announcement (a program built so has its own sha256: only the commit compares)."
-    echo
-    echo '```sh'
-    printf '%s\n' "$from_source_unix"
-    echo '```'
-    echo
-    echo "On Windows (PowerShell):"
-    echo
-    echo '```powershell'
-    printf '%s\n' "$from_source_windows"
-    echo '```'
+    echo "**From source**, the strongest option: build the commit announced, not the tag's name, with \`go build\`, which stamps the commit into the program; it prints it, to compare with the announcement (a program built so has its own sha256: only the commit compares). \`COMMANDS.txt\` gives the commands, which pass $passed to the program built."
   } > "$dist/notes.md"
 }
 
