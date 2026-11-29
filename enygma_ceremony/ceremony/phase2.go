@@ -481,11 +481,14 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 	}
 	err = nil
 	// Every directory from each key's up to keysDir: writeKey's MkdirAll may
-	// have made any of them below keysDir, whose name is in the one above.
-	// (phase2-seal makes keysDir itself, and syncs above it, before.)
+	// have made any of them below keysDir. (phase2-seal's keysDir is a new
+	// directory beside -keys, which it renames to -keys once the record is
+	// in it too, and syncs the directory above after.)
 	dirs := map[string]bool{filepath.Clean(keysDir): true}
 	for _, k := range keys {
-		err = errors.Join(err, os.Remove(k.tmp))
+		if rerr := os.Remove(k.tmp); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("%s, written beside a key, is left over: remove it (%w)", k.tmp, rerr))
+		}
 		for d := filepath.Dir(k.path); ; d = filepath.Dir(d) {
 			dirs[d] = true
 			if d == filepath.Clean(keysDir) || d == filepath.Dir(d) {
@@ -497,7 +500,7 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 		err = errors.Join(err, durable.SyncDir(dir))
 	}
 	if err != nil {
-		return sealed, fmt.Errorf("the keys are in place, but: %w (remove them before sealing again)", err)
+		return sealed, fmt.Errorf("the keys are written in %s, but: %w", keysDir, err)
 	}
 	return sealed, nil
 }

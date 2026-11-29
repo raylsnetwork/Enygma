@@ -171,12 +171,14 @@ with a new round.
    must be the announced one. A Phase 2 is only as sound as the SRS it starts from.
 4. Each Phase 2 starts from that SRS (`phase2-new … -srs phase1.srs -srs-sha256 <announced>`), is
    served with it (`coordinate -srs … -srs-sha256 … -r1cs …`), closes as above, and is sealed with
-   `ceremony phase2-seal … -srs-sha256 <announced> -include <lined-up receipts> -keys <dir>`. Its
+   `ceremony phase2-seal … -srs-sha256 <announced> -include <lined-up receipts> -keys <a new dir>`. Its
    `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
    `"unverified": true`.
-5. Deploy only keys a record names, then approve them as the README says
-   ([Approving production keys and verifiers](README.md#approving-production-keys-and-verifiers)),
-   `verify-keys` comparing the installed keys with both seals' records.
+5. Approve the keys as the README says
+   ([Approving production keys and verifiers](README.md#approving-production-keys-and-verifiers)):
+   publish the approved sha256s of both seals' records; run `verify-keys` on the sealed directory
+   against them; only then deploy, and only keys a record names; and run `verify-keys` again on the
+   installed keys.
 
 ## Independent verifiers, for each phase
 

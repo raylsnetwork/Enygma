@@ -611,12 +611,21 @@ func writeRecord(path string, r sealRecord) error {
 	}
 	switch serr := durable.SyncDir(dir); {
 	case serr != nil:
-		return fmt.Errorf("the record is in place, but: %w (remove the seal's outputs before sealing again)", errors.Join(rerr, serr))
+		return fmt.Errorf("%w: %w", errRecordUnsynced, errors.Join(rerr, serr))
 	case rerr != nil: // the seal is done; only the name written beside is left
-		return fmt.Errorf("the record is in place, and the seal done, but %s, written beside it, is left over: remove it (%w)", f.Name(), rerr)
+		return fmt.Errorf("%w, and the seal done, but %s, written beside it, is left over: remove it (%w)", errRecordInPlace, f.Name(), rerr)
 	}
 	return nil
 }
+
+// errRecordInPlace is writeRecord's error once the record is in place: what
+// failed after (a sync, a name to remove) leaves the seal it ends complete.
+// errRecordUnsynced is the one where the record's directory could not be
+// synced, so the record may not be on disk yet.
+var (
+	errRecordInPlace  = errors.New("the record is in place")
+	errRecordUnsynced = fmt.Errorf("%w, but its directory could not be synced", errRecordInPlace)
+)
 
 // outputDir makes the directory a seal writes into, syncing what it makes,
 // and checks it takes hard links and a sync (durable.CheckDir): before the
@@ -626,6 +635,51 @@ func outputDir(dir string) error {
 		return err
 	}
 	return durable.CheckDir(dir)
+}
+
+// keysCollide refuses a Phase 2 seal's outputs that would land on one
+// another (the remediation review, other table): two paths one file where
+// letter case is not told apart (macOS's and Windows' file systems), a key
+// named as the record is, or one output a directory another is written
+// under. A key path is printable ASCII, no name in it ending in "." or " ",
+// nor holding "~" and a digit: macOS's file systems take two spellings of
+// one accented letter as one name, Windows drops a name's trailing dots and
+// spaces, and NTFS may give a file a short name such as PAYMEN~1.KEY, so
+// with those no comparison here would tell what one file system holds as
+// one file. ceremony.CircuitsIn refuses two keys at one path as written.
+func keysCollide(circuits []ceremony.Circuit) error {
+	paths := []string{phase2SealFile}
+	for _, c := range circuits {
+		for _, k := range []string{c.PK, c.VK} {
+			k = filepath.ToSlash(filepath.Clean(k))
+			if strings.IndexFunc(k, func(r rune) bool { return r < 0x20 || r > 0x7e }) >= 0 {
+				return fmt.Errorf("%s's key path %q holds a character beyond printable ASCII", c.Name, k)
+			}
+			for _, name := range strings.Split(k, "/") {
+				if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+					return fmt.Errorf("%s's key path %q has a name ending in a dot or a space, which Windows drops", c.Name, k)
+				}
+				for i := 0; i+1 < len(name); i++ {
+					if name[i] == '~' && name[i+1] >= '0' && name[i+1] <= '9' {
+						return fmt.Errorf("%s's key path %q has a name like a Windows short name (~ and a digit), which another file may have", c.Name, k)
+					}
+				}
+			}
+			paths = append(paths, k)
+		}
+	}
+	for i, a := range paths {
+		for _, b := range paths[i+1:] {
+			la, lb := strings.ToLower(a), strings.ToLower(b)
+			switch {
+			case la == lb:
+				return fmt.Errorf("two of the seal's outputs, %s and %s, would be one file where letter case is not told apart", a, b)
+			case strings.HasPrefix(lb, la+"/"), strings.HasPrefix(la, lb+"/"):
+				return fmt.Errorf("of the seal's outputs %s and %s, one is a directory the other is written under", a, b)
+			}
+		}
+	}
+	return nil
 }
 
 // mustBeNew refuses if any of a seal's outputs is there already, or cannot

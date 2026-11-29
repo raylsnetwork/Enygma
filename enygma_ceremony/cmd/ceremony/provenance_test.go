@@ -3,8 +3,10 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -84,7 +86,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		// The wrong file is refused before a seal loads its chain or fetches
 		// its beacon: here there is no chain to load.
 		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", forged, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",
-			"-unverified-beacon", strings.Repeat("5a", 32), "-head", srsHash, "-transcript", filepath.Join(t.TempDir(), "none"), "-keys", t.TempDir())
+			"-unverified-beacon", strings.Repeat("5a", 32), "-head", srsHash, "-transcript", filepath.Join(t.TempDir(), "none"), "-keys", filepath.Join(t.TempDir(), "keys"))
 		if code != 1 || !strings.Contains(stderr, "not the SRS announced") {
 			t.Fatalf("phase2-seal from another SRS: exit %d, want 1 at once\n%s%s", code, stdout, stderr)
 		}
@@ -145,7 +147,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		}
 	})
 	t.Run("the seal record names Phase 1", func(t *testing.T) {
-		keys := t.TempDir()
+		keys := filepath.Join(t.TempDir(), "keys")
 		next := filepath.Join(p2, "p2-1")
 		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next); code != 0 || !strings.Contains(stdout, "on the SRS of sha256 "+srsHash) {
 			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
@@ -185,6 +187,54 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 			if c.PKHash != sha256Hex(t, filepath.Join(keys, c.PK)) || c.VKHash != sha256Hex(t, filepath.Join(keys, c.VK)) {
 				t.Fatalf("the seal recorded %s %s, %s %s: not the keys' sha256s", c.PK, c.PKHash, c.VK, c.VKHash)
 			}
+		}
+		// The keys came into -keys together, by one rename: nothing was
+		// written beside it but -keys itself (the remediation review,
+		// other table).
+		if beside, err := os.ReadDir(filepath.Dir(keys)); err != nil || len(beside) != 1 || beside[0].Name() != "keys" {
+			t.Fatalf("beside the keys after the seal: %v (%v), want -keys alone", beside, err)
+		}
+		// Readable by all, as a deployment reads it (os.MkdirTemp makes
+		// a directory its owner's alone).
+		if fi, err := os.Stat(keys); err != nil {
+			t.Fatal(err)
+		} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o755 {
+			t.Fatalf("the keys' directory: %v, want it readable by all (0755)", fi.Mode())
+		}
+	})
+	t.Run("a seal that fails leaves no keys", func(t *testing.T) {
+		// The start, given as a contribution: the seal is refused as it
+		// replays it, after it has made the directory it writes in.
+		keys := filepath.Join(t.TempDir(), "keys")
+		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",
+			"-unverified-beacon", strings.Repeat("5a", 32), "-head", sha256Hex(t, start), "-keys", keys, start)
+		if code == 0 {
+			t.Fatalf("phase2-seal of the start as a contribution: exit 0\n%s%s", stdout, stderr)
+		}
+		if beside, err := os.ReadDir(filepath.Dir(keys)); err != nil || len(beside) != 0 {
+			t.Fatalf("after a seal that failed: %v (%v) left, want nothing\n%s", beside, err, stderr)
+		}
+	})
+	t.Run("a complete seal whose rename fails is kept", func(t *testing.T) {
+		rename := renameKeys
+		renameKeys = func(string, string) error { return errors.New("injected: the rename failed") }
+		t.Cleanup(func() { renameKeys = rename })
+		keys := filepath.Join(t.TempDir(), "keys")
+		next := filepath.Join(t.TempDir(), "p2-1")
+		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next); code != 0 {
+			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
+		}
+		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",
+			"-unverified-beacon", strings.Repeat("5a", 32), "-head", sha256Hex(t, next), "-keys", keys, next)
+		if code == 0 || !strings.Contains(stderr, "the seal is complete in") {
+			t.Fatalf("phase2-seal whose rename fails: exit %d\n%s%s", code, stdout, stderr)
+		}
+		beside, err := os.ReadDir(filepath.Dir(keys))
+		if err != nil || len(beside) != 1 || !strings.HasPrefix(beside[0].Name(), ".keys.partial-") {
+			t.Fatalf("after a rename that failed: %v (%v), want the complete seal kept beside -keys", beside, err)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(keys), beside[0].Name(), "ceremony-seal.json")); err != nil {
+			t.Fatalf("the seal kept holds no record: %v", err)
 		}
 	})
 }

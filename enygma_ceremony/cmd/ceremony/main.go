@@ -330,7 +330,9 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("the SRS is in place, but: %w (remove it before sealing again)", err)
 		}
 		record := sealRecord{Kind: "srs", Head: c.head, Contributions: len(c.paths), Beacon: rec, SRS: hex.EncodeToString(r.Hash[:]), Included: c.included(), Rehearsal: *rehearsal}
-		if err := writeRecord(*out+".json", record); err != nil {
+		if err := writeRecord(*out+".json", record); errors.Is(err, errRecordUnsynced) {
+			return fmt.Errorf("%w (remove the seal's outputs before sealing again)", err)
+		} else if err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n  %s\n  sha256 %x: announce it, for every Phase 2 to start from\n  and its record to %s.json\n",
@@ -372,6 +374,10 @@ func phase2New(fs *flag.FlagSet) func([]string, io.Writer) error {
 	}
 }
 
+// renameKeys renames phase2-seal's complete seal to -keys: os.Rename, but
+// for a test that makes it fail.
+var renameKeys = os.Rename
+
 // phase2Seal replays a protocol's Phase 2 and writes its keys, and a record
 // of what it sealed (ceremony-seal.json in the keys directory).
 func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
@@ -380,8 +386,9 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 	r1cs, circuitsIn := circuitsFlags(fs)
 	chain := chainFlags(fs, srsIn.rehearsal)
 	beacon := beaconFlags(fs, srsIn.rehearsal)
-	keys := fs.String("keys", "", "the directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key (no key may exist)")
-	return func(args []string, w io.Writer) error {
+	keys := fs.String("keys", "", "a new directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key, "+
+		"with their record: they appear in it together")
+	return func(args []string, w io.Writer) (err error) {
 		if *name == "" || !srsIn.given() || *r1cs == "" || *keys == "" {
 			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 (or -phase1 with -phase1-head, -phase1-drand and -phase1-close-at), -r1cs, "+
 				"-transcript, -head, -include, the beacon (-drand with -close-at) and -keys (a rehearsal, -rehearsal: the contributions as files, no -include, "+
@@ -394,27 +401,61 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if _, _, _, err := chain.usage(args); err != nil {
 			return err
 		}
-		recordPath := filepath.Join(*keys, phase2SealFile)
 		circuits, err := circuitsIn(w)
 		if err != nil {
 			return err
 		}
 		// Every output, before the SRS (-phase1 reseals Phase 1) and the
-		// replay (audit I8).
-		outputs := []string{recordPath}
-		for _, c := range circuits {
-			outputs = append(outputs, filepath.Join(*keys, c.PK), filepath.Join(*keys, c.VK))
-		}
-		if err := mustBeNew(outputs...); err != nil {
+		// replay (audit I8): -keys a new directory, and no two outputs
+		// landing on one another.
+		if err := keysCollide(circuits); err != nil {
 			return err
+		}
+		// -keys as one path for everything below, the directory above it
+		// included: a link before a ".." would otherwise put them apart.
+		keysPath := filepath.Clean(*keys)
+		if err := mustBeNew(keysPath); err != nil {
+			return fmt.Errorf("-keys is a new directory, which the keys and their record appear in together: %w", err)
 		}
 		// Before reading the SRS, which with -phase1 reseals Phase 1, and
 		// the replay; the SRS is checked before the chain or the beacon, so
 		// a wrong one is refused before either is fetched. The chain's own
 		// checks (its signatures, -include among its files) come after the
 		// SRS, and so after a -phase1 reseal; its flags were checked above.
-		if err := outputDir(*keys); err != nil {
+		parent := filepath.Dir(keysPath)
+		if err := outputDir(parent); err != nil {
 			return err
+		}
+		// The keys and their record are written into a new directory
+		// beside -keys, made now, before the hours below, and it renamed to
+		// -keys once whole: a deployment, or a crash, sees every key with
+		// its record, or none (audit I8, I19; the remediation review, other
+		// table).
+		partial, err := os.MkdirTemp(parent, "."+filepath.Base(keysPath)+".partial-")
+		if err != nil {
+			return err
+		}
+		// Removed, whole, on any failure before the seal is complete:
+		// nothing was put in -keys, whatever the error says of the
+		// directory it was written in. A complete seal is kept.
+		kept := false
+		defer func() {
+			if !kept {
+				if rerr := os.RemoveAll(partial); rerr != nil {
+					err = errors.Join(err, fmt.Errorf("removing %s, an unfinished seal: %w (delete it)", partial, rerr))
+				}
+			}
+		}()
+		discarded := func(err error) error {
+			return fmt.Errorf("nothing was put in -keys: the seal, written beside it, is not complete (%w)", err)
+		}
+		if err := os.Chmod(partial, 0o755); err != nil {
+			return discarded(err)
+		}
+		// Its name in the directory above on disk now, before the hours
+		// below: a complete seal kept in it (should its rename fail) lasts.
+		if err := durable.SyncDir(parent); err != nil {
+			return discarded(err)
 		}
 		srs, _, err := srsIn.read(w)
 		if err != nil {
@@ -428,9 +469,12 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		sealed, err := ceremony.SealPhase2(*keys, *name, srs, circuits, b.Value, c.sealed())
-		if err != nil {
-			return err
+		// SealPhase2 returns the keys it sealed with what failed after every
+		// one was in place (a sync, a name to remove): the seal is then
+		// complete once its record is, and kept, not removed.
+		sealed, sealErr := ceremony.SealPhase2(partial, *name, srs, circuits, b.Value, c.sealed())
+		if sealErr != nil && len(sealed.Keys) != len(circuits) {
+			return discarded(sealErr)
 		}
 		phase1 := sealed.Phase1
 		// The SRS's sha256 and provenance are those of the bytes the seal
@@ -440,19 +484,41 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 				Head: hex.EncodeToString(phase1.Head[:]), Contributions: phase1.Contributions,
 				DrandRound: phase1.Beacon.DrandRound, CloseAt: phase1.Beacon.CloseAt, Unverified: phase1.Beacon.DrandRound == 0,
 			}}
-		fmt.Fprintf(w, "Wrote, from %d contributions, into %s:\n", len(c.paths), *keys)
 		// The record is made from what the seal read and wrote, in hand,
 		// not from reading the keys back after they are in place (audit I8).
 		for i, ci := range circuits {
 			k := sealed.Keys[i]
 			record.Circuits = append(record.Circuits, circuitRecord{Name: ci.Name, PK: ci.PK, VK: ci.VK,
 				R1CS: hex.EncodeToString(k.R1CS[:]), PKHash: hex.EncodeToString(k.PK[:]), VKHash: hex.EncodeToString(k.VK[:])})
+		}
+		rerr := writeRecord(filepath.Join(partial, phase2SealFile), record)
+		if rerr != nil && !errors.Is(rerr, errRecordInPlace) {
+			return discarded(errors.Join(sealErr, rerr))
+		}
+		// The seal is complete: kept from here on, for the operator to move
+		// into place should anything below fail.
+		kept = true
+		const move = "check it (and delete any file the error names as left over), then move it to -keys whole, with nothing at -keys then"
+		if err := errors.Join(sealErr, rerr); err != nil {
+			return fmt.Errorf("the seal is complete in %s, but: %w: %s", partial, err, move)
+		}
+		// A rename refuses a directory there with anything in it (one made
+		// meanwhile), and fails on a file held open on Windows.
+		if err := renameKeys(partial, keysPath); err != nil {
+			return fmt.Errorf("the seal is complete in %s, but could not be renamed to -keys (%w): %s", partial, err, move)
+		}
+		if err := durable.SyncDir(parent); err != nil {
+			return fmt.Errorf("the seal is complete in %s, but its name in the directory above may not be on disk yet: %w "+
+				"(sync, then check it is there)", keysPath, err)
+		}
+		fmt.Fprintf(w, "Wrote, from %d contributions, into %s, together:\n", len(c.paths), keysPath)
+		for _, ci := range circuits {
 			fmt.Fprintf(w, "  %-24s %s  %s\n", ci.Name, ci.PK, ci.VK)
 		}
-		if err := writeRecord(recordPath, record); err != nil {
-			return err
+		fmt.Fprintf(w, "and their record, %s.\n", filepath.Join(keysPath, phase2SealFile))
+		if !*srsIn.rehearsal {
+			fmt.Fprintln(w, "Before deploying them, check them with verify-keys against both seals' approved records.")
 		}
-		fmt.Fprintf(w, "and its record to %s\n", recordPath)
 		return nil
 	}
 }
