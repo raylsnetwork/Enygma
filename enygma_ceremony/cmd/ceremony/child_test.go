@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"enygma_ceremony/ceremony"
@@ -67,4 +68,46 @@ func TestContributeInChild(t *testing.T) {
 			t.Fatal("the child contributed to junk")
 		}
 	})
+}
+
+// TestChildEnvironment (audit I16): the child runs with GOTRACEBACK pinned to
+// single, an inherited one that would dump core dropped, and with its own
+// settings.
+func TestChildEnvironment(t *testing.T) {
+	env := childEnviron([]string{"HOME=/home/a", "GOTRACEBACK=crash", "PATH=/bin"}, 42)
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "GOTRACEBACK=crash") || !strings.Contains(joined, "GOTRACEBACK=single") {
+		t.Fatalf("the child's environment: %q, want GOTRACEBACK=single only", env)
+	}
+	for _, want := range []string{"HOME=/home/a", childEnv + "=1", childSizeEnv + "=42"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("the child's environment lacks %s: %q", want, env)
+		}
+	}
+}
+
+// TestChildRefusesAnotherProgram (audit L18): the contribution's child is
+// started only from the file this program was as it started: one put in its
+// place since is refused.
+func TestChildRefusesAnotherProgram(t *testing.T) {
+	if _, err := selfHash(); err != nil { // as the program starts
+		t.Fatal(err)
+	}
+	real, err := programPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, err := programFile(); err != nil || path != real {
+		t.Fatalf("programFile: %s, %v; want %s, the program unchanged", path, err, real)
+	}
+	other := filepath.Join(t.TempDir(), "ceremony")
+	if err := os.WriteFile(other, []byte("another program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := programPath
+	t.Cleanup(func() { programPath = orig })
+	programPath = func() (string, error) { return other, nil }
+	if _, err := programFile(); err == nil || !strings.Contains(err.Error(), "has changed since it started") {
+		t.Fatalf("programFile with another program in its place: %v, want it refused", err)
+	}
 }

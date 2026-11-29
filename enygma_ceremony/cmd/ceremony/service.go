@@ -97,6 +97,11 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 	defer stop()
 	c.HTTP, c.Out = participant.HTTPClient(), w
 	c.Contribute = contributeInChild(ctx) // the randomness never lives in this process
+	// The child is started only from the file read here (programFile): one
+	// this program cannot read stops it now, not at its turn.
+	if _, err := selfHash(); err != nil {
+		return fmt.Errorf("this program cannot read its own file, which it contributes from and checks: %w", err)
+	}
 	fmt.Fprint(w, selfDescription())
 	fmt.Fprintf(w, "Joining the Enygma setup ceremony at %s.\nLeave this running until it says you are done; it waits for your turn by itself.\n", c.URL)
 	r, err := c.Run(ctx)
@@ -371,10 +376,8 @@ func selfDescription() string {
 		v = "unknown (no commit stamped: go run, -buildvcs=false, or outside a git clone; build it with go build in a clone of the commit announced, as the release's notes say, to compare it)"
 	}
 	s := "This program: commit " + v
-	if path, err := os.Executable(); err == nil {
-		if h, _, err := transcript.HashFile(path); err == nil {
-			s += fmt.Sprintf(", sha256 %x", h)
-		}
+	if h, err := selfHash(); err == nil { // the file a contribution's child is started from, checked against it then
+		s += fmt.Sprintf(", sha256 %x", h)
 	}
 	return s + ". Compare them with the ceremony's announcement.\n"
 }

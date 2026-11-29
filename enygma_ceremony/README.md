@@ -58,8 +58,11 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
 2. **It joins.** Type a name to show in the transcript if you like, or leave it empty to stay
    anonymous. If the ceremony uses GitHub sign-in, it shows a code to enter at
    github.com/login/device.
-3. **It waits for your turn.** Leave it running; you can use the computer meanwhile. If your laptop
-   sleeps or your network drops for a few minutes you keep your place.
+3. **It waits for your turn.** Leave it running, and leave the program's file where it is: it
+   contributes from that file only if it is still the one it checked at the start (off Linux, a
+   file swapped in at the very moment its turn starts could still pass). If your laptop
+   sleeps or your network drops for a few minutes you keep your place. It asks for your name
+   once; if the coordinator restarts, it joins again by itself, under the same name.
 4. **On your turn** it downloads the latest state, adds your randomness and uploads the result:
    a few minutes at Phase 1's full size, a few seconds in Phase 2.
 5. **You get a receipt:** your contribution's sha256, printed as soon as the coordinator accepts
@@ -75,17 +78,22 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
    ```
 
 The randomness comes from your machine (`crypto/rand`). It is drawn inside gnark's `Contribute`, in
-a separate process that exits as soon as it has written your contribution, with core dumps off: the
+a separate process that exits as soon as it has written your contribution, with core dumps off
+where the system lets a program say so (macOS, Linux and the BSDs; on Windows, the system's
+crash-dump settings decide): the
 program never writes it anywhere, and the program you watch, which uploads the contribution and
 prints your receipt, never holds it. Like anything in memory, it could still reach the disk if the
 operating system moved that process's memory to swap or a hibernation file while it ran; full-disk
 encryption (FileVault, BitLocker, LUKS) covers that.
 
-The arithmetic on the randomness, gnark's, does not take the same time whatever the randomness
-is. Someone else running code on the same machine while it runs could in principle learn some of it
-from timing. So contribute from a machine nobody else uses, with other programs, and browser tabs,
-closed until the program says you are done. One contribution kept secret is what the ceremony
-needs: yours counts if it stays yours.
+Any program running as you while your contribution is made can read all of your randomness: it
+can read the contributing process's memory (on Linux the program shuts out other processes of
+yours that are not root and start reading after it begins, not one already there; elsewhere
+nothing does), or replace the program before it starts. Other users' programs could in principle
+learn some of it from timing, as gnark's arithmetic on it does not take the same time whatever it
+is. So contribute from a machine, a virtual machine, a live USB or an account of your own that
+runs nothing else you have not checked, with browser tabs closed, until the program says you are
+done. One contribution kept secret is what the ceremony needs: yours counts if it stays yours.
 
 The receipt is yours only if this program made it. If the coordinator says you have contributed
 already, the program checks that against the contributions it made itself in this run, and against

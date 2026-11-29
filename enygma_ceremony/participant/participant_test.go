@@ -290,6 +290,179 @@ func TestRejoinsAfterARestart(t *testing.T) {
 	}
 }
 
+// TestAsksTheNameOnce (audit L7): an anonymous participant, who gave no
+// name, is asked once a run: joining again after a restart uses the
+// answer, an empty one too, rather than stop at a prompt nobody watches.
+func TestAsksTheNameOnce(t *testing.T) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	p.blocker(t) // holds the turn, so the program waits
+	var out syncBuffer
+	var asked atomic.Int32
+	c := &Client{URL: p.url, Out: &out, AskName: func() string { asked.Add(1); return "" }}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Run(context.Background())
+		done <- err
+	}()
+	waitForTimes(t, &out, "Waiting for your turn", 1, done)
+	p.restartBlocked(t)
+	waitForTimes(t, &out, "Waiting for your turn", 2, done)
+	p.restart(t)
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("asked for a name %d times across a restart, want once", n)
+	}
+}
+
+// TestStopsAfterSoManyTurns (audit L9): a coordinator that gives turn after
+// turn and never takes a contribution is given up on after maxTurns, and a
+// turn lost is waited after, not asked for again at once.
+func TestStopsAfterSoManyTurns(t *testing.T) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	real := *p.handler.Load()
+	endless := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/turn":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"go","index":0,"sha256":"`+strings.Repeat("ab", 32)+`","deadline":"2099-01-01T00:00:00Z"}`)
+			return
+		case "/v1/state":
+			http.Error(w, `{"error":"it is not your turn"}`, http.StatusConflict)
+			return
+		}
+		real.ServeHTTP(w, r)
+	}))
+	p.handler.Store(&endless)
+	var waited []time.Duration
+	var mu sync.Mutex
+	var out syncBuffer
+	c := p.client(t, "alice")
+	c.Out = &out
+	c.made = append(c.made, ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xab}}}) // uploaded in a turn whose answer was lost
+	c.pause = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		waited = append(waited, d)
+		mu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := c.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("given this program more than %d turns without saying it took a contribution", maxTurns)) {
+		t.Fatalf("Run against a coordinator giving turns for ever: %v, want it to stop after %d", err, maxTurns)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	lost := 0
+	for _, d := range waited {
+		if d == lostTurnWait {
+			lost++
+		}
+	}
+	if lost < maxTurns-1 {
+		t.Fatalf("waited %v after the turns lost, want %s after each", waited, lostTurnWait)
+	}
+	if !strings.Contains(out.String(), "ab00000000") {
+		t.Fatalf("stopping, the program did not show the contribution it uploaded:\n%s", out.String())
+	}
+}
+
+// TestRetriesOneTurnSoOften (audit L9): a turn asked again after a network
+// failure is the same turn, not counted against maxTurns; but a coordinator
+// failing it for ever is given up on after maxGoes.
+func TestRetriesOneTurnSoOften(t *testing.T) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	real := *p.handler.Load()
+	var gos atomic.Int32
+	failing := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/turn":
+			gos.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"go","index":0,"sha256":"`+strings.Repeat("ab", 32)+`","deadline":"2099-01-01T00:00:00Z"}`)
+			return
+		case "/v1/state":
+			http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+			return
+		}
+		real.ServeHTTP(w, r)
+	}))
+	p.handler.Store(&failing)
+	var out syncBuffer
+	c := p.client(t, "alice")
+	c.Out = &out
+	c.made = append(c.made, ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xcd}}}) // uploaded in a turn whose answer was lost
+	c.made = append(c.made, ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xef}}}) // refused outright
+	c.refused = append(c.refused, [32]byte{0xef})
+	c.pause = func(context.Context, time.Duration) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := c.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("said it was this program's turn more than %d times", maxGoes)) {
+		t.Fatalf("Run against a coordinator failing one turn for ever: %v, want it to stop after %d goes", err, maxGoes)
+	}
+	if n := gos.Load(); n <= maxTurns+1 {
+		t.Fatalf("asked for the turn %d times, want more than %d: one turn asked again is not a new one", n, maxTurns+1)
+	}
+	if !strings.Contains(out.String(), "cd00000000") {
+		t.Fatalf("stopping, the program did not show the contribution whose answer was lost:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "ef00000000000000000000000000000000000000000000000000000000000000 was uploaded, but") {
+		t.Fatalf("stopping, the program showed one the coordinator refused as one whose answer was lost:\n%s", out.String())
+	}
+}
+
+// TestRefusedUploadsAreNotShownAsLost (audit L9): an upload the coordinator
+// refuses (409, the turn over) is not in the transcript, and stopping, the
+// program does not show it as one that may be.
+func TestRefusedUploadsAreNotShownAsLost(t *testing.T) {
+	// A 409 is a turn lost, asked for again until the cap; a 413 ends the run at once.
+	for _, code := range []int{http.StatusConflict, http.StatusRequestEntityTooLarge} {
+		t.Run(http.StatusText(code), func(t *testing.T) { refusedUploads(t, code) })
+	}
+}
+
+// refusedUploads runs a participant against a coordinator that answers
+// every upload with code, and checks the uploads are counted refused, and,
+// where the run goes on to its cap, shown so and not as lost.
+func refusedUploads(t *testing.T, code int) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	real := *p.handler.Load()
+	refusing := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/contribution" {
+			_, _ = io.Copy(io.Discard, r.Body)
+			http.Error(w, `{"error":"refused"}`, code)
+			return
+		}
+		real.ServeHTTP(w, r)
+	}))
+	p.handler.Store(&refusing)
+	var out syncBuffer
+	c := p.client(t, "alice")
+	c.Out = &out
+	c.pause = func(context.Context, time.Duration) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, err := c.Run(ctx)
+	if err == nil {
+		t.Fatal("Run with every upload refused: no error")
+	}
+	if len(c.refused) == 0 || len(c.refused) != len(c.made) {
+		t.Fatalf("%d of %d uploads counted refused, want all", len(c.refused), len(c.made))
+	}
+	if code != http.StatusConflict {
+		return
+	}
+	if !strings.Contains(err.Error(), "without saying it took a contribution") {
+		t.Fatalf("Run with every upload refused (409): %v, want it to stop after so many turns", err)
+	}
+	if strings.Contains(out.String(), "answer was lost") || !strings.Contains(out.String(), "was refused when uploaded") {
+		t.Fatalf("stopping, the program showed uploads the coordinator refused as ones whose answer was lost, or not at all:\n%s", out.String())
+	}
+}
+
 // TestWaitsThroughAStop: a program waiting its turn while the coordinator
 // stops (Ctrl-C, or a systemd stop or restart) keeps waiting, and joins the
 // coordinator started next, rather than take the stop for a closed phase.
