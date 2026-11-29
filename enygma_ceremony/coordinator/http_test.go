@@ -27,6 +27,17 @@ func TestTranscriptFollowsContributions(t *testing.T) {
 	if n := count(); n != 0 {
 		t.Fatalf("%d contributions, want none", n)
 	}
+	// A second request takes the same bytes, encoded once.
+	cached := func() []byte {
+		h.srv.mu.Lock()
+		defer h.srv.mu.Unlock()
+		return h.srv.transcriptJSON
+	}
+	first := cached()
+	count()
+	if again := cached(); len(first) == 0 || len(again) == 0 || &first[0] != &again[0] {
+		t.Fatal("the transcript encoded again for a second request, want the same bytes, encoded once")
+	}
 	wantStatus(t, "alice", h.ask("alice"), Go, 0)
 	h.mustContribute("alice")
 	if n := count(); n != 1 {

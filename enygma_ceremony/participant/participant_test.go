@@ -804,7 +804,7 @@ func TestRejoinsAfterARestartDuringItsTurn(t *testing.T) {
 	if _, err := c.Run(ctx); err != nil {
 		t.Fatalf("Run: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "restarted during your turn; joining again") {
+	if !strings.Contains(out.String(), "restarted during your turn, or forgot this program's registration for room; joining again") {
 		t.Fatalf("the program did not join again:\n%s", out.String())
 	}
 	if got := p.participants(t); !slices.Equal(got, []string{"alice"}) {

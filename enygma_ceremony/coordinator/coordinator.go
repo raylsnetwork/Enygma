@@ -1095,8 +1095,9 @@ func (s *Server) expired(sess *session, now time.Time) bool {
 // for as long as TurnPresence allows, longer than Away; or held a turn that
 // ended without a contribution within a turn's length of now (turnEnded),
 // whose holder may still be computing, so their upload is told the turn
-// passed on. Only that one registration: not every one of its identity.
-// s.mu is held.
+// passed on (unless a full table forgets it for a newcomer from another
+// network: sessionRoom). Only that one registration: not every one of its
+// identity. s.mu is held.
 func (s *Server) turnKeeps(sess *session, now time.Time) bool {
 	if s.turn != nil && s.turn.p.key == sess.p.key {
 		return true
@@ -1557,8 +1558,13 @@ const maxSessionsPerAddress = 16
 // asked with within Presence of the network holding the most, so whoever
 // fills the table forgets their own first; else the idlest not asked with
 // within Presence anywhere; else the idlest of the network holding the
-// most. Only a full table is looked through whole: p's address, through
-// its own registrations (byAddr). s.mu is held.
+// most; else, for p from another network than its, the idlest kept only
+// by a turn that ended without a contribution (turnKeeps), whose late
+// upload is then answered as a stranger's, not told the turn passed on: a
+// table filled with ended turns would otherwise refuse every newcomer (the
+// remediation review, other table: H3, M12). Only a full table is looked
+// through whole: p's address, through its own registrations (byAddr). s.mu
+// is held.
 func (s *Server) sessionRoom(p participant, now time.Time, forget bool) string {
 	held := s.heldSessions()
 	free := func(sess *session) bool { return !held[sess.p.key] && !s.turnKeeps(sess, now) }
@@ -1593,13 +1599,18 @@ func (s *Server) sessionRoom(p participant, now time.Time, forget bool) string {
 		}
 	}
 	crowded := func(sess *session) bool { return sess.p.network == network && free(sess) }
-	if most == 0 ||
-		!take(nil, func(sess *session) bool { return crowded(sess) && quiet(sess) }) &&
-			!take(nil, func(sess *session) bool { return free(sess) && quiet(sess) }) &&
-			!take(nil, crowded) {
-		return "the coordinator holds as many registrations as it takes, all of participants queued or at their turn"
+	if most > 0 && (take(nil, func(sess *session) bool { return crowded(sess) && quiet(sess) }) ||
+		take(nil, func(sess *session) bool { return free(sess) && quiet(sess) }) ||
+		take(nil, crowded)) {
+		return ""
 	}
-	return ""
+	endedTurn := func(sess *session) bool {
+		return !held[sess.p.key] && (s.turn == nil || s.turn.p.key != sess.p.key) && sess.p.network != p.network
+	}
+	if take(nil, endedTurn) {
+		return ""
+	}
+	return "the coordinator holds as many registrations as it takes, all of participants queued or at their turn"
 }
 
 // heldSessions are the keys of the registrations that queued a participant:

@@ -46,10 +46,12 @@ func (b busyError) Error() string {
 // githubLookups bounds how many registrations a minute the coordinator asks
 // GitHub about, from everywhere: each asks GitHub twice, under the
 // coordinator's app and address (audit R-023). githubRefusedPerNetwork
-// bounds the tokens from one network (participant.network) GitHub may
-// refuse in a minute before that network is asked about no more that
-// minute, so one network cannot spend them all on tokens of its own
-// making (audit M6); a token GitHub accepts costs its network nothing.
+// bounds the lookups from one network (participant.network) that may
+// confirm no valid token in a minute (refused, cut short, GitHub failing)
+// before that network is asked about no more that minute, so one network
+// cannot spend them all on tokens of its own making (audit M6); a token
+// GitHub accepts costs its network nothing, nor does GitHub limiting the
+// coordinator's app, which holds every network back (githubWait).
 const (
 	githubLookups           = 300
 	githubRefusedPerNetwork = 10
@@ -92,7 +94,12 @@ func (s *Server) githubUser(ctx context.Context, token, network string) (githubA
 	if errors.As(err, &busy) {
 		s.githubWait(s.cfg.now(), busy.wait, busy.status)
 	}
-	s.githubDone(network, errors.Is(err, errGitHubToken))
+	// Charged to its network, any lookup that confirmed no valid token: one
+	// refused, and one cancelled, cut short, or failing, which cost the
+	// shared lookups all the same (the remediation review, other table:
+	// M6); but not GitHub limiting the coordinator's app, which holds every
+	// network back already (githubWait).
+	s.githubDone(network, err != nil && !errors.As(err, &busy))
 	return a, err
 }
 
@@ -231,7 +238,8 @@ func githubBusy(resp *http.Response, now time.Time) busyError {
 // githubLookup counts a registration's questions to GitHub now, from
 // network, and returns zero; or how long to wait, when GitHub limits the
 // coordinator (githubWait), githubLookups have been asked this minute, or
-// GitHub refused githubRefusedPerNetwork of network's this minute.
+// githubRefusedPerNetwork of network's confirmed no valid token this
+// minute.
 func (s *Server) githubLookup(now time.Time, network string) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -265,7 +273,8 @@ func (s *Server) githubWaitFor(now time.Time, network string) time.Duration {
 	return 0
 }
 
-// githubDone counts a lookup from network answered: refused, or not.
+// githubDone counts a lookup from network ended: refused (any that
+// confirmed no valid token), or not.
 func (s *Server) githubDone(network string, refused bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
