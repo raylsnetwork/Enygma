@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -801,6 +802,7 @@ func TestAddressLimits(t *testing.T) {
 		h.addrs["x"] = "192.0.2.1"
 		for range registrationsPerHour {
 			h.register("x", Registration{})
+			h.tick(h.srv.cfg.Presence + time.Second) // each program gone quiet, so the next has room
 		}
 		if code, body := h.tryRegister("x", Registration{}); code != http.StatusTooManyRequests {
 			t.Fatalf("one registration too many: %d %s, want 429", code, body)
@@ -847,12 +849,34 @@ func fakeGitHub(t *testing.T, accounts map[string]githubAccount) string {
 				fmt.Fprint(w, `{"scopes":[],"installation":{"id":1}}`)
 			case strings.HasPrefix(body.AccessToken, "gho_garbled-"):
 				fmt.Fprint(w, `not an answer`)
+			case strings.HasPrefix(body.AccessToken, "gho_ratelimited-"):
+				w.Header().Set("Retry-After", "120")
+				http.Error(w, `{"message":"rate limited"}`, http.StatusTooManyRequests)
+			case strings.HasPrefix(body.AccessToken, "gho_spammed-"):
+				http.Error(w, `{"message":"spammed"}`, http.StatusUnprocessableEntity)
+			case strings.HasPrefix(body.AccessToken, "gho_appforbidden-"): // a 403 that is no rate limit
+				http.Error(w, `{"message":"forbidden"}`, http.StatusForbidden)
+			case strings.HasPrefix(body.AccessToken, "gho_exhausted-"): // no requests left, no Retry-After
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Date(2026, 12, 1, 12, 30, 0, 0, time.UTC).Unix(), 10))
+				http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			case strings.HasPrefix(body.AccessToken, "gho_longlimit-"):
+				w.Header().Set("Retry-After", "9300000000") // past what a Duration holds, in nanoseconds: it wraps negative
+				http.Error(w, `{"message":"rate limited"}`, http.StatusTooManyRequests)
+			case strings.HasPrefix(body.AccessToken, "gho_forbidden-"):
+				w.Header().Set("Retry-After", "30")
+				http.Error(w, `{"message":"secondary rate limit"}`, http.StatusForbidden)
 			default:
 				fmt.Fprint(w, `{"scopes":[],"installation":null}`)
 			}
 			return
 		}
-		a, ok := accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if strings.HasPrefix(token, "gho_userlimited-") { // the token's own rate limit
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			return
+		}
+		a, ok := accounts[token]
 		if r.URL.Path != "/user" || !ok {
 			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 			return

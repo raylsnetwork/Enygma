@@ -205,7 +205,36 @@ in:
     the phase's life (50 MB at 2^18);
   - no turn is given while the disk under `-dir` has less free space than another state plus
     `-min-free-mib` (1024). The coordinator logs a warning, and turns resume once there is room;
-  - it keeps at most `-max-sessions` (10,000) registrations at once;
+  - it keeps at most `-max-sessions` (10,000) registrations at once, one address at most 16 (or
+    twice `-max-per-address`; `-no-address-limit` lifts it). Full, it forgets a registration
+    that neither queued its participant nor holds the turn, rather than refuse everyone new: of
+    the address, its own idlest, and only one not used in the last `-presence` (so the programs
+    behind one shared address do not forget each other while they ask, and a newcomer waits);
+    of the coordinator, the idlest not used in the last `-presence` of the network holding the
+    most, so whoever fills the table forgets their own first; else the idlest not used lately
+    anywhere; else the idlest of the network holding the most. Only the one registration that
+    queued, or holds the turn, is kept
+    so, not every one its account or address opened. A registration stays alive by asking for
+    its turn, or as the turn's holder (quiet for as long as `-turn-presence` allows); one whose
+    turn passed on under them, still computing, keeps it a turn's length, so their upload is
+    told the turn passed on. Room is looked for before GitHub is asked, so a registration with
+    none costs GitHub nothing; it is told to try again in 2 minutes. Every registration counts
+    against its address's hour, whatever comes of it, save one refused at once because GitHub
+    sign-ins are held back as it arrives (one held back only by others arriving with it may
+    still count). The addresses counted for that hourly
+    limit are kept the same way, the oldest of the network counting the most forgotten for a
+    new one. Refusals are logged once a minute, by reason, with how many and since when;
+  - in a GitHub phase, GitHub is asked about at most 300 registrations a minute, and a network
+    whose tokens GitHub refused 10 times in a minute, its lookups still under way counted as
+    refused, is asked about no more that minute (everyone behind it waits with it); a token
+    GitHub accepts costs its network nothing. GitHub limiting the coordinator's app (a 429, or
+    a 403 that says when to try again or that no requests are left) is a registration to try
+    again when GitHub says (its `Retry-After`, or when its limit resets), and until then the
+    coordinator asks GitHub nothing, and logs so; any other 403 is an error the log names. A
+    token at its own rate limit is refused. The 300 a minute are still everyone's: junk tokens
+    from 30 networks, or one valid token sent from many addresses, spend them, though the log
+    shows it. The participant's program waits as long as it is told, for up to two hours in
+    all (it gives up on a coordinator it cannot reach after ten minutes);
   - anyone may download the transcript's states (`verify` does), 16 downloads at once and one per
     network address. Each must keep up a pace of about 34 KiB/s. `verify` waits for a free slot.
 

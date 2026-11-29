@@ -389,7 +389,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	githubSecretFile := fs.String("github-client-secret-file", "", "-auth github: a file holding the app's client secret, with which the coordinator admits only the app's own tokens")
 	githubMinAge := fs.Duration("github-min-age", 30*24*time.Hour, "-auth github: how old a GitHub account must be")
 	maxPerAddress := fs.Int("max-per-address", 3, "participants from one network address queued, or holding the turn, at once: at least 1 (-no-address-limit lifts the bound)")
-	noAddressLimit := fs.Bool("no-address-limit", false, "no bound on the participants from one network address")
+	noAddressLimit := fs.Bool("no-address-limit", false, "no bound on the participants from one network address: lifts -max-per-address, -max-per-network, -max-contributions-per-address, and the 16 registrations one address holds at once")
 	ipv6Prefix := fs.Int("ipv6-prefix", 64, "how many leading bits of an IPv6 address count as one network address, for the limits")
 	fairPrefix4 := fs.Int("fair-prefix4", 0, "how many leading bits of an IPv4 address make the network turns are shared out by: a free turn goes to the earliest queued from a network drawn at random among those given the fewest (24 when 0)")
 	fairPrefix6 := fs.Int("fair-prefix6", 0, "how many leading bits of an IPv6 address make the network turns are shared out by (48, or -ipv6-prefix when that is fewer, when 0)")

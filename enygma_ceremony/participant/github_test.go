@@ -224,3 +224,75 @@ func TestUploadWaitsForTheCheck(t *testing.T) {
 		t.Fatalf("other requests wait %v, want ReplyTimeout", got)
 	}
 }
+
+// TestRetryWait (audit M6): the program waits before trying again as long
+// as the coordinator said, when that is longer than its own 5 s.
+func TestRetryWait(t *testing.T) {
+	if got := retryWait(replyError(http.StatusServiceUnavailable, []byte(`{"error":"busy"}`), "90")); got != 90*time.Second {
+		t.Errorf("Retry-After 90: waits %s", got)
+	}
+	if got := retryWait(replyError(http.StatusServiceUnavailable, []byte(`{"error":"busy"}`), "1")); got != 5*time.Second {
+		t.Errorf("Retry-After 1: waits %s, want 5 s", got)
+	}
+	if got := retryWait(io.ErrUnexpectedEOF); got != 5*time.Second {
+		t.Errorf("no answer: waits %s, want 5 s", got)
+	}
+}
+
+// TestToldToWaitIsNotUnreachable (audit M6): a coordinator answering 503
+// with when to try again has answered: the program waits as told, past its
+// Patience, and does not give up on it as unreachable; though not for ever.
+func TestToldToWaitIsNotUnreachable(t *testing.T) {
+	told := func() error {
+		return replyError(http.StatusServiceUnavailable, []byte(`{"error":"too many GitHub sign-ins at once"}`), "90")
+	}
+	unreachable := func() error { return replyError(http.StatusBadGateway, []byte(`{"error":"bad gateway"}`), "") }
+	client := func(patience, each time.Duration, waited *[]time.Duration) *Client {
+		return &Client{Out: io.Discard, Patience: patience, pause: func(_ context.Context, d time.Duration) error {
+			*waited = append(*waited, d)
+			time.Sleep(each)
+			return nil
+		}}
+	}
+	script := func(steps ...func() error) func() error {
+		i := 0
+		return func() error {
+			if i >= len(steps) {
+				return nil
+			}
+			i++
+			return steps[i-1]()
+		}
+	}
+
+	var waited []time.Duration
+	c := client(100*time.Millisecond, 120*time.Millisecond, &waited) // each wait past Patience
+	if err := c.patiently(context.Background(), script(told, told, told)); err != nil {
+		t.Fatalf("three waits as told: %v, want the fourth try to go through", err)
+	}
+	if len(waited) != 3 || waited[0] != 90*time.Second {
+		t.Fatalf("waited %v, want 90 s three times", waited)
+	}
+	// A wait as told is bounded too, more loosely than Patience.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := c.patiently(ctx, told)
+	if err == nil || !strings.Contains(err.Error(), "asked to wait for over") {
+		t.Fatalf("a 503 that never ends: %v, want the program to give up, in time", err)
+	}
+	// Only a 503 is a wait as told: a 502 saying when is unreachable, and
+	// waited out no longer than Patience has left.
+	waited = nil
+	err = c.patiently(ctx, func() error { return replyError(http.StatusBadGateway, []byte(`{"error":"bad gateway"}`), "600") })
+	if err == nil || !strings.Contains(err.Error(), "has not answered for") {
+		t.Fatalf("a 502 with Retry-After: %v, want it unreachable, past Patience", err)
+	}
+	if len(waited) == 0 || waited[0] > time.Second {
+		t.Fatalf("a 502 with Retry-After 600, Patience 100ms: waited %v, want at most a second", waited)
+	}
+	// A wait as told starts Patience afresh.
+	c = client(time.Second, 600*time.Millisecond, &waited)
+	if err := c.patiently(ctx, script(unreachable, unreachable, told, unreachable, unreachable)); err != nil {
+		t.Fatalf("unreachable, told to wait, unreachable: %v, want Patience counted from the wait", err)
+	}
+}
