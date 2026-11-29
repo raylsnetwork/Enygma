@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,11 +147,13 @@ type Client struct {
 
 	cfg         coordinator.ClientConfig
 	made        []ceremony.Receipt                         // every contribution this run made, uploaded or not
+	refused     [][32]byte                                 // those of made the coordinator refused outright (unheard)
 	session     string                                     // the token the coordinator knows this participant by
 	githubToken string                                     // a GitHub phase: kept in memory, to join again after a coordinator restart
 	lastWaiting string                                     // the line last printed while queued (waiting)
 	lastPlace   [2]int                                     // the Position and Draw last sent as a StageQueued event (waiting)
 	pause       func(context.Context, time.Duration) error // the waits between tries: sleep, unless a test sets it
+	nameAsked   bool                                       // AskName has been asked, its answer in Name (join)
 }
 
 // Result is the participant's contribution, as the coordinator recorded it.
@@ -210,7 +213,8 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 	// rejoined counts the times the coordinator forgot this participant
 	// since it last queued them, so one that forgets them at once each time
 	// is given up on, rather than joined again for ever.
-	full, rejoined := false, 0
+	full, rejoined, turns, goes := false, 0, 0, 0
+	lastTurn := "" // the state the last turn built on: a go on it again is that turn, asked again
 	rejoin := func(why string) error {
 		fmt.Fprintf(c.Out, "%s; joining again.\n", why)
 		c.lastWaiting, c.lastPlace, rejoined = "", [2]int{}, rejoined+1
@@ -223,6 +227,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		switch {
 		case errors.Is(err, ErrUnauthorized) && rejoined < 3:
 			// The coordinator restarted, or forgot a registration unused for long.
+			lastTurn = ""
 			if err := rejoin("The coordinator no longer knows this session"); err != nil {
 				return Result{}, err
 			}
@@ -252,22 +257,45 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 			}
 			return Result{}, ErrClosed
 		case coordinator.Queued:
-			rejoined = 0
+			rejoined, lastTurn = 0, "" // queued again, the next go is another turn
 			c.waiting(r)
 			if err := sleep(ctx, pollFor(r.Poll)); err != nil {
 				return Result{}, err
 			}
 		case coordinator.Go:
+			// A coordinator can hand out turn after turn, each a download
+			// and a contribution: a run takes only so many turns, and so
+			// many goes in all, a turn asked again after a dropped network
+			// among them (audit L9). Its contributions not acknowledged
+			// are shown first, as at a close.
+			if goes++; goes > maxGoes {
+				c.unheard()
+				return Result{}, fmt.Errorf("the coordinator has said it was this program's turn more than %d times without saying it took a contribution "+
+					"(a turn lost to a slow machine or network counts too): stopping", maxGoes)
+			}
+			if key := fmt.Sprint(r.Index, r.SHA256); key != lastTurn {
+				lastTurn = key
+				if turns++; turns > maxTurns {
+					c.unheard()
+					return Result{}, fmt.Errorf("the coordinator has given this program more than %d turns without saying it took a contribution "+
+						"(a turn lost to a slow machine or network counts too): stopping", maxTurns)
+				}
+			}
 			// Queued again, on whatever route, it says where it is again.
 			c.lastWaiting, c.lastPlace = "", [2]int{}
 			res, err := c.contribute(ctx, r)
 			switch {
 			case errors.Is(err, errTurnLost):
+				lastTurn = "" // a turn given after this one is another, on the same state or not
 				fmt.Fprintln(c.Out, "Your turn ended before your contribution was in; queueing again.")
+				if err := c.wait(ctx, lostTurnWait); err != nil { // not straight back for another
+					return Result{}, err
+				}
 				continue
 			case errors.Is(err, ErrUnauthorized) && rejoined < 3:
 				// The coordinator restarted during the turn, forgetting the
 				// turn and the contribution under way: queue for another.
+				lastTurn = ""
 				if err := rejoin("The coordinator restarted during your turn"); err != nil {
 					return Result{}, err
 				}
@@ -276,7 +304,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 				// Still this participant's turn until its deadline, or the
 				// upload went in: asking again says which.
 				c.retrying("Lost the coordinator during your turn", err, "asking again")
-				if err := sleep(ctx, 5*time.Second); err != nil {
+				if err := c.wait(ctx, 5*time.Second); err != nil {
 					return Result{}, err
 				}
 				continue
@@ -497,8 +525,11 @@ var deviceCode = regexp.MustCompile(`\b[A-Z0-9]{4}[-\x{2010}\x{2011}\x{2013}\x{2
 func (c *Client) join(ctx context.Context) error {
 	switch c.cfg.Auth {
 	case coordinator.AuthOpen:
-		if c.Name == "" && c.AskName != nil {
-			c.Name = c.AskName()
+		// Asked once a run: a rejoin, after the coordinator restarted, uses
+		// the answer given, an empty one too, rather than stop at a prompt
+		// nobody is watching (audit L7).
+		if c.Name == "" && c.AskName != nil && !c.nameAsked {
+			c.Name, c.nameAsked = c.AskName(), true
 		}
 		return c.register(ctx, coordinator.Registration{Name: c.Name})
 	case coordinator.AuthGitHub:
@@ -599,6 +630,19 @@ func (c *Client) patiently(ctx context.Context, try func() error) error {
 	}
 }
 
+// maxTurns is how many turns a run takes, each a download and a
+// contribution, before it stops: an honest coordinator gives one, and
+// another or two after a turn lost (audit L9). maxGoes is how many times in
+// all a coordinator may say it is the run's turn, the same turn asked again
+// after a dropped network or a proxy's timeout among them, each again a
+// download and a contribution. lostTurnWait is how long the run waits
+// after a turn lost before asking again.
+const (
+	maxTurns     = 5
+	maxGoes      = 20
+	lostTurnWait = 7 * time.Second
+)
+
 // toldPatience is how many times Patience the program waits as a
 // coordinator tells it to (a 503 with Retry-After) before giving up.
 const toldPatience = 12
@@ -674,6 +718,12 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	state = nil // the next state is all an upload needs
 	fmt.Fprintln(c.Out, "Uploading; the coordinator checks your contribution before answering.")
 	r, err := c.upload(ctx, next.Bytes())
+	if h := (*httpError)(nil); errors.Is(err, errTurnLost) || errors.Is(err, ErrUnauthorized) || errors.As(err, &h) && h.code >= 400 && h.code < 500 {
+		// Refused, not lost: unheard does not show it as one that may be in
+		// the transcript, though as one to check (a proxy that sent the
+		// upload twice gets the second refused, the first taken).
+		c.refused = append(c.refused, receipt.Hash)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -718,6 +768,11 @@ func (c *Client) accepted(ctx context.Context, index uint32, hash [32]byte, prev
 // is lost and it then closes (audit L5): each may be in the transcript.
 func (c *Client) unheard() {
 	for _, m := range c.made {
+		if slices.Contains(c.refused, m.Hash) {
+			fmt.Fprintf(c.Out, "Your contribution sha256 %x was refused when uploaded, so is in no transcript, unless something between you and "+
+				"the coordinator sent it twice: check after the close whether number %d is it.\n", m.Hash, m.Index)
+			continue
+		}
 		fmt.Fprintf(c.Out, "Your contribution sha256 %x was uploaded, but the coordinator's answer was lost: it may be in the "+
 			"transcript, as number %d. Publish this sha256 yourself, and check it after the close.\n", m.Hash, m.Index)
 	}
