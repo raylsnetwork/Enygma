@@ -64,7 +64,9 @@ func FuzzCleanName(f *testing.F) {
 }
 
 // FuzzRequests: no request, from anyone, makes the coordinator panic or fail
-// on its own side (a 5xx), and none breaks its transcript: after each, the
+// on its own side (a 5xx, save a 503 saying when to try again, as it answers
+// an address holding as many registrations as it may), and none breaks its
+// transcript: after each, the
 // transcript on disk still loads as a chain, holding at most the one
 // contribution its one token could make. FuzzUpload fuzzes uploads.
 func FuzzRequests(f *testing.F) {
@@ -151,7 +153,7 @@ func FuzzRequests(f *testing.F) {
 		if rec == nil {
 			return
 		}
-		if rec.Code >= 500 {
+		if rec.Code >= 500 && (rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "") {
 			t.Fatalf("%s %s: %d %s", method, target, rec.Code, rec.Body)
 		}
 		tr, err := transcript.Load(dir)

@@ -50,7 +50,7 @@ func TestGitHubTextIsNotLogged(t *testing.T) {
 			h := newHarness(t, Config{Auth: AuthGitHub, GitHubClientID: testClientID, GitHubClientSecret: testClientSecret, GitHubAPI: api.URL})
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			_, err := h.srv.githubUser(ctx, "gho_token")
+			_, err := h.srv.githubUser(ctx, "gho_token", "192.0.2.0/24")
 			if err == nil || strings.Contains(err.Error(), "\x1b") || strings.Contains(err.Error(), "contribution is state") {
 				t.Fatalf("got %q, want GitHub's answer kept out of the error", err)
 			}

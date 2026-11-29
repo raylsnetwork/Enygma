@@ -83,8 +83,9 @@ type Config struct {
 	GitHubAPI string
 	// MaxPerAddress bounds how many participants from one network address
 	// may be queued or holding the turn at once (3 when zero); NoAddressLimit
-	// lifts the bound, and MaxContributionsPerAddress, for a phase whose
-	// participants all come from one address.
+	// lifts the bound, MaxContributionsPerAddress, MaxPerNetwork, and the
+	// registrations one address holds at once (maxSessionsPerAddress), for a
+	// phase whose participants all come from one address.
 	MaxPerAddress  int
 	NoAddressLimit bool
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For says where
@@ -182,6 +183,10 @@ type Config struct {
 
 	now  func() time.Time // the clock; time.Now unless a test sets it
 	rand func(n int) int  // a number from 0 to n-1, drawn at random: rand.IntN unless a test sets it
+	// found runs after participant() finds a registration and lets go of
+	// s.mu, where another request may forget it: nothing, unless a test
+	// sets it.
+	found func()
 }
 
 // Answers to a participant asking for their turn (Reply.Status).
@@ -266,10 +271,11 @@ type Server struct {
 	latest     state              // the state the next contribution builds on
 	done       map[identity]int   // identity -> their entry
 	sessions   map[[32]byte]*session
-	registered map[string][]time.Time // address -> its registrations in the last hour
-	queue      []waiter               // in the order queued; turns are drawn (draw)
-	turn       *turn                  // nil when no one holds the turn
-	turnsGiven map[identity]int       // identity -> turns given it, while it has not contributed
+	byAddr     map[string]map[[32]byte]bool // the keys of sessions, by their address (addSession)
+	registered map[string]registrations     // address -> its registrations in the last hour
+	queue      []waiter                     // in the order queued; turns are drawn (draw)
+	turn       *turn                        // nil when no one holds the turn
+	turnsGiven map[identity]int             // identity -> turns given it, while it has not contributed
 	// turnsByNetwork counts the turns given each network (participant.network)
 	// since this coordinator started, contributed or not: turns go first to
 	// the networks given fewest (draw, audit H3).
@@ -290,9 +296,12 @@ type Server struct {
 	contributedFrom map[string]int
 	// lastSweep is when advance last forgot unused registrations and
 	// addresses: at most every sweepEvery, not on every request (audit R-013).
-	lastSweep time.Time
-	diskShort bool           // turns are held back for want of disk space (Config.MinFree)
-	deny      []netip.Prefix // Config.Deny, as Deny last set it
+	lastSweep      time.Time
+	diskShort      bool                     // turns are held back for want of disk space (Config.MinFree)
+	deny           []netip.Prefix           // Config.Deny, as Deny last set it
+	refusals       map[string]*refusalCount // registrations refused, by why, since last logged (refused)
+	turnEnded      map[[32]byte]time.Time   // when each turn that ended without a contribution ended, by the key of the registration that held it, for a turn's length (turnKeeps)
+	lastRefusalLog time.Time                // when logRefusals last ran
 	// transcriptJSON is the transcript as /v1/transcript answers it,
 	// encoded once until the next contribution (handleTranscript); nil
 	// until then.
@@ -301,8 +310,11 @@ type Server struct {
 	lock           *os.File // holds Dir's lock (LockFile) while the server lives
 	// githubMinute and githubAsked count the registrations asked of GitHub
 	// in the current minute (githubLookups).
-	githubMinute time.Time
-	githubAsked  int
+	githubMinute      time.Time
+	githubAsked       int
+	githubRefusedFrom map[string]int // this minute's tokens GitHub refused, by network (githubLookup)
+	githubAsking      map[string]int // lookups under way, by network (githubLookup)
+	githubUntil       time.Time      // GitHub is asked nothing before (githubWait)
 }
 
 // state is one state file of the phase.
@@ -319,6 +331,7 @@ type participant struct {
 	addr     string     // the network address the request came from, as the limits count it (address)
 	network  string     // the wider network it is in, as turns are shared out (network)
 	ip       netip.Addr // the address itself, as Deny matches it: set by participant on each request with the session's token
+	key      [32]byte   // its session's key (the sha256 of its token), for touch; zero before it has one
 }
 
 // identity is what a participant is admitted as, and contributes once as:
@@ -476,7 +489,9 @@ func New(cfg Config) (_ *Server, err error) {
 	}
 	s := &Server{
 		cfg: cfg, deny: slices.Clone(cfg.Deny), done: map[identity]int{}, sessions: map[[32]byte]*session{},
-		registered: map[string][]time.Time{}, turnsGiven: map[identity]int{}, turnsByNetwork: map[string]int{},
+		githubAsking: map[string]int{}, githubRefusedFrom: map[string]int{},
+		byAddr:     map[string]map[[32]byte]bool{},
+		registered: map[string]registrations{}, turnEnded: map[[32]byte]time.Time{}, turnsGiven: map[identity]int{}, turnsByNetwork: map[string]int{},
 		downloading: map[string]bool{}, contributedFrom: map[string]int{},
 	}
 	// One coordinator to a phase: a second would clear the first's uploads
@@ -732,6 +747,7 @@ func (s *Server) advance(now time.Time) {
 func (s *Server) endTurn(why string) {
 	t := s.turn
 	s.turn = nil
+	s.turnEnded[t.p.key] = s.cfg.now()
 	s.cfg.Log.Printf("%s's %s (from %s)", t.p.name, why, t.p.addr)
 	s.wasted++
 }
@@ -800,22 +816,31 @@ func (s *Server) served(p participant) int {
 // is also refused when it is next used (participant), sweep or not.
 const sweepEvery = 10 * time.Second
 
-// sweep forgets unused registrations, and addresses with no registration in
-// the last hour. s.mu is held.
+// sweep forgets unused registrations, addresses with no registration in
+// the last hour, and turns ended longer than a turn's length ago
+// (turnEnded); and, once a minute, logs the registrations refused
+// (logRefusals). s.mu is held.
 func (s *Server) sweep(now time.Time) {
-	queued := make(map[identity]bool, len(s.queue))
-	for _, w := range s.queue {
-		queued[w.p.identity] = true
-	}
+	// A queued participant's registration is asked with as their place is
+	// kept, and advance forgets places unasked for Away before it sweeps.
 	for k, sess := range s.sessions {
-		if now.Sub(sess.seen) > s.cfg.Away && !queued[sess.p.identity] && !s.holds(sess.p) {
-			delete(s.sessions, k)
+		if now.Sub(sess.seen) > s.cfg.Away && !s.turnKeeps(sess, now) {
+			s.forgetSession(k)
 		}
 	}
-	for a, times := range s.registered {
-		if len(times) == 0 || now.Sub(times[len(times)-1]) >= time.Hour {
+	for a, r := range s.registered {
+		if now.Sub(r.times[len(r.times)-1]) >= time.Hour {
 			delete(s.registered, a)
 		}
+	}
+	for k, ended := range s.turnEnded {
+		if now.Sub(ended) > s.cfg.Turn {
+			delete(s.turnEnded, k)
+		}
+	}
+	if now.Sub(s.lastRefusalLog) >= time.Minute {
+		s.lastRefusalLog = now
+		s.logRefusals()
 	}
 }
 
@@ -848,9 +873,25 @@ func (s *Server) diskRoom() bool {
 }
 
 // expired reports whether a registration has gone unused for longer than
-// Config.Away, its participant neither queued nor holding the turn. s.mu is held.
+// Config.Away, and is not kept for a turn (turnKeeps). One queued is asked
+// with as their place is kept: unused that long, their place has lapsed
+// too. s.mu is held.
 func (s *Server) expired(sess *session, now time.Time) bool {
-	return now.Sub(sess.seen) > s.cfg.Away && !s.queued(sess.p) && !s.holds(sess.p)
+	return now.Sub(sess.seen) > s.cfg.Away && !s.turnKeeps(sess, now)
+}
+
+// turnKeeps reports whether sess holds the turn, whose holder may be quiet
+// for as long as TurnPresence allows, longer than Away; or held a turn that
+// ended without a contribution within a turn's length of now (turnEnded),
+// whose holder may still be computing, so their upload is told the turn
+// passed on. Only that one registration: not every one of its identity.
+// s.mu is held.
+func (s *Server) turnKeeps(sess *session, now time.Time) bool {
+	if s.turn != nil && s.turn.p.key == sess.p.key {
+		return true
+	}
+	ended, ok := s.turnEnded[sess.p.key]
+	return ok && now.Sub(ended) <= s.cfg.Turn
 }
 
 // holds reports whether p holds the turn. s.mu is held.
@@ -1041,23 +1082,41 @@ func (s *Server) participant(w http.ResponseWriter, r *http.Request) (participan
 		now := s.cfg.now()
 		sess, ok := s.sessions[h]
 		if ok && s.expired(sess, now) {
-			delete(s.sessions, h)
+			s.forgetSession(h)
 			ok = false
 		}
 		var p participant
 		if ok {
-			sess.seen = now
-			sess.p.addr, sess.p.network = s.source(r)
+			// Kept alive by what shows participation (touch), not by any
+			// request: a refused heartbeat kept a session for nothing (audit M12).
+			addr, network := s.source(r)
+			if addr != sess.p.addr { // byAddr follows it
+				s.unindexSession(h, sess.p.addr)
+				s.indexSession(h, addr)
+			}
+			sess.p.addr, sess.p.network = addr, network
 			sess.p.ip = s.from(r)
+			sess.p.key = h
 			p = sess.p // a copy: another request with this token may change sess.p once unlocked
 		}
 		s.mu.Unlock()
 		if ok {
+			if s.cfg.found != nil {
+				s.cfg.found()
+			}
 			return p, true
 		}
 	}
 	s.fail(w, http.StatusUnauthorized, "no registration with this token")
 	return participant{}, false
+}
+
+// touch marks p's session used now: p asked for their turn, or did as its
+// holder. s.mu is held.
+func (s *Server) touch(p participant, now time.Time) {
+	if sess := s.sessions[p.key]; sess != nil {
+		sess.seen = now
+	}
 }
 
 // handleConfig tells a participant's program how to join.
@@ -1104,19 +1163,34 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	addr, network := s.source(r)
 	now := s.cfg.now()
 	s.mu.Lock()
-	// Registrations, and the addresses they are counted by, are bounded in
-	// number too: each is kept, and swept, under the lock (audit R-013).
-	crowded := len(s.sessions) >= s.cfg.MaxSessions || (s.registered[addr] == nil && len(s.registered) >= s.cfg.MaxSessions)
-	allowed := !crowded && s.allowRegistration(addr, now)
+	var held time.Duration
+	if s.cfg.Auth == AuthGitHub {
+		// GitHub sign-ins held back are refused before the registration
+		// counts or the registrations are looked through: a retry as told
+		// costs its address nothing (audit M6).
+		held = s.githubWaitFor(now, network)
+	}
+	allowed := held > 0 || s.allowRegistration(addr, network, now)
 	s.mu.Unlock()
-	if crowded {
-		w.Header().Set("Retry-After", "60")
-		s.fail(w, http.StatusServiceUnavailable, "the coordinator holds as many registrations as it takes; try again shortly")
+	if held > 0 {
+		s.githubHeld(w, addr, held)
 		return
 	}
 	if !allowed {
+		s.refused("too many registrations from one network address", addr)
 		w.Header().Set("Retry-After", "600")
 		s.fail(w, http.StatusTooManyRequests, fmt.Sprintf("at most %d registrations an hour from one network address", registrationsPerHour))
+		return
+	}
+	// Room is looked for before GitHub is asked, forgetting nothing yet: a
+	// registration refused for want of it costs GitHub nothing. It counts
+	// against its address's hour, as every registration does, which bounds
+	// how often one address has the registrations looked through.
+	s.mu.Lock()
+	why := s.sessionRoom(participant{addr: addr, network: network}, now, false)
+	s.mu.Unlock()
+	if why != "" {
+		s.refusedRoom(w, why, addr)
 		return
 	}
 	var p participant
@@ -1132,7 +1206,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		p = participant{name: name, identity: identity("open:" + randomToken()), addr: addr, network: network}
 	case AuthGitHub:
-		account, err := s.githubUser(r.Context(), reg.GitHubToken)
+		account, err := s.githubUser(r.Context(), reg.GitHubToken, network)
+		var busy busyError
 		switch {
 		case errors.Is(err, errGitHubTokenForm):
 			s.fail(w, http.StatusBadRequest, "want a GitHub OAuth app's token (gho_), as the ceremony's program signs in for")
@@ -1140,9 +1215,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errGitHubToken):
 			s.fail(w, http.StatusUnauthorized, "GitHub did not accept the sign-in as one with this coordinator's app")
 			return
-		case errors.Is(err, errGitHubBusy):
-			w.Header().Set("Retry-After", "60")
-			s.fail(w, http.StatusServiceUnavailable, "too many GitHub sign-ins at once; try again shortly")
+		case errors.As(err, &busy):
+			s.githubHeld(w, addr, busy.wait)
 			return
 		case err != nil:
 			s.cfg.Log.Printf("asking GitHub who signed in: %v", err)
@@ -1155,23 +1229,260 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		p = participant{name: account.Login, identity: identity(fmt.Sprintf("github:%d", account.ID)), addr: addr, network: network}
 	}
 	token := sessionToken(randomToken())
+	p.key = sha256.Sum256([]byte(token))
 	s.mu.Lock()
-	s.sessions[sha256.Sum256([]byte(token))] = &session{p: p, seen: now}
+	now = s.cfg.now() // after GitHub's answer, which may have taken a while
+	why = s.sessionRoom(p, now, true)
+	if why == "" { // else room went since it was looked for
+		s.addSession(p.key, &session{p: p, seen: now})
+	}
 	s.mu.Unlock()
+	if why != "" {
+		s.refusedRoom(w, why, addr)
+		return
+	}
 	s.cfg.Log.Printf("%s registered (%s), from %s", p.name, p.identity, p.addr)
 	s.reply(w, Session{Token: string(token), Participant: p.name})
 }
 
-// allowRegistration counts a registration from addr now, unless addr has
-// made registrationsPerHour in the last hour. s.mu is held.
-func (s *Server) allowRegistration(addr string, now time.Time) bool {
-	recent := slices.DeleteFunc(s.registered[addr], func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+// githubHeld answers a registration from addr refused because GitHub
+// sign-ins are held back, to try again in wait.
+func (s *Server) githubHeld(w http.ResponseWriter, addr string, wait time.Duration) {
+	s.refused("GitHub sign-ins held back", addr)
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+	s.fail(w, http.StatusServiceUnavailable, "too many GitHub sign-ins at once; try again shortly")
+}
+
+// refusedRoom answers a registration from addr refused for want of room,
+// for why, to try again in roomRetry. It counted, as every registration
+// does (allowRegistration).
+func (s *Server) refusedRoom(w http.ResponseWriter, why, addr string) {
+	s.refused(why, addr)
+	w.Header().Set("Retry-After", strconv.Itoa(int(roomRetry/time.Second)))
+	s.fail(w, http.StatusServiceUnavailable, why+"; try again shortly")
+}
+
+// roomRetry is when a registration refused for want of room is told to try
+// again: room comes as registrations go unused (Away), and each try counts
+// against its address's hour.
+const roomRetry = 2 * time.Minute
+
+// allowRegistration counts a registration from addr, in network, now,
+// unless addr has made registrationsPerHour in the last hour; each counts,
+// whatever comes of it. The addresses it counts are a cache: full
+// (MaxSessions), it forgets the one registered from longest ago of the
+// network counting the most, rather than refuse every new address (audit
+// M12): one who cycles addresses forgets their own. s.mu is held.
+func (s *Server) allowRegistration(addr, network string, now time.Time) bool {
+	recent := slices.DeleteFunc(s.registered[addr].times, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
 	if len(recent) >= registrationsPerHour {
-		s.registered[addr] = recent
+		s.registered[addr] = registrations{network: network, times: recent}
 		return false
 	}
-	s.registered[addr] = append(recent, now) // addresses with none left in the hour go at the next sweep
+	if _, known := s.registered[addr]; !known && len(s.registered) >= s.cfg.MaxSessions {
+		s.forgetRegistered(now)
+	}
+	s.registered[addr] = registrations{network: network, times: append(recent, now)} // addresses with none left in the hour go at the next sweep
 	return true
+}
+
+// forgetRegistered forgets, of the addresses allowRegistration counts, the
+// one registered from longest ago of the network counting the most. s.mu is
+// held.
+func (s *Server) forgetRegistered(now time.Time) {
+	byNetwork := map[string]int{}
+	for _, r := range s.registered {
+		byNetwork[r.network]++
+	}
+	most, crowded := 0, ""
+	for n, c := range byNetwork {
+		if c > most || c == most && n < crowded {
+			most, crowded = c, n
+		}
+	}
+	oldest, at := "", now
+	for a, r := range s.registered {
+		if r.network != crowded {
+			continue
+		}
+		if last := r.times[len(r.times)-1]; oldest == "" || last.Before(at) {
+			oldest, at = a, last
+		}
+	}
+	delete(s.registered, oldest)
+}
+
+// registrations are an address's registrations in the last hour, never
+// none (the sweep forgets an address with none), and the network it is in
+// (allowRegistration).
+type registrations struct {
+	network string
+	times   []time.Time
+}
+
+// maxSessionsPerAddress bounds the registrations one network address holds
+// at once, or twice MaxPerAddress when that is more: a participant's program
+// has one; a household, a few (audit M12). NoAddressLimit lifts it.
+const maxSessionsPerAddress = 16
+
+// sessionRoom looks for room for a registration of p now, and forgets a
+// registration to make it when forget is set; it returns "" if there is
+// room, or why not. p's address keeps maxSessionsPerAddress, and the
+// coordinator MaxSessions, each making room rather than refuse everyone new
+// (audit M12), by forgetting a registration that neither queued a
+// participant nor holds the turn (free). Of p's address: its idlest, and
+// only one not asked with within Presence, so the programs behind one
+// shared address do not forget each other while they ask; that frees room
+// in the coordinator's too. Of the coordinator's, full: the idlest not
+// asked with within Presence of the network holding the most, so whoever
+// fills the table forgets their own first; else the idlest not asked with
+// within Presence anywhere; else the idlest of the network holding the
+// most. Only a full table is looked through whole: p's address, through
+// its own registrations (byAddr). s.mu is held.
+func (s *Server) sessionRoom(p participant, now time.Time, forget bool) string {
+	held := s.heldSessions()
+	free := func(sess *session) bool { return !held[sess.p.key] && !s.turnKeeps(sess, now) }
+	quiet := func(sess *session) bool { return now.Sub(sess.seen) > s.cfg.Presence }
+	take := func(from map[[32]byte]bool, match func(*session) bool) bool {
+		k, ok := s.idlest(from, match)
+		if ok && forget {
+			s.forgetSession(k)
+		}
+		return ok
+	}
+	perAddress := max(maxSessionsPerAddress, 2*s.cfg.MaxPerAddress)
+	if !s.cfg.NoAddressLimit && len(s.byAddr[p.addr]) >= perAddress {
+		if !take(s.byAddr[p.addr], func(sess *session) bool { return free(sess) && quiet(sess) }) {
+			return fmt.Sprintf("your network address holds %d registrations, all in use, as many as it may", perAddress)
+		}
+		return ""
+	}
+	if len(s.sessions) < s.cfg.MaxSessions {
+		return ""
+	}
+	byNetwork := map[string]int{}
+	for _, sess := range s.sessions {
+		if free(sess) {
+			byNetwork[sess.p.network]++
+		}
+	}
+	most, network := 0, ""
+	for n, c := range byNetwork {
+		if c > most || c == most && n < network {
+			most, network = c, n
+		}
+	}
+	crowded := func(sess *session) bool { return sess.p.network == network && free(sess) }
+	if most == 0 ||
+		!take(nil, func(sess *session) bool { return crowded(sess) && quiet(sess) }) &&
+			!take(nil, func(sess *session) bool { return free(sess) && quiet(sess) }) &&
+			!take(nil, crowded) {
+		return "the coordinator holds as many registrations as it takes, all of participants queued or at their turn"
+	}
+	return ""
+}
+
+// heldSessions are the keys of the registrations that queued a participant:
+// each one's own, not every registration of its identity, which one account
+// could open by the thousand (audit M12). turnKeeps keeps the turn's. s.mu
+// is held.
+func (s *Server) heldSessions() map[[32]byte]bool {
+	held := make(map[[32]byte]bool, len(s.queue))
+	for _, w := range s.queue {
+		held[w.p.key] = true
+	}
+	return held
+}
+
+// idlest returns the key of the registration among from (every one, when
+// from is nil) which match used longest ago, and whether there is one. s.mu
+// is held.
+func (s *Server) idlest(from map[[32]byte]bool, match func(*session) bool) ([32]byte, bool) {
+	var idlest [32]byte
+	var at time.Time
+	found := false
+	consider := func(k [32]byte, sess *session) {
+		if match(sess) && (!found || sess.seen.Before(at)) {
+			idlest, at, found = k, sess.seen, true
+		}
+	}
+	if from == nil {
+		for k, sess := range s.sessions {
+			consider(k, sess)
+		}
+	} else {
+		for k := range from {
+			consider(k, s.sessions[k])
+		}
+	}
+	return idlest, found
+}
+
+// addSession adds a registration with key k, and forgetSession forgets
+// one: each keeps byAddr with the table. s.mu is held.
+func (s *Server) addSession(k [32]byte, sess *session) {
+	s.sessions[k] = sess
+	s.indexSession(k, sess.p.addr)
+}
+
+func (s *Server) forgetSession(k [32]byte) {
+	if sess, ok := s.sessions[k]; ok {
+		delete(s.sessions, k)
+		s.unindexSession(k, sess.p.addr)
+	}
+}
+
+// indexSession and unindexSession add k to, and take it from, byAddr under
+// addr. s.mu is held.
+func (s *Server) indexSession(k [32]byte, addr string) {
+	if s.byAddr[addr] == nil {
+		s.byAddr[addr] = map[[32]byte]bool{}
+	}
+	s.byAddr[addr][k] = true
+}
+
+func (s *Server) unindexSession(k [32]byte, addr string) {
+	if m := s.byAddr[addr]; m != nil {
+		delete(m, k)
+		if len(m) == 0 {
+			delete(s.byAddr, addr)
+		}
+	}
+}
+
+// refused counts a registration refused for why, from source, for the log
+// (logRefusals). s.mu is not held.
+func (s *Server) refused(why, source string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refusals == nil {
+		s.refusals = map[string]*refusalCount{}
+	}
+	r := s.refusals[why]
+	if r == nil {
+		r = &refusalCount{since: s.cfg.now()}
+		s.refusals[why] = r
+	}
+	r.n++
+	r.last = source
+}
+
+// logRefusals logs the registrations refused since it last did, a line for
+// each reason, with how many, since when, and the last source (audit M12).
+// The sweep calls it once a minute. s.mu is held.
+func (s *Server) logRefusals() {
+	for why, r := range s.refusals {
+		s.cfg.Log.Printf("refused %d registrations since %s: %s (the last from %s)", r.n, r.since.UTC().Format(time.TimeOnly), why, r.last)
+		delete(s.refusals, why)
+	}
+}
+
+// refusalCount is how many registrations were refused for one reason since
+// they were last logged, from when, and the last one's source.
+type refusalCount struct {
+	n     int
+	since time.Time
+	last  string
 }
 
 // handleTurn queues the participant, or answers that their turn has come,
@@ -1190,6 +1501,9 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.advance(now)
+	if !s.stillKnown(w, p) { // after advance, whose sweep may have forgotten it too
+		return
+	}
 	if s.refuseDenied(w, p) {
 		return
 	}
@@ -1209,11 +1523,13 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 		}
 		if !s.queued(p) {
 			retry := strconv.Itoa(int(math.Ceil(s.cfg.Poll.Seconds())))
-			switch {
-			case s.turnsGiven[p.identity] >= s.cfg.MaxTurns: // audit R-019
+			if s.turnsGiven[p.identity] >= s.cfg.MaxTurns { // audit R-019
 				s.fail(w, http.StatusForbidden, fmt.Sprintf(
 					"you have been given %d turns without contributing: this phase gives you no more", s.cfg.MaxTurns))
 				return
+			}
+			s.touch(p, now) // waiting for room is asking for a turn too
+			switch {
 			case !s.room(p.addr):
 				w.Header().Set("Retry-After", retry)
 				s.fail(w, http.StatusTooManyRequests, fmt.Sprintf(
@@ -1240,19 +1556,21 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 			// good, counted where they were queued (audit L2), and moving
 			// entries from one network to another queues a network past
 			// MaxPerNetwork.
+			s.touch(p, now) // asking, from here, keeps their registration, if not their place
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(s.cfg.Poll.Seconds()))))
 			s.fail(w, http.StatusTooManyRequests, fmt.Sprintf(
 				"your place in the queue is held from the address you were queued from: this one, or its network, has as many queued as it may, so asking from here does not keep it, and it lapses %s after you last asked from there",
 				s.cfg.Away))
 			return
 		}
+		s.touch(p, now) // asking keeps it, should the place in the queue be lost
 		s.seen(p, now)
 		s.advance(now)
 	}
 	if s.holds(p) {
+		s.holderAsked(p, now)
 		t := s.turn
-		t.seen = now  // asking for it shows the holder is there, as a heartbeat does
-		t.p.ip = p.ip // as holder keeps it
+		t.seen = now // asking for it shows the holder is there, as a heartbeat does
 		// The deadline told is the one that counts: the upload must start by
 		// UploadWithin of the download, which comes next.
 		s.reply(w, Reply{Status: Go, Index: s.latest.index, SHA256: hex.EncodeToString(s.latest.hash[:]), Deadline: s.uploadBy(t, now)})
@@ -1397,6 +1715,7 @@ func (s *Server) seen(p participant, now time.Time) {
 		if s.queue[i].p.identity == p.identity {
 			s.queue[i].seen = now
 			s.queue[i].p.addr, s.queue[i].p.network, s.queue[i].p.ip = p.addr, p.network, p.ip
+			s.queue[i].p.key = p.key // the registration it now keeps alive
 			return
 		}
 	}
@@ -1441,14 +1760,36 @@ func mean(ds []time.Duration) time.Duration {
 func (s *Server) holder(w http.ResponseWriter, p participant) *turn {
 	s.advance(s.cfg.now())
 	switch {
+	case !s.stillKnown(w, p): // after advance, whose sweep may have forgotten it too
+		return nil
 	case s.refuseDenied(w, p):
 		return nil
 	case !s.holds(p):
 		s.fail(w, http.StatusConflict, "it is not your turn")
 		return nil
 	}
-	s.turn.p.ip = p.ip
+	s.holderAsked(p, s.cfg.now())
 	return s.turn
+}
+
+// stillKnown answers 401 to p, and reports false, when p's registration was
+// forgotten since participant() found it: by another request before s.mu
+// was taken again, or by the sweep in advance. One forgotten is neither
+// queued nor given the turn. s.mu is held.
+func (s *Server) stillKnown(w http.ResponseWriter, p participant) bool {
+	if _, ok := s.sessions[p.key]; ok {
+		return true
+	}
+	s.fail(w, http.StatusUnauthorized, "no registration with this token")
+	return false
+}
+
+// holderAsked records a request the turn's holder p made: it keeps their
+// registration alive, and the turn follows the address and the
+// registration they asked from (turnKeeps). s.mu is held.
+func (s *Server) holderAsked(p participant, now time.Time) {
+	s.touch(p, now)
+	s.turn.p.ip, s.turn.p.key = p.ip, p.key
 }
 
 // refuseDenied answers 403 to p when p asks from a network denied,

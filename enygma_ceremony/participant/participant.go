@@ -145,11 +145,12 @@ type Client struct {
 	GitHubApp string
 
 	cfg         coordinator.ClientConfig
-	made        []ceremony.Receipt // every contribution this run made, uploaded or not
-	session     string             // the token the coordinator knows this participant by
-	githubToken string             // a GitHub phase: kept in memory, to join again after a coordinator restart
-	lastWaiting string             // the line last printed while queued (waiting)
-	lastPlace   [2]int             // the Position and Draw last sent as a StageQueued event (waiting)
+	made        []ceremony.Receipt                         // every contribution this run made, uploaded or not
+	session     string                                     // the token the coordinator knows this participant by
+	githubToken string                                     // a GitHub phase: kept in memory, to join again after a coordinator restart
+	lastWaiting string                                     // the line last printed while queued (waiting)
+	lastPlace   [2]int                                     // the Position and Draw last sent as a StageQueued event (waiting)
+	pause       func(context.Context, time.Duration) error // the waits between tries: sleep, unless a test sets it
 }
 
 // Result is the participant's contribution, as the coordinator recorded it.
@@ -233,7 +234,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 				full = true
 				c.lastWaiting, c.lastPlace = "", [2]int{} // queued again, it says where
 			}
-			if err := sleep(ctx, h.retryAfter); err != nil {
+			if err := c.wait(ctx, h.retryAfter); err != nil {
 				return Result{}, err
 			}
 			continue
@@ -537,7 +538,7 @@ func (c *Client) register(ctx context.Context, reg coordinator.Registration) err
 		var h *httpError
 		if errors.As(err, &h) && h.code == http.StatusTooManyRequests {
 			fmt.Fprintf(c.Out, "The coordinator takes no more registrations from your network address for now (%s); waiting.\n", h.msg)
-			if err := sleep(ctx, h.retryAfter); err != nil {
+			if err := c.wait(ctx, h.retryAfter); err != nil {
 				return err
 			}
 			continue
@@ -555,12 +556,33 @@ func (c *Client) register(ctx context.Context, reg coordinator.Registration) err
 
 // patiently runs try until it succeeds, fails in a way trying again cannot
 // fix, or the coordinator has been unreachable for longer than c.Patience.
+// A 503 saying when to try again is waited out as told, and counts not as
+// unreachable but against toldPatience times c.Patience of its own.
 func (c *Client) patiently(ctx context.Context, try func() error) error {
-	var failingSince time.Time
+	var failingSince, toldSince time.Time
 	for {
 		err := try()
 		if err == nil || !unreachable(ctx, err) {
 			return err
+		}
+		// A coordinator saying when to try again (a 503 with Retry-After,
+		// GitHub holding it back) has answered: waiting as told is not
+		// patience running out (audit M6).
+		if h := (*httpError)(nil); errors.As(err, &h) && h.code == http.StatusServiceUnavailable && h.toldWhen {
+			if toldSince.IsZero() {
+				toldSince = time.Now()
+			}
+			// A wait as told is bounded too, if far more loosely: a 503
+			// that never ends is no coordinator to wait for.
+			if time.Since(toldSince) > toldPatience*c.Patience {
+				return fmt.Errorf("the coordinator has asked to wait for over %s: %w", toldPatience*c.Patience, err)
+			}
+			c.retrying("The coordinator asks to wait", err, "trying again when it says")
+			if err := c.wait(ctx, retryWait(err)); err != nil {
+				return err
+			}
+			failingSince = time.Time{}
+			continue
 		}
 		if failingSince.IsZero() {
 			failingSince = time.Now()
@@ -569,10 +591,37 @@ func (c *Client) patiently(ctx context.Context, try func() error) error {
 			return fmt.Errorf("the coordinator has not answered for %s: %w", c.Patience, err)
 		}
 		c.retrying("Cannot reach the coordinator", err, "trying again")
-		if err := sleep(ctx, 5*time.Second); err != nil {
+		// A Retry-After is waited out, but no longer than Patience has
+		// left: the last try comes before it runs out, not after.
+		if err := c.wait(ctx, min(retryWait(err), max(c.Patience-time.Since(failingSince), time.Second))); err != nil {
 			return err
 		}
 	}
+}
+
+// toldPatience is how many times Patience the program waits as a
+// coordinator tells it to (a 503 with Retry-After) before giving up.
+const toldPatience = 12
+
+// wait waits d, as patiently, the wait for a place in the queue, and
+// register's wait on a 429 do between tries.
+func (c *Client) wait(ctx context.Context, d time.Duration) error {
+	if c.pause != nil {
+		return c.pause(ctx, d)
+	}
+	return sleep(ctx, d)
+}
+
+// retryWait is how long to wait before trying again what failed with err:
+// 5 s, or as long as the coordinator said (Retry-After, at most
+// maxRetryAfter), when longer: a coordinator holding back GitHub sign-ins
+// says when (audit M6).
+func retryWait(err error) time.Duration {
+	wait := 5 * time.Second
+	if h := (*httpError)(nil); errors.As(err, &h) && h.retryAfter > wait {
+		wait = h.retryAfter
+	}
+	return wait
 }
 
 // retrying tells the participant that what failed with err is being tried
@@ -944,6 +993,7 @@ type httpError struct {
 	code       int
 	msg        string
 	retryAfter time.Duration // when the coordinator says to try again: Retry-After, or 5 s
+	toldWhen   bool          // the answer said, in Retry-After
 }
 
 func (e *httpError) Error() string {
@@ -981,6 +1031,7 @@ func replyError(code int, data []byte, retryAfter string) error {
 	}
 	e := &httpError{code: code, msg: body.Error, retryAfter: 5 * time.Second}
 	if s, err := strconv.Atoi(retryAfter); err == nil && s > 0 {
+		e.toldWhen = true
 		e.retryAfter = time.Duration(min(s, int(maxRetryAfter/time.Second))) * time.Second
 	}
 	return e

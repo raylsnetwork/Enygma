@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,14 +32,29 @@ var (
 	// or too long (audit R-049), or not an OAuth app's (gho_), the only
 	// kind a ceremony takes (audit M4).
 	errGitHubTokenForm = errors.New("not a GitHub OAuth app's token")
-	// errGitHubBusy is GitHub asked as often as githubLookups allows.
-	errGitHubBusy = errors.New("too many GitHub sign-ins at once")
 )
+
+// busyError is GitHub asked as often as the lookups allow, from one network
+// or from everywhere, or GitHub limiting the coordinator: a registration
+// to try again after wait (audit M6).
+type busyError struct{ wait time.Duration }
+
+func (b busyError) Error() string {
+	return fmt.Sprintf("too many GitHub sign-ins at once; try again in %s", b.wait)
+}
 
 // githubLookups bounds how many registrations a minute the coordinator asks
 // GitHub about, from everywhere: each asks GitHub twice, under the
-// coordinator's app and address (audit R-023).
-const githubLookups = 300
+// coordinator's app and address (audit R-023). githubRefusedPerNetwork
+// bounds the tokens from one network (participant.network) GitHub may
+// refuse in a minute before that network is asked about no more that
+// minute, so one network cannot spend them all on tokens of its own
+// making (audit M6); a token GitHub accepts costs its network nothing.
+const (
+	githubLookups           = 300
+	githubRefusedPerNetwork = 10
+	githubAskingWait        = 5 * time.Second // to try again after, held back by lookups under way
+)
 
 // githubAccount is who a GitHub token belongs to.
 type githubAccount struct {
@@ -53,7 +69,7 @@ var githubClient = &http.Client{Timeout: 15 * time.Second}
 // githubUser asks GitHub whose token is token: one the participant's program
 // was granted on GitHub's device flow for this coordinator's app. The token
 // needs no scopes: an account's login, id and age are public.
-func (s *Server) githubUser(ctx context.Context, token string) (githubAccount, error) {
+func (s *Server) githubUser(ctx context.Context, token, network string) (githubAccount, error) {
 	if len(token) == 0 || len(token) > 255 {
 		return githubAccount{}, errGitHubTokenForm
 	}
@@ -68,9 +84,21 @@ func (s *Server) githubUser(ctx context.Context, token string) (githubAccount, e
 	if !strings.HasPrefix(token, "gho_") {
 		return githubAccount{}, errGitHubTokenForm
 	}
-	if !s.githubLookup(s.cfg.now()) {
-		return githubAccount{}, errGitHubBusy
+	if wait := s.githubLookup(s.cfg.now(), network); wait > 0 {
+		return githubAccount{}, busyError{wait}
 	}
+	a, err := s.githubAsk(ctx, token)
+	var busy appBusyError
+	if errors.As(err, &busy) {
+		s.githubWait(s.cfg.now(), busy.wait, busy.status)
+	}
+	s.githubDone(network, errors.Is(err, errGitHubToken))
+	return a, err
+}
+
+// githubAsk asks GitHub whether token is one of this coordinator's app's,
+// and whose.
+func (s *Server) githubAsk(ctx context.Context, token string) (githubAccount, error) {
 	if err := s.githubOurs(ctx, token); err != nil {
 		return githubAccount{}, err
 	}
@@ -87,7 +115,10 @@ func (s *Server) githubUser(ctx context.Context, token string) (githubAccount, e
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-	case http.StatusUnauthorized: // a 403 is GitHub's rate limit, not the token
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		// Asked with the participant's token, a 403 or 429 is that
+		// token's own rate limit, or an account suspended: a token
+		// refused, never the coordinator held back for everyone (audit M6).
 		return githubAccount{}, errGitHubToken
 	default:
 		return githubAccount{}, fmt.Errorf("GitHub answered %s", termsafe.Status(resp.StatusCode))
@@ -149,6 +180,18 @@ func (s *Server) githubOurs(ctx context.Context, token string) error {
 		return nil
 	case http.StatusNotFound, http.StatusUnprocessableEntity: // not a token of this app
 		return errGitHubToken
+	case http.StatusTooManyRequests:
+		// GitHub's rate limit, on the app's own credentials: to try again
+		// later, and until then to ask nothing (audit M6).
+		return appBusyError{githubBusy(resp, s.cfg.now()), resp.StatusCode}
+	case http.StatusForbidden:
+		// A 403 is GitHub's rate limit when it says so: a Retry-After, or
+		// no requests left. Any other is something wrong with the app, for
+		// the operator to see in the log.
+		if resp.Header.Get("Retry-After") != "" || resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return appBusyError{githubBusy(resp, s.cfg.now()), resp.StatusCode}
+		}
+		return fmt.Errorf("GitHub answered %s checking the token", termsafe.Status(resp.StatusCode))
 	case http.StatusUnauthorized:
 		return errors.New("GitHub refused the app's client ID and secret: check -github-client-secret-file")
 	default:
@@ -162,17 +205,86 @@ func githubHeaders(req *http.Request) {
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 }
 
-// githubLookup counts a registration's questions to GitHub now, unless
-// githubLookups have been asked this minute.
-func (s *Server) githubLookup(now time.Time) bool {
+// appBusyError is GitHub limiting the coordinator's app (githubOurs),
+// which holds back every question to GitHub until its wait (githubWait).
+type appBusyError struct {
+	busyError
+	status int // GitHub's answer
+}
+
+func (a appBusyError) Unwrap() error { return a.busyError }
+
+// githubBusy is GitHub's answer resp limiting the coordinator now, as a
+// busyError to try again after its Retry-After; or, naming none, when its
+// X-RateLimit-Reset says the limit resets; or a minute, naming neither. At
+// most an hour.
+func githubBusy(resp *http.Response, now time.Time) busyError {
+	wait := time.Minute
+	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
+		wait = time.Duration(min(secs, 3600)) * time.Second // capped before it can overflow
+	} else if at, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && time.Unix(at, 0).After(now) {
+		wait = time.Unix(at, 0).Sub(now)
+	}
+	return busyError{min(wait, time.Hour)}
+}
+
+// githubLookup counts a registration's questions to GitHub now, from
+// network, and returns zero; or how long to wait, when GitHub limits the
+// coordinator (githubWait), githubLookups have been asked this minute, or
+// GitHub refused githubRefusedPerNetwork of network's this minute.
+func (s *Server) githubLookup(now time.Time, network string) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if minute := now.Truncate(time.Minute); !minute.Equal(s.githubMinute) {
-		s.githubMinute, s.githubAsked = minute, 0
-	}
-	if s.githubAsked >= githubLookups {
-		return false
+	if wait := s.githubWaitFor(now, network); wait > 0 {
+		return wait
 	}
 	s.githubAsked++
-	return true
+	s.githubAsking[network]++
+	return 0
+}
+
+// githubWaitFor is how long a registration from network must wait before
+// GitHub is asked about it, as githubLookup says, counting nothing: zero
+// when it need not. s.mu is held.
+func (s *Server) githubWaitFor(now time.Time, network string) time.Duration {
+	if now.Before(s.githubUntil) {
+		return s.githubUntil.Sub(now)
+	}
+	if minute := now.Truncate(time.Minute); !minute.Equal(s.githubMinute) {
+		s.githubMinute, s.githubAsked, s.githubRefusedFrom = minute, 0, map[string]int{}
+	}
+	// A network's lookups still under way count as refused until GitHub
+	// answers: many at once would otherwise all pass before any came back
+	// refused.
+	switch {
+	case s.githubAsked >= githubLookups || s.githubRefusedFrom[network] >= githubRefusedPerNetwork:
+		return s.githubMinute.Add(time.Minute).Sub(now)
+	case s.githubRefusedFrom[network]+s.githubAsking[network] >= githubRefusedPerNetwork:
+		return githubAskingWait // GitHub answers those under way in moments
+	}
+	return 0
+}
+
+// githubDone counts a lookup from network answered: refused, or not.
+func (s *Server) githubDone(network string, refused bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.githubAsking[network]--; s.githubAsking[network] <= 0 {
+		delete(s.githubAsking, network)
+	}
+	if refused {
+		s.githubRefusedFrom[network]++
+	}
+}
+
+// githubWait holds back every question to GitHub for wait from now, and
+// logs it: GitHub answered status to the app's check of a token, saying to
+// wait, and asking it all the same prolongs its limit.
+func (s *Server) githubWait(now time.Time, wait time.Duration, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if until := now.Add(wait); until.After(s.githubUntil) {
+		s.githubUntil = until
+		s.cfg.Log.Printf("GitHub answered %d to the app's check of a token: asking GitHub nothing for %s", status, wait)
+	}
 }
