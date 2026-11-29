@@ -635,14 +635,24 @@ in:
    ```bash
    ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <its announced sha256> \
        -r1cs <r1cs dir> -transcript p2 -head <head> -include <lined-up receipts> \
-       -drand <R> -close-at <the close> -keys <keys dir>
+       -drand <R> -close-at <the close> -keys <a new keys dir>
    ```
 
    - It writes each key at its `keys.json` path, so `<keys dir>` has the server's own layout
      (`scripts/keys/PaymentPK.key`, `keys/zkdvp/WithdrawPk6.key`, `scripts/keys/AuctionBatch.pk`,
      …), and `ceremony-seal.json`: the head, the round, the SRS's sha256 and the Phase 1 it says it
      was sealed from (`phase1`), and each circuit's and key's sha256.
-   - The keys appear all together or not at all, and never over a key already there.
+   - The keys appear all together or not at all, with their record: they are written into a new
+     directory beside `-keys`, which must not exist, and it is renamed to it once whole. Output
+     names that would land on one another (one file where letter case is not told apart, a key
+     named `ceremony-seal.json`, a key a directory another is written under), and key paths
+     beyond printable ASCII, with a name ending in a dot or a space, or with a name like a Windows
+     short name (`~` and a digit), are refused before the SRS is read or anything replayed. A seal
+     that fails before it is complete is removed; one complete when something after fails (a sync,
+     the last rename) is kept beside `-keys`, and named, to check and move into place whole. A
+     `.<keys>.partial-*` directory beside `-keys` (a seal killed outright leaves one) holding
+     `ceremony-seal.json`, which is written last, is a complete seal, named or not, to check with
+     `verify-keys` and move into place; one without it is an unfinished seal, to delete. Check the directory with `verify-keys` before deploying anything from it.
    - Copy it over the gnark module's directory.
 5. Stamp the keys and re-export what is built from them, as the protocol's keygen target does.
    For example, retail's README, "Regenerating Proving/Verifying Keys", covers `keys.src`, the VK
@@ -767,8 +777,9 @@ Anyone can check a ceremony without trusting the coordinator:
    `ceremony-seal.json` through the release approval channel. Pin them separately
    from the installed key bundle. Publish both records, the transcripts and the
    SRS alongside the release.
-4. Before using a production key bundle, check its installed files against the
-   pins and the release's fresh circuit export.
+4. Check the sealed key directory with `verify-keys` before deploying from it, and then, before
+   using a production key bundle, its installed files, against the pins and the release's fresh
+   circuit export.
 
    ```bash
    ceremony verify-keys -ceremony "$PROTOCOL" -srs "$SRS" \
@@ -777,7 +788,9 @@ Anyone can check a ceremony without trusting the coordinator:
        -phase2-seal-sha256 "$APPROVED_PHASE2_SEAL_SHA256"
    ```
 
-   Keep the Phase 1 record beside the SRS and the Phase 2 record at the key root.
+   Run it first with `-keys` the sealed directory, which holds `ceremony-seal.json` at its root,
+   before anything is deployed from it, and again with the installed key root, as above. Keep
+   the Phase 1 record beside the SRS and the Phase 2 record at the key root.
    `verify-keys` checks the pins, links the two seals by the SRS and by the Phase 1 the SRS
    names (its head, count and round), refuses rehearsal seals (a beacon not from drand, a seal
    made with `-rehearsal`, or one naming no contributor it found) and compares every circuit and both

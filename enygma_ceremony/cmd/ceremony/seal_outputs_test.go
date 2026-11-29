@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"enygma_ceremony/ceremony"
 	"enygma_ceremony/coordinator"
 )
 
@@ -111,19 +112,39 @@ func TestRefusedWhereNoCoordinatorRuns(t *testing.T) {
 	}
 }
 
-// TestPhase2SealChecksItsKeysFirst (audit I8): phase2-seal refuses a key
-// there already before it reads its SRS, which with -phase1 reseals
-// Phase 1, or replays anything.
+// TestPhase2SealChecksItsKeysFirst (audit I8; the remediation review,
+// other table): phase2-seal refuses a -keys there already, and outputs
+// that would land on one another, before it reads its SRS, which with
+// -phase1 reseals Phase 1, or replays anything.
 func TestPhase2SealChecksItsKeysFirst(t *testing.T) {
-	keys := t.TempDir()
-	if err := os.WriteFile(filepath.Join(keys, "CubicPK.key"), []byte("left over"), 0o644); err != nil {
-		t.Fatal(err)
+	seal := func(r1cs, keys string) (int, string) {
+		code, _, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", filepath.Join(t.TempDir(), "no.srs"), "-srs-sha256", strings.Repeat("ab", 32),
+			"-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic", "-unverified-beacon", strings.Repeat("5a", 32), "-head", strings.Repeat("ab", 32),
+			"-transcript", filepath.Join(t.TempDir(), "none"), "-keys", keys)
+		return code, stderr
 	}
-	code, _, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", filepath.Join(t.TempDir(), "no.srs"), "-srs-sha256", strings.Repeat("ab", 32),
-		"-rehearsal", "-r1cs", cubic(t), "-circuits", "Cubic", "-unverified-beacon", strings.Repeat("5a", 32), "-head", strings.Repeat("ab", 32),
-		"-transcript", filepath.Join(t.TempDir(), "none"), "-keys", keys)
-	if code == 0 || !strings.Contains(stderr, "CubicPK.key: an output is there already") {
-		t.Fatalf("phase2-seal with a key there already: exit %d, %s; want it refused for the key, first", code, stderr)
+	if code, stderr := seal(cubic(t), t.TempDir()); code == 0 || !strings.Contains(stderr, "-keys is a new directory") {
+		t.Fatalf("phase2-seal into a -keys there already: exit %d, %s; want it refused, first", code, stderr)
+	}
+	for _, c := range []struct{ what, manifest, want string }{
+		{"a key named as the record", `{"Cubic":{"PK":"ceremony-seal.json","VK":"CubicVK.key"}}`, "would be one file"},
+		{"two keys one file but for case", `{"Cubic":{"PK":"keys/Cubic.key","VK":"keys/cubic.KEY"}}`, "would be one file"},
+		{"a key a directory another is under", `{"Cubic":{"PK":"keys/pk","VK":"keys/pk/vk"}}`, "a directory the other is written under"},
+		{"two spellings of one accented name", `{"Cubic":{"PK":"keys/caf\u00e9.key","VK":"keys/cafe\u0301.key"}}`, "beyond printable ASCII"},
+		{"a name ending in a dot", `{"Cubic":{"PK":"keys/PK.key.","VK":"keys/VK.key"}}`, "ending in a dot or a space"},
+		{"a name ending in a space", `{"Cubic":{"PK":"keys/PK.key ","VK":"keys/VK.key"}}`, "ending in a dot or a space"},
+		{"a directory another is under, but for case", `{"Cubic":{"PK":"Keys/pk","VK":"keys/PK/vk"}}`, "a directory the other is written under"},
+		{"one file once cleaned", `{"Cubic":{"PK":"keys/./pk.key","VK":"Keys/PK.key"}}`, "would be one file"},
+		{"a name like a short name", `{"Cubic":{"PK":"keys/PAYMEN~1.KEY","VK":"keys/VK.key"}}`, "like a Windows short name"},
+		{"a short name after another ~", `{"Cubic":{"PK":"keys/AB~CDE~1.KEY","VK":"keys/VK.key"}}`, "like a Windows short name"},
+	} {
+		r1cs := cubic(t)
+		if err := os.WriteFile(filepath.Join(r1cs, ceremony.ManifestFile), []byte(c.manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, stderr := seal(r1cs, filepath.Join(t.TempDir(), "keys")); code == 0 || !strings.Contains(stderr, c.want) {
+			t.Errorf("phase2-seal with %s: exit %d, %s; want it refused, first", c.what, code, stderr)
+		}
 	}
 }
 

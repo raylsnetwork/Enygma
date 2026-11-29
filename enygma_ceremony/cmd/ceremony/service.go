@@ -1182,7 +1182,7 @@ var readGrace = 30 * time.Second
 // H1, the remediation review, §2).
 func sealCommand(start ceremony.Info, srs string) string {
 	if start.Kind == ceremony.KindPhase2 {
-		return fmt.Sprintf("phase2-seal -ceremony %s -srs <the SRS> -srs-sha256 %s -r1cs <r1cs dir> -keys <keys dir>", start.Ceremony, announcedSHA256(srs))
+		return fmt.Sprintf("phase2-seal -ceremony %s -srs <the SRS> -srs-sha256 %s -r1cs <r1cs dir> -keys <a new keys dir>", start.Ceremony, announcedSHA256(srs))
 	}
 	return "phase1-seal -out <the SRS to write>"
 }
