@@ -43,7 +43,7 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 	}{
 		{"alice's receipt, in the chain announced", []string{"-static", published.URL, "-head", head, "-mine", alice}, 1, "not in the chain checked: " + alice},
 		{"the chain alice is shown, which does not end at the head", []string{"-url", forkURL, "-head", head, "-mine", alice}, 1, "not at the announced head"},
-		{"the chain alice is shown, without -head", []string{"-url", forkURL, "-mine", alice}, 0, "Without -head"},
+		{"the chain alice is shown, without -head", []string{"-url", forkURL, "-mine", alice}, 1, "NOT VERIFIED: without -head"},
 		{"a receipt in the chain announced", []string{"-static", published.URL, "-head", head, "-mine", other}, 0, "latest sha256 " + head + ", the announced head"},
 		{"two receipts, one missing", []string{"-static", published.URL, "-head", head, "-mine", other + "," + alice}, 1, "not in the chain checked: " + alice},
 		{"both -url and -static", []string{"-url", forkURL, "-static", published.URL}, 2, "at most one of -url and -static"},
@@ -58,7 +58,7 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 
 	t.Run("a seal refuses a chain without the receipts lined up", func(t *testing.T) {
 		seal := func(include string) (int, string, string) {
-			return runCommand("phase1-seal", "-transcript", announced, "-head", head, "-include", include,
+			return runCommand("phase1-seal", "-rehearsal", "-transcript", announced, "-head", head, "-include", include,
 				"-unverified-beacon", strings.Repeat("a5", 32), "-out", filepath.Join(t.TempDir(), "srs"))
 		}
 		if code, stdout, stderr := seal(alice); code != 1 || !strings.Contains(stderr, "must be in the chain") {
@@ -66,7 +66,7 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 		}
 		// Said before the beacon is fetched, or the chain replayed: here
 		// the beacon would be refused, as a round out before the close.
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", announced, "-head", head, "-include", alice,
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", announced, "-head", head, "-include", alice,
 			"-drand", "1", "-close-at", "2026-01-01T00:00:00Z", "-out", filepath.Join(t.TempDir(), "srs"))
 		if code != 1 || !strings.Contains(stderr, "must be in the chain") {
 			t.Fatalf("-include alice's receipt, with a beacon refused later: exit %d, want 1 at once\n%s%s", code, stdout, stderr)
@@ -74,11 +74,18 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 		if code, stdout, stderr := seal("not-a-sha256"); code != 2 {
 			t.Fatalf("-include of no sha256: exit %d, want 2\n%s%s", code, stdout, stderr)
 		}
-		if code, stdout, stderr := seal(""); code != 0 || !strings.Contains(stdout, "No -include") {
-			t.Fatalf("no -include: exit %d, want 0 and a warning\n%s%s", code, stdout, stderr)
+		if code, stdout, stderr := seal(""); code != 0 || !strings.Contains(stdout, "REHEARSAL: no -include") {
+			t.Fatalf("no -include, in a rehearsal: exit %d, want 0 and a warning\n%s%s", code, stdout, stderr)
+		}
+		// Outside a rehearsal, a seal names the receipts lined up (the
+		// remediation review, §2).
+		code, stdout, stderr = runCommand("phase1-seal", "-transcript", announced, "-head", head,
+			"-drand", "1", "-close-at", "2026-01-01T00:00:00Z", "-out", filepath.Join(t.TempDir(), "srs"))
+		if code != 2 || !strings.Contains(stderr, "-include: give the published receipts") {
+			t.Fatalf("no -include, not a rehearsal: exit %d, want 2\n%s%s", code, stdout, stderr)
 		}
 		out := filepath.Join(t.TempDir(), "srs")
-		code, stdout, stderr = runCommand("phase1-seal", "-transcript", announced, "-head", head, "-include", other,
+		code, stdout, stderr = runCommand("phase1-seal", "-rehearsal", "-transcript", announced, "-head", head, "-include", other,
 			"-unverified-beacon", strings.Repeat("a5", 32), "-out", out)
 		if code != 0 {
 			t.Fatalf("-include a receipt in the chain: exit %d\n%s%s", code, stdout, stderr)

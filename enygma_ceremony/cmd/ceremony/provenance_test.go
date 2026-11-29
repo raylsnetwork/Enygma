@@ -25,7 +25,7 @@ func phase1Transcript(t *testing.T) (dir, srs, srsHash string) {
 	}
 	srs = filepath.Join(t.TempDir(), "sealed", "phase1.srs") // sealed/ not made yet: the seal makes it first (audit I8)
 	head := sha256Hex(t, filepath.Join(dir, "state-2"))
-	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", srs); code != 0 {
+	if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", srs); code != 0 {
 		t.Fatalf("phase1-seal: %d\n%s%s", code, stdout, stderr)
 	}
 	return dir, srs, sha256Hex(t, srs)
@@ -60,7 +60,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 	// an SRS whose provenance claims the announced Phase 1.
 	other, _, _ := phase1Transcript(t)
 	forged := filepath.Join(t.TempDir(), "forged.srs")
-	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", other, "-head", sha256Hex(t, filepath.Join(other, "state-2")),
+	if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", other, "-head", sha256Hex(t, filepath.Join(other, "state-2")),
 		"-unverified-beacon", strings.Repeat("a5", 32), "-out", forged); code != 0 {
 		t.Fatalf("phase1-seal: %d\n%s%s", code, stdout, stderr)
 	}
@@ -113,7 +113,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		// transcript, reseals to itself: only the announced head tells it
 		// from the announced Phase 1's seal.
 		otherSRS := filepath.Join(t.TempDir(), "other.srs")
-		if code, stdout, stderr := runCommand("phase1-seal", "-transcript", other, "-head", sha256Hex(t, filepath.Join(other, "state-2")),
+		if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", other, "-head", sha256Hex(t, filepath.Join(other, "state-2")),
 			"-unverified-beacon", strings.Repeat("a5", 32), "-out", otherSRS); code != 0 {
 			t.Fatalf("phase1-seal: %d\n%s%s", code, stdout, stderr)
 		}
@@ -224,23 +224,30 @@ func TestVerifyChecksThePhaseAskedFor(t *testing.T) {
 
 // TestSealCommand (audit H1): the seal command coordinate prints at the end
 // takes the flags the seal needs: a Phase 2's names the SRS by the sha256
-// its start records; a Phase 1's says where to write the SRS.
+// given to coordinate, and checked, or else leaves a place for the announced
+// one, never the sha256 its start records, which is what is to be checked
+// (the remediation review, §2); a Phase 1's says where to write the SRS.
 func TestSealCommand(t *testing.T) {
 	p1, srs, srsHash := phase1Transcript(t)
-	if got := sealCommand(mustInspect(t, filepath.Join(p1, "state-0"))); !strings.Contains(got, "phase1-seal -out ") {
+	if got := sealCommand(mustInspect(t, filepath.Join(p1, "state-0")), ""); !strings.Contains(got, "phase1-seal -out ") {
 		t.Errorf("Phase 1: %q", got)
 	}
 	start := filepath.Join(t.TempDir(), "state-0")
 	if code, stdout, stderr := runCommand("phase2-new", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", cubic(t), "-circuits", "Cubic", "-out", start); code != 0 {
 		t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
 	}
-	if got := sealCommand(mustInspect(t, start)); !strings.Contains(got, "phase2-seal -ceremony test ") || !strings.Contains(got, "-srs-sha256 "+srsHash) {
+	if got := sealCommand(mustInspect(t, start), srsHash); !strings.Contains(got, "phase2-seal -ceremony test ") || !strings.Contains(got, "-srs-sha256 "+srsHash) {
 		t.Errorf("Phase 2: %q", got)
 	}
-	if got := phaseFlags(mustInspect(t, start)); !strings.Contains(got, "-ceremony test ") || !strings.Contains(got, "-srs-sha256 "+srsHash) || !strings.Contains(got, "-r1cs") {
+	for _, got := range []string{sealCommand(mustInspect(t, start), ""), phaseFlags(mustInspect(t, start), "")} {
+		if strings.Contains(got, srsHash) || !strings.Contains(got, "-srs-sha256 <the SRS's announced sha256>") {
+			t.Errorf("Phase 2, with no SRS given: %q", got)
+		}
+	}
+	if got := phaseFlags(mustInspect(t, start), srsHash); !strings.Contains(got, "-ceremony test ") || !strings.Contains(got, "-srs-sha256 "+srsHash) || !strings.Contains(got, "-r1cs") {
 		t.Errorf("Phase 2's verify flags: %q", got)
 	}
-	if got := phaseFlags(mustInspect(t, filepath.Join(p1, "state-0"))); got != "-size 8" {
+	if got := phaseFlags(mustInspect(t, filepath.Join(p1, "state-0")), ""); got != "-size 8" {
 		t.Errorf("Phase 1's verify flags: %q", got)
 	}
 }

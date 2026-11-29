@@ -35,6 +35,22 @@ func TestVerifyProductionKeys(t *testing.T) {
 			want: "verified drand round",
 		},
 		{
+			name: "a seal made with -rehearsal",
+			change: func(_ string, _, phase2 *sealRecord) error {
+				phase2.Rehearsal = true
+				return nil
+			},
+			want: "a rehearsal's seal",
+		},
+		{
+			name: "a seal naming no contributor lined up",
+			change: func(_ string, phase1, _ *sealRecord) error {
+				phase1.Included = nil
+				return nil
+			},
+			want: "names no contributor lined up",
+		},
+		{
 			name: "wrong phase 1",
 			change: func(_ string, _, phase2 *sealRecord) error {
 				phase2.SRS = strings.Repeat("42", 32)
@@ -148,9 +164,9 @@ func TestVerifyProductionKeys(t *testing.T) {
 			srsHash := write(srs, "sealed SRS")
 			write(filepath.Join(r1cs, ceremony.ManifestFile), `{"Cubic":{"pk":"Cubic.pk","vk":"Cubic.vk"}}`)
 			head := strings.Repeat("ab", 32)
-			phase1 := sealRecord{Kind: "srs", Head: head, SRS: srsHash, Contributions: 1, Beacon: beaconRecord{DrandRound: 12}}
+			phase1 := sealRecord{Kind: "srs", Head: head, SRS: srsHash, Contributions: 1, Beacon: beaconRecord{DrandRound: 12}, Included: []string{head}}
 			phase2 := sealRecord{
-				Kind: "keys", Ceremony: "example", SRS: srsHash, Contributions: 1, Beacon: beaconRecord{DrandRound: 14},
+				Kind: "keys", Ceremony: "example", SRS: srsHash, Contributions: 1, Beacon: beaconRecord{DrandRound: 14}, Included: []string{head},
 				Phase1: &phase1Record{Head: head, Contributions: 1, DrandRound: 12},
 				Circuits: []circuitRecord{{
 					Name: "Cubic", R1CS: write(filepath.Join(r1cs, "Cubic.r1cs"), "compiled circuit"),

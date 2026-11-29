@@ -214,7 +214,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
 	return func(args []string, w io.Writer) error {
 		if *dir == "" || len(args) != 0 || srsIn.given() != (*r1cs != "") || *maxState < 1 || *maxBytes < 1 || (*size != 0 && *name != "") || (*url != "" && *static != "") {
-			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256 or -phase1) and -r1cs for a Phase 2, at most one of -size and -ceremony, and positive limits", errUsage)
+			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256, or -phase1 with -phase1-head, -phase1-drand and "+
+				"-phase1-close-at) and -r1cs for a Phase 2, at most one of -size and -ceremony, and positive limits", errUsage)
 		}
 		if *entries {
 			var other []string
@@ -311,9 +312,11 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				return fmt.Errorf("the chain checked ends at sha256 %s, not at the announced head %x: it is not the chain announced, whatever it holds", latest, announced[0])
 			}
 			ending = ", the announced head"
-		} else if len(receipts) > 0 {
-			fmt.Fprintln(w, "Without -head, this checks the chain this host served, which may not be the one announced: give -head <the head announced at the close>.")
 		}
+		// Receipts or acceptances found in a chain no head names are found
+		// in the chain this host served, which may not be the one announced:
+		// no verdict on them (the remediation review, other table).
+		unheaded := len(announced) == 0 && (len(receipts) > 0 || len(acceptances) > 0)
 		signed := ""
 		if key != nil {
 			phase := transcript.Phase(start)
@@ -350,6 +353,10 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		if err != nil {
 			return fmt.Errorf("NOT VERIFIED: %d contributions, each a valid step on top of the one before it, but %w", len(t.Contributions), err)
+		}
+		if unheaded {
+			return errors.New("NOT VERIFIED: without -head, the chain checked is the one this host served, which may not be the one announced: " +
+				"give -head <the head announced at the close>")
 		}
 		if *entries {
 			fmt.Fprintf(w, "ENTRIES OK: %s: %d contributions, each entry on the one before it%s and each state the sha256 its entry gives; latest sha256 %s%s. "+
@@ -390,9 +397,9 @@ func followHTTPS(req *http.Request, via []*http.Request) error {
 
 // phaseFlags are the flags with which verify checks the phase that start
 // begins, as announced: its domain, or its protocol, SRS and circuits.
-func phaseFlags(start ceremony.Info) string {
+func phaseFlags(start ceremony.Info, srs string) string {
 	if start.Kind == ceremony.KindPhase2 {
-		return fmt.Sprintf("-ceremony %s -srs <the SRS> -srs-sha256 %x -r1cs <r1cs dir>", start.Ceremony, start.SRS)
+		return fmt.Sprintf("-ceremony %s -srs <the SRS> -srs-sha256 %s -r1cs <r1cs dir>", start.Ceremony, announcedSHA256(srs))
 	}
 	return fmt.Sprintf("-size %d", start.N)
 }
@@ -444,6 +451,17 @@ func quickFlags(start ceremony.Info) string {
 		return "-ceremony " + start.Ceremony
 	}
 	return fmt.Sprintf("-size %d", start.N)
+}
+
+// announcedSHA256 is srs, the SRS's sha256 as given to this command and checked,
+// or, when none was, a place for the announced one: never the sha256 the
+// phase's own start names, which is what is to be checked (the remediation
+// review, §2).
+func announcedSHA256(srs string) string {
+	if srs == "" {
+		return "<the SRS's announced sha256>"
+	}
+	return srs
 }
 
 // phaseOf names the phase that start is the start of.
@@ -699,10 +717,19 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			p2, phase1 = &transcript.Phase2Start{SRS: srs, Circuits: circuits}, info.Phase1
 		}
 		switch err := transcript.CheckStart(*dir, p2, w); {
+		case errors.Is(err, transcript.ErrStartNotChecked) && !*srsIn.rehearsal:
+			return fmt.Errorf("this Phase 2's start is not checked: give the SRS announced (-srs, -srs-sha256) and the circuits (-r1cs) "+
+				"to check it before serving it (or, for a rehearsal, -rehearsal): %w", err)
 		case errors.Is(err, transcript.ErrStartNotChecked):
-			fmt.Fprintln(w, "WARNING: this Phase 2's start is not checked: give -srs and -r1cs to check it before serving it.")
+			fmt.Fprintln(w, "REHEARSAL: this Phase 2's start is not checked against the SRS announced and the circuits: fit for a rehearsal only.")
 		case err != nil:
 			return err
+		}
+		// The SRS's sha256 the close's advice may give: only one given here,
+		// and checked; else the announced one is the operator's to give.
+		announcedSRS := ""
+		if srsIn.given() {
+			announcedSRS = strings.ToLower(*srsIn.sha256)
 		}
 		signKey, err := signKeyIn(w)
 		if err != nil {
@@ -921,8 +948,8 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal, with the round you announced and their receipts:\n"+
 			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			t.Latest(), len(t.Contributions), *dir, t.Latest(), quickFlags(start), signFlags, *dir, t.Latest(), phaseFlags(start), signFlags,
-			sealCommand(start), *dir, t.Latest())
+			t.Latest(), len(t.Contributions), *dir, t.Latest(), quickFlags(start), signFlags, *dir, t.Latest(), phaseFlags(start, announcedSRS), signFlags,
+			sealCommand(start, announcedSRS), *dir, t.Latest())
 		return nil
 	}
 }
@@ -937,11 +964,12 @@ var readGrace = 30 * time.Second
 
 // sealCommand is the seal command for the phase that start begins, as
 // coordinate prints it at the end, before -transcript and the rest: a
-// Phase 2's names the SRS by the sha256 its start records, the one it was
-// served from (audit H1).
-func sealCommand(start ceremony.Info) string {
+// Phase 2's names the SRS by srs, the sha256 given to coordinate and
+// checked, or leaves a place for the announced one (announcedSHA256; audit
+// H1, the remediation review, §2).
+func sealCommand(start ceremony.Info, srs string) string {
 	if start.Kind == ceremony.KindPhase2 {
-		return fmt.Sprintf("phase2-seal -ceremony %s -srs <the SRS> -srs-sha256 %x -r1cs <r1cs dir> -keys <keys dir>", start.Ceremony, start.SRS)
+		return fmt.Sprintf("phase2-seal -ceremony %s -srs <the SRS> -srs-sha256 %s -r1cs <r1cs dir> -keys <keys dir>", start.Ceremony, announcedSHA256(srs))
 	}
 	return "phase1-seal -out <the SRS to write>"
 }

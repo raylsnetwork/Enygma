@@ -32,7 +32,7 @@ participant
 anyone
   verify      [(-url URL | -static URL) [-sync] | -entries] -dir DIR [-head SHA256] [-mine SHA256,...]
               [-key KEY [-drand N] [-accepted FILE]] [-size N | -ceremony NAME]
-              [-srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256) -r1cs DIR]
+              [-srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256 -phase1-drand R -phase1-close-at TIME) -r1cs DIR]
                                           check a phase's transcript: downloaded into DIR, or DIR as it is
   verify-keys -ceremony NAME -srs SRS -r1cs DIR -keys DIR -phase1-seal-sha256 SHA256 -phase2-seal-sha256 SHA256
                                           check installed keys against independently approved seals
@@ -54,20 +54,22 @@ coordinator
   signing-key -out FILE                   make the key the coordinator signs acceptances with
   beacon      -close-at TIME [-turn D] | -round N
                                           the drand round to announce for a close, or round N's beacon
-  phase1-seal -head SHA256 [-include SHA256,...] (-transcript DIR | STATE...) BEACON -out SRS
+  phase1-seal -head SHA256 -include SHA256,... -transcript DIR [-key KEY] BEACON -out SRS
                                           replay Phase 1 up to the announced head, apply the beacon,
                                           write the SRS and its record
-  phase2-seal -ceremony NAME -srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256) -r1cs DIR [-circuits A,B]
-              -head SHA256 [-include SHA256,...] (-transcript DIR | STATE...) BEACON -keys DIR
+  phase2-seal -ceremony NAME -srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256 -phase1-drand R -phase1-close-at TIME)
+              -r1cs DIR [-circuits A,B] -head SHA256 -include SHA256,... -transcript DIR [-key KEY] BEACON -keys DIR
                                           replay Phase 2 up to the announced head, apply the beacon,
                                           write the keys and their record
 
   BEACON is -drand ROUND -close-at TIME (the round announced, out after the close and the last
-  contribution), or, for tests and rehearsals only, -unverified-beacon HEX.
+  contribution).
   An SRS is given with the sha256 announced for it (-srs-sha256), or, to verify and phase2-seal,
-  with the Phase 1 transcript it is the seal of (-phase1) and that Phase 1's announced head
-  (-phase1-head): the transcript is resealed. -rehearsal takes an SRS sealed with
-  -unverified-beacon.
+  with the Phase 1 transcript it is the seal of (-phase1) and that Phase 1's announced head, round
+  and close (-phase1-head, -phase1-drand, -phase1-close-at): the transcript is resealed.
+  -rehearsal, for tests and rehearsals only, takes what only a rehearsal may: an SRS or a beacon
+  nothing checks (-unverified-beacon HEX), a seal with no -include or of contributions given as
+  files (STATE...), a Phase 2 served with its start unchecked.
 `
 
 // defaultURL is the coordinator this program joins when run with no
@@ -289,20 +291,25 @@ func check(fs *flag.FlagSet) func([]string, io.Writer) error {
 // phase1Seal replays Phase 1 and writes the SRS, and beside it a record of
 // what it sealed (<out>.json).
 func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
-	chain := chainFlags(fs)
-	beacon := beaconFlags(fs)
+	rehearsal := fs.Bool("rehearsal", false, "a rehearsal: take a beacon nothing checks (-unverified-beacon), no -include, or the contributions as files; the SRS is fit for a rehearsal only")
+	chain := chainFlags(fs, rehearsal)
+	beacon := beaconFlags(fs, rehearsal)
 	out := fs.String("out", "", "where to write the SRS (must not exist; the record goes to <out>.json)")
 	return func(args []string, w io.Writer) error {
 		if *out == "" {
-			return fmt.Errorf("%w: phase1-seal takes -head, -transcript or the contributions in order, the beacon and -out", errUsage)
+			return fmt.Errorf("%w: phase1-seal takes -transcript, -head, -include, the beacon (-drand with -close-at) and -out "+
+				"(a rehearsal, -rehearsal: the contributions as files, no -include, -unverified-beacon)", errUsage)
 		}
 		if err := beacon.usage(); err != nil {
+			return err
+		}
+		if _, _, _, err := chain.usage(args); err != nil {
 			return err
 		}
 		if err := mustBeNew(*out, *out+".json"); err != nil { // before the hours a seal can take (audit I8)
 			return err
 		}
-		c, err := chain(args, w)
+		c, err := chain.read(args, w)
 		if err != nil {
 			return err
 		}
@@ -320,7 +327,7 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err := durable.SyncDir(filepath.Dir(*out)); err != nil { // the SRS's name, as well as its bytes
 			return fmt.Errorf("the SRS is in place, but: %w (remove it before sealing again)", err)
 		}
-		record := sealRecord{Kind: "srs", Head: c.head, Contributions: len(c.paths), Beacon: rec, SRS: hex.EncodeToString(r.Hash[:]), Included: c.included()}
+		record := sealRecord{Kind: "srs", Head: c.head, Contributions: len(c.paths), Beacon: rec, SRS: hex.EncodeToString(r.Hash[:]), Included: c.included(), Rehearsal: *rehearsal}
 		if err := writeRecord(*out+".json", record); err != nil {
 			return err
 		}
@@ -369,14 +376,20 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 	name := fs.String("ceremony", "", "the ceremony's name, as phase2-new was given it")
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
-	chain := chainFlags(fs)
-	beacon := beaconFlags(fs)
+	chain := chainFlags(fs, srsIn.rehearsal)
+	beacon := beaconFlags(fs, srsIn.rehearsal)
 	keys := fs.String("keys", "", "the directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key (no key may exist)")
 	return func(args []string, w io.Writer) error {
 		if *name == "" || !srsIn.given() || *r1cs == "" || *keys == "" {
-			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 or -phase1, -r1cs, -head, -transcript or the contributions in order, the beacon and -keys", errUsage)
+			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 (or -phase1 with -phase1-head, -phase1-drand and -phase1-close-at), -r1cs, "+
+				"-transcript, -head, -include, the beacon (-drand with -close-at) and -keys (a rehearsal, -rehearsal: the contributions as files, no -include, "+
+				"-unverified-beacon)", errUsage)
 		}
 		if err := beacon.usage(); err != nil {
+			return err
+		}
+		// Before -phase1's reseal of Phase 1, which can take hours.
+		if _, _, _, err := chain.usage(args); err != nil {
 			return err
 		}
 		recordPath := filepath.Join(*keys, phase2SealFile)
@@ -395,7 +408,9 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		// Before reading the SRS, which with -phase1 reseals Phase 1, and
 		// the replay; the SRS is checked before the chain or the beacon, so
-		// a wrong one is refused before either is fetched.
+		// a wrong one is refused before either is fetched. The chain's own
+		// checks (its signatures, -include among its files) come after the
+		// SRS, and so after a -phase1 reseal; its flags were checked above.
 		if err := outputDir(*keys); err != nil {
 			return err
 		}
@@ -403,7 +418,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		c, err := chain(args, w)
+		c, err := chain.read(args, w)
 		if err != nil {
 			return err
 		}
@@ -418,7 +433,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		phase1 := sealed.Phase1
 		// The SRS's sha256 and provenance are those of the bytes the seal
 		// read: it refuses any file but the one pinned.
-		record := sealRecord{Kind: "keys", Ceremony: *name, Head: c.head, Contributions: len(c.paths), Beacon: rec, Included: c.included(),
+		record := sealRecord{Kind: "keys", Ceremony: *name, Head: c.head, Contributions: len(c.paths), Beacon: rec, Included: c.included(), Rehearsal: *srsIn.rehearsal,
 			SRS: hex.EncodeToString(srs.SHA256[:]), Phase1: &phase1Record{
 				Head: hex.EncodeToString(phase1.Head[:]), Contributions: phase1.Contributions,
 				DrandRound: phase1.Beacon.DrandRound, CloseAt: phase1.Beacon.CloseAt, Unverified: phase1.Beacon.DrandRound == 0,

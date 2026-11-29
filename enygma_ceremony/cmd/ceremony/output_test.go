@@ -105,7 +105,7 @@ func sealedSRS(t *testing.T) (srs, r1cs string) {
 		}
 	}
 	head := fmt.Sprintf("%x", sha256.Sum256(readFile(t, p("p1-1"))))
-	if code, stdout, stderr := runCommand("phase1-seal", "-unverified-beacon", strings.Repeat("a5", 32), "-head", head, "-out", p("srs"), p("p1-1")); code != 0 {
+	if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-unverified-beacon", strings.Repeat("a5", 32), "-head", head, "-out", p("srs"), p("p1-1")); code != 0 {
 		t.Fatalf("phase1-seal: exit %d\n%s%s", code, stdout, stderr)
 	}
 	return p("srs"), p("r1cs")

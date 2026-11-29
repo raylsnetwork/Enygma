@@ -496,8 +496,9 @@ in:
      without a contribution (`-max-turns`) and the contributions counted to each address are in
      memory, and start afresh.
    - **The start is checked** before the phase is served: a Phase 1's `state-0` must be where every
-     Phase 1 of its size starts. For a Phase 2, give `-srs` and `-r1cs` (as `phase2-seal` takes
-     them) to check its start too.
+     Phase 1 of its size starts; a Phase 2's, where the SRS announced and its circuits make it
+     start, so `coordinate` serves a Phase 2 only given `-srs`, `-srs-sha256` and `-r1cs` (as
+     `phase2-seal` takes them), but for a rehearsal (`-rehearsal`).
 
    To keep it running as a service, a systemd unit:
 
@@ -532,7 +533,9 @@ in:
        -drand <R> -close-at 2026-12-08T15:00:00Z -out phase1.srs
    ```
 
-   `-include` refuses a chain without every receipt given, and the record lists them. This
+   `-include` refuses a chain without every receipt given, and the record lists them; a seal
+   takes at least one (the receipts of the contributors lined up). With a signing key (`-key`, or
+   the one the program was built for), every contribution must be signed with it. This
    refuses round R unless it came out after the close and after the last contribution, and is
    the round the phase closed with (`<dir>/closed`, when `coordinate` was given `-drand`), then
    fetches it and checks its signature against quicknet's public key (pinned in `drand/`). It
@@ -542,12 +545,14 @@ in:
    built on it. Beside it goes `phase1.srs.json`, the same as a record. A seal checks before its
    work that neither is there already, and writes the record last, whole, as its mark that the
    seal is done: an SRS or keys with no record beside them are from a seal that did not finish.
-   (`phase2-seal` likewise writes the keys, then `ceremony-seal.json`.) The contributions can also
-   be given as files, in order, instead of `-transcript`, for a chain handed over by hand: the last
-   must be the head. For tests and rehearsals only, `-unverified-beacon <hex>` takes a beacon
-   nothing checks, says so loudly, and records it, in the SRS too.
+   (`phase2-seal` likewise writes the keys, then `ceremony-seal.json`.) A rehearsal, and only one
+   given `-rehearsal`, may go without `-include`, give the contributions as files, in order,
+   instead of `-transcript` (files carry no round, close or signature to check), or take
+   `-unverified-beacon <hex>`, a beacon nothing checks; each is said loudly, and the beacon is
+   recorded, in the SRS too.
 5. Announce the SRS's sha256, and have at least one party independent of you reseal Phase 1 from
-   its announced head, round and close and publish the sha256 they got, before any Phase 2 opens.
+   its announced head, round and close, with the published receipts of contributors they trust
+   (`-include`), and publish the sha256 they got, before any Phase 2 opens.
    A Phase 2 is only as sound as the SRS it starts from: its keys take α and β from it, so whoever
    knew those could forge proofs however many contributed to the Phase 2. Any file decodes as an
    SRS, including one made from secrets someone kept; the independent reseal is what makes the
@@ -626,11 +631,13 @@ Anyone can check a ceremony without trusting the coordinator:
   - a Phase 1 where every Phase 1 of its size starts;
   - a Phase 2 where its SRS and circuits make it start. Give them, as `phase2-seal` takes them:
     `-srs phase1.srs -r1cs <r1cs dir>`, with the SRS's announced sha256 (`-srs-sha256`), or with
-    Phase 1's transcript and its announced head (`-phase1 <dir> -phase1-head <head>`): `verify`
-    then checks the SRS says it was sealed up to that head, reseals Phase 1 as the SRS says
-    (fetching its drand round again), and takes the SRS only if the reseal is the same file. Any
-    transcript reseals to the SRS sealed from it, so the head is what ties it to the announced
-    Phase 1.
+    Phase 1's transcript and its announced head, round and close (`-phase1 <dir> -phase1-head
+    <head> -phase1-drand <R> -phase1-close-at <close>`): `verify` then checks the SRS says it was
+    sealed up to that head with that round and close, and the transcript's closed marker, if it
+    has one, says the same; reseals Phase 1 as the SRS says (fetching its drand round again); and
+    takes the SRS only if the reseal is the same file. Any transcript reseals to the SRS sealed
+    from it, and reseals as well with another genuine round, so the announced head, round and
+    close are what tie it to the announced Phase 1.
     Without them, `verify` checks every step but ends `NOT VERIFIED`, with exit status 1.
 
   `-size <n>` (a Phase 1) or `-ceremony <protocol>` (a Phase 2) refuses a phase other than the one
@@ -669,11 +676,13 @@ Anyone can check a ceremony without trusting the coordinator:
   announced as larger.
 - **The keys:**
   1. Re-export the circuits at the announced commit and compare their sha256s.
-  2. Run `phase1-seal` over Phase 1's transcript with its announced head and round, and compare
-     the SRS's sha256 with the announced one.
-  3. Run `phase2-seal` over each Phase 2's transcript with its announced head and round, and with
+  2. Run `phase1-seal` over Phase 1's transcript with its announced head, round and close, and with
+     `-include` the published receipts of the contributors you trust, and compare the SRS's sha256
+     with the announced one.
+  3. Run `phase2-seal` over each Phase 2's transcript with its announced head, round and close, with
+     `-include` the receipts of the contributors you trust, and with
      *the SRS your own `phase1-seal` wrote* (or `-phase1 <Phase 1's transcript> -phase1-head
-     <its announced head>`), never a
+     <its announced head> -phase1-drand <its round> -phase1-close-at <its close>`), never a
      downloaded SRS taken on trust: a Phase 2 resealed from the SRS it was served proves nothing
      about Phase 1.
   4. Compare the keys' sha256s with the deployed ones, and with the seal's record
@@ -711,7 +720,8 @@ Anyone can check a ceremony without trusting the coordinator:
 
    Keep the Phase 1 record beside the SRS and the Phase 2 record at the key root.
    `verify-keys` checks the pins, links the two seals by the SRS and by the Phase 1 the SRS
-   names (its head, count and round), refuses rehearsal seals and compares every circuit and both
+   names (its head, count and round), refuses rehearsal seals (a beacon not from drand, a seal
+   made with `-rehearsal`, or one naming no contributor it found) and compares every circuit and both
    keys at the paths in the export.
    Put only the verified files into the release. Single-party `make *-keygen`
    outputs and rehearsal keys are for development.
