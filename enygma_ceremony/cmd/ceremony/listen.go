@@ -98,8 +98,9 @@ func (l *perSource) release(keys []netip.Prefix) {
 }
 
 // sources are what a connection from addr counts against: its source (an
-// IPv4 address, or an IPv6 -ipv6-prefix network), and for IPv6 its /48;
-// none when it comes from an exempt address.
+// IPv4 address, or an IPv6 -ipv6-prefix network), and for IPv6 its /48,
+// once when the two are one (an -ipv6-prefix of 48 or wider); none when it
+// comes from an exempt address.
 func (l *perSource) sources(addr net.Addr) []netip.Prefix {
 	ap, err := netip.ParseAddrPort(addr.String())
 	if err != nil {
@@ -121,6 +122,9 @@ func (l *perSource) sources(addr net.Addr) []netip.Prefix {
 	site, err := ip.Prefix(min(48, l.ipv6Prefix))
 	if err != nil {
 		return nil
+	}
+	if site == src {
+		return []netip.Prefix{src}
 	}
 	return []netip.Prefix{src, site}
 }

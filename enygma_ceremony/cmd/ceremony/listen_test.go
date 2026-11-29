@@ -161,6 +161,13 @@ func TestSourcesOfIPv6(t *testing.T) {
 	if v4 := l.sources(addr("192.0.2.7")); len(v4) != 1 || v4[0] != netip.MustParsePrefix("192.0.2.7/32") {
 		t.Fatalf("IPv4 sources %v, want its address alone", v4)
 	}
+	// An -ipv6-prefix of 48 or wider: the source is the /48, counted once.
+	for _, prefix := range []int{48, 32} {
+		wide := limitPerSource(nil, nil, prefix, log.New(io.Discard, "", 0))
+		if got := wide.sources(addr("2001:db8:1:2::1")); len(got) != 1 {
+			t.Fatalf("-ipv6-prefix %d: sources %v, want one, counted once", prefix, got)
+		}
+	}
 	l.open[a[1]] = maxPerNetwork6 - 1
 	if full, _ := l.full(c); full.IsValid() {
 		t.Fatalf("a /48 holding %d: full = %v, want room for one more", maxPerNetwork6-1, full)

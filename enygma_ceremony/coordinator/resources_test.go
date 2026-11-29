@@ -815,6 +815,74 @@ func TestTurnLostNotForgottenForRoom(t *testing.T) {
 	}
 }
 
+// TestFullTableForgetsAnEndedTurnForAnotherNetwork (the remediation review,
+// other table: H3, M12): a table full of registrations kept only by turns
+// that ended without a contribution forgets the idlest for a newcomer from
+// another network, not for one from the same.
+func TestFullTableForgetsAnEndedTurnForAnotherNetwork(t *testing.T) {
+	h := newHarness(t, Config{Auth: AuthOpen, MaxSessions: 1, TurnPresence: 8 * time.Minute})
+	h.addrs["alice"], h.addrs["dave"], h.addrs["carol"] = "192.0.2.1", "192.0.2.4", "198.51.100.3"
+	h.register("alice", Registration{})
+	wantStatus(t, "alice", h.ask("alice"), Go, 0)
+	if code, _ := h.do("alice", http.MethodGet, "/v1/state", nil); code != http.StatusOK {
+		t.Fatalf("alice downloading: %d", code)
+	}
+	h.tick(9 * time.Minute) // her turn passes on: her registration is kept by it alone
+	h.status()
+	if code, body := h.tryRegister("dave", Registration{}); code == http.StatusOK {
+		t.Fatalf("a newcomer from alice's network, the table full of her ended turn: %d %s, want refused", code, body)
+	}
+	if code, body := h.tryRegister("carol", Registration{}); code != http.StatusOK {
+		t.Fatalf("a newcomer from another network, the table full of an ended turn: %d %s, want room made", code, body)
+	}
+	// Carol queued now: her registration is not one an ended turn keeps.
+	wantStatus(t, "carol", h.ask("carol"), Go, 0)
+	h.addrs["erin"] = "203.0.113.5"
+	if code, body := h.tryRegister("erin", Registration{}); code == http.StatusOK {
+		t.Fatalf("a newcomer from a third network, the table full of the turn's holder: %d %s, want refused", code, body)
+	}
+}
+
+// TestFullTableKeepsTheQueued (the remediation review, other table): a
+// table full of registrations that queued keeps them all for a newcomer
+// from another network, ended turns or none.
+func TestFullTableKeepsTheQueued(t *testing.T) {
+	h := newHarness(t, Config{Auth: AuthOpen, MaxSessions: 2})
+	h.addrs["alice"], h.addrs["bob"], h.addrs["carol"] = "192.0.2.1", "192.0.2.2", "198.51.100.3"
+	h.register("alice", Registration{})
+	h.register("bob", Registration{})
+	wantStatus(t, "alice", h.ask("alice"), Go, 0)
+	wantStatus(t, "bob", h.ask("bob"), Queued, 1)
+	if code, body := h.tryRegister("carol", Registration{}); code == http.StatusOK {
+		t.Fatalf("a newcomer from another network, the table full of the turn's holder and one queued: %d %s, want refused", code, body)
+	}
+}
+
+// TestGitHubLookupsThatFailCount (the remediation review, other table: M6):
+// lookups that confirm no valid token, though GitHub refused none (a 403
+// that is no rate limit), count against their network's allowance as
+// refusals do; another network's are not held back.
+func TestGitHubLookupsThatFailCount(t *testing.T) {
+	aged := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).AddDate(-5, 0, 0)
+	api := fakeGitHub(t, map[string]githubAccount{
+		"gho_good-token":         {Login: "octocat", ID: 583231, Created: aged},
+		"gho_appforbidden-token": {Login: "octocat", ID: 583231, Created: aged},
+	})
+	h := newHarness(t, Config{Auth: AuthGitHub, GitHubClientID: testClientID, GitHubClientSecret: testClientSecret, GitHubAPI: api})
+	h.addrs["x"], h.addrs["good"], h.addrs["other"] = "192.0.2.1", "192.0.2.2", "198.51.100.1"
+	for range githubRefusedPerNetwork {
+		if code, body := h.tryRegister("x", Registration{GitHubToken: "gho_appforbidden-token"}); code == http.StatusOK {
+			t.Fatalf("a token GitHub's check failed for: %d %s, want it refused", code, body)
+		}
+	}
+	if code, body := h.tryRegister("good", Registration{GitHubToken: "gho_good-token"}); code == http.StatusOK {
+		t.Fatalf("a token from a network whose lookups failed %d times this minute: %d %s, want it held back", githubRefusedPerNetwork, code, body)
+	}
+	if code, body := h.tryRegister("other", Registration{GitHubToken: "gho_good-token"}); code != http.StatusOK {
+		t.Fatalf("a token from another network: %d %s, want 200", code, body)
+	}
+}
+
 // TestRegisteredKeepsTheNewest (audit M12): the hour's counts, full, make
 // room by forgetting another address, never the one just counted.
 func TestRegisteredKeepsTheNewest(t *testing.T) {

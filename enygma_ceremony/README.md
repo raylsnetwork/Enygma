@@ -79,7 +79,10 @@ nor from the coordinator.
    contributes from that file only if it is still the one it checked at the start (off Linux, a
    file swapped in at the very moment its turn starts could still pass). If your laptop
    sleeps or your network drops for a few minutes you keep your place. It asks for your name
-   once; if the coordinator restarts, it joins again by itself, under the same name.
+   once; if the coordinator restarts, it joins again by itself, under the same name. It takes at
+   most 5 turns, and is told it is its turn at most 20 times, then stops: an honest coordinator
+   gives one turn, and another or two after one lost to a network or a slow machine, and each
+   turn draws new randomness on a state it hands over.
 4. **On your turn** it downloads the latest state, says what it is (Phase 1's size, or a Phase 2's
    protocol, SRS and each circuit's constraint system, by sha256): compare them with the
    announcement. Then it adds your randomness and uploads the result: a few minutes at Phase 1's
@@ -286,12 +289,14 @@ in:
     behind one shared address do not forget each other while they ask, and a newcomer waits);
     of the coordinator, the idlest not used in the last `-presence` of the network holding the
     most, so whoever fills the table forgets their own first; else the idlest not used lately
-    anywhere; else the idlest of the network holding the most. Only the one registration that
-    queued, or holds the turn, is kept
+    anywhere; else the idlest of the network holding the most; else, for a newcomer from another
+    network, the idlest kept only by a turn that ended without a contribution. Only the one
+    registration that queued, or holds the turn, is kept
     so, not every one its account or address opened. A registration stays alive by asking for
     its turn, or as the turn's holder (quiet for as long as `-turn-presence` allows); one whose
     turn passed on under them, still computing, keeps it a turn's length, so their upload is
-    told the turn passed on. Room is looked for before GitHub is asked, so a registration with
+    told the turn passed on, unless a full table forgets it for a newcomer from another network
+    (their program then joins again). Room is looked for before GitHub is asked, so a registration with
     none costs GitHub nothing; it is told to try again in 2 minutes. Every registration counts
     against its address's hour, whatever comes of it, save one refused at once because GitHub
     sign-ins are held back as it arrives (one held back only by others arriving with it may
@@ -299,9 +304,10 @@ in:
     limit are kept the same way, the oldest of the network counting the most forgotten for a
     new one. Refusals are logged once a minute, by reason, with how many and since when;
   - in a GitHub phase, GitHub is asked about at most 300 registrations a minute, and a network
-    whose tokens GitHub refused 10 times in a minute, its lookups still under way counted as
-    refused, is asked about no more that minute (everyone behind it waits with it); a token
-    GitHub accepts costs its network nothing. GitHub limiting the coordinator's app (a 429, or
+    whose lookups confirmed no valid token 10 times in a minute (a token refused, a lookup cut
+    short, GitHub failing), its lookups still under way counted so, is asked about no more that
+    minute (everyone behind it waits with it); a token GitHub accepts costs its network nothing,
+    and so does GitHub limiting the coordinator's app, which holds every network back. GitHub limiting the coordinator's app (a 429, or
     a 403 that says when to try again or that no requests are left) is a registration to try
     again when GitHub says (its `Retry-After`, or when its limit resets), and until then the
     coordinator asks GitHub nothing, and logs so; any other 403 is an error the log names. A
@@ -462,7 +468,9 @@ in:
      network served moves behind every network not yet served, and queueing first wins nothing:
      to keep a participant from a network not yet served out with probability `1 - ε` over `T`
      turns, someone needs about `T/ε` networks, where 56 IPv6 `/64`s of one home were enough
-     before. The reach is narrower for one on a network already served (a campus, an office, a
+     before. That bound is for a participant admitted throughout (registered, and asking, whenever
+     a turn is drawn), among the first to become eligible: one admitted later, or refused for room
+     a while, has less. The reach is narrower for one on a network already served (a campus, an office, a
      carrier's shared addresses where someone has contributed): someone with a fresh network for
      every turn can keep them waiting. The status page shows the turns that ended without a
      contribution: many, with an average turn near `-turn`, is the queue being held. Whatever

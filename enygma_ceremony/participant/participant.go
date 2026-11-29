@@ -326,7 +326,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 				// The coordinator restarted during the turn, forgetting the
 				// turn and the contribution under way: queue for another.
 				lastTurn = ""
-				if err := rejoin("The coordinator restarted during your turn"); err != nil {
+				if err := rejoin("The coordinator restarted during your turn, or forgot this program's registration for room"); err != nil {
 					return Result{}, err
 				}
 				continue
@@ -462,10 +462,13 @@ func (p plainErrors) RoundTrip(req *http.Request) (*http.Response, error) {
 const callTimeout = 30 * time.Second
 
 // maxPoll and maxRetryAfter bound how long a coordinator can tell this
-// program to wait before asking again (audit R-054).
+// program to wait before asking again (audit R-054): maxRetryAfter as long
+// as the coordinator ever says, GitHub's longest hold (an hour), so a
+// program does not come back sooner and spend a lookup for nothing (the
+// remediation review, other table).
 const (
 	maxPoll       = 5 * time.Minute
-	maxRetryAfter = 10 * time.Minute
+	maxRetryAfter = time.Hour
 )
 
 // pollFor is how long to wait before asking again, as a coordinator asks:
@@ -662,7 +665,9 @@ func (c *Client) patiently(ctx context.Context, try func() error) error {
 
 // maxTurns is how many turns a run takes, each a download and a
 // contribution, before it stops: an honest coordinator gives one, and
-// another or two after a turn lost (audit L9). maxGoes is how many times in
+// another or two after a turn lost to a network or a slow machine; more is
+// a coordinator spending the participant's time, each turn new randomness
+// drawn for it (audit L9). maxGoes is how many times in
 // all a coordinator may say it is the run's turn, the same turn asked again
 // after a dropped network or a proxy's timeout among them, each again a
 // download and a contribution. lostTurnWait is how long the run waits

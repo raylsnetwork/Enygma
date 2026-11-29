@@ -104,6 +104,11 @@ func TestStateSizeIsBounded(t *testing.T) {
 // wait, the program waits within bounds, and never overflows.
 func TestPacingIsBounded(t *testing.T) {
 	var h *httpError
+	// As long as the coordinator says, up to its longest, GitHub's hold of
+	// an hour (the remediation review, other table).
+	if err := replyError(http.StatusTooManyRequests, []byte(`{"error":"full"}`), "3600"); !errors.As(err, &h) || h.retryAfter != time.Hour {
+		t.Fatalf("Retry-After 3600: %v, want a wait of an hour", err)
+	}
 	if err := replyError(http.StatusTooManyRequests, []byte(`{"error":"full"}`), "99999999999"); !errors.As(err, &h) || h.retryAfter != maxRetryAfter {
 		t.Fatalf("Retry-After 99999999999: %v, want a wait of %s", err, maxRetryAfter)
 	}
