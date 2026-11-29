@@ -31,11 +31,12 @@ participant
 
 anyone
   verify      [(-url URL | -static URL) [-sync] | -entries] -dir DIR [-head SHA256] [-mine SHA256,...]
-              [-key KEY [-drand N] [-accepted FILE]] [-size N | -ceremony NAME]
+              [-key KEY [-drand N] [-accepted FILE] [-evidence FILE]] [-size N | -ceremony NAME]
               [-srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256 -phase1-drand R -phase1-close-at TIME) -r1cs DIR]
                                           check a phase's transcript: downloaded into DIR, or DIR as it is
   verify-keys -ceremony NAME -srs SRS -r1cs DIR -keys DIR -phase1-seal-sha256 SHA256 -phase2-seal-sha256 SHA256
                                           check installed keys against independently approved seals
+  check-evidence -key KEY FILE            check evidence verify found (EQUIVOCATION, LEFT OUT) with the key
   check       -prev STATE -next STATE     verify one contribution
   info        STATE                       describe a state file
   version                                 the commit this program was built from
@@ -104,21 +105,22 @@ type command func(fs *flag.FlagSet) func(args []string, out io.Writer) error
 
 // commands are the commands by name.
 var commands = map[string]command{
-	"join":        join,
-	"verify":      verify,
-	"version":     versionCmd,
-	"coordinate":  coordinate,
-	"beacon":      beacon,
-	"contribute":  contribute,
-	"phase1-new":  phase1New,
-	"check":       check,
-	"phase1-seal": phase1Seal,
-	"phase2-new":  phase2New,
-	"phase2-seal": phase2Seal,
-	"info":        info,
-	"verify-keys": verifyKeys,
-	"append":      appendCmd,
-	"signing-key": signingKey,
+	"join":           join,
+	"verify":         verify,
+	"version":        versionCmd,
+	"coordinate":     coordinate,
+	"beacon":         beacon,
+	"contribute":     contribute,
+	"phase1-new":     phase1New,
+	"check":          check,
+	"phase1-seal":    phase1Seal,
+	"phase2-new":     phase2New,
+	"phase2-seal":    phase2Seal,
+	"info":           info,
+	"verify-keys":    verifyKeys,
+	"check-evidence": checkEvidence,
+	"append":         appendCmd,
+	"signing-key":    signingKey,
 }
 
 // run executes one command and returns its exit code: 0 done, 1 failed, 2 called wrongly.

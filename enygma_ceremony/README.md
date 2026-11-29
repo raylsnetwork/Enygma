@@ -89,7 +89,14 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
 
    If your contribution is not there, `-accepted` says what the coordinator did: it signed
    another contribution as yours (EQUIVOCATION), or accepted yours and left it out (LEFT OUT).
-   Either is proof against it that anyone can check with the key: publish what it prints.
+   Either is proof against it, printed whole as one line of JSON (and written to a new file with
+   `-evidence FILE`): publish it. Anyone checks it with the key and the announcement, `ceremony
+   check-evidence -key <the announced key> FILE`: an EQUIVOCATION with the key alone; a LEFT OUT
+   holds the coordinator's signed entry at the head too, and rests on that head being the one
+   announced, which they compare. Against a chain announced with no contribution, only an
+   acceptance of contribution 1, which names the start, proves it alone: for a later one,
+   `verify` says so, and you publish it with the head announced, for others to check the chain at
+   that head themselves (`check-evidence` prints the `verify` command).
 
 The randomness comes from your machine (`crypto/rand`). It is drawn inside gnark's `Contribute`, in
 a separate process that exits as soon as it has written your contribution, with core dumps off
@@ -680,9 +687,19 @@ Anyone can check a ceremony without trusting the coordinator:
   holding it) in the chain checked: in its place, another contribution signed as the same one of
   the same run is **EQUIVOCATION**, and a chain ending before it, a contribution the coordinator
   **LEFT OUT** (only with `-head`: a chain that does not end at the announced head may be a copy
-  from before); each prints the signed entries, which anyone can check with the key. A host that
-  now serves, signed, another entry for a contribution than the signed one a saved copy holds is
-  reported as equivocation too, and nothing is written, `-sync` or not.
+  from before). Each prints its evidence whole, as one line of JSON in printable ASCII (a
+  terminal changes nothing in it, and an error line, cut to 1,000 characters, holds none of it),
+  and `-evidence FILE` writes it to a new file too: the verdict, the key, the phase, the round,
+  the signed records, and for LEFT OUT the head, the length of the chain checked and the
+  coordinator's signed entry of its last contribution, which binds the two. `ceremony
+  check-evidence -key KEY FILE` checks it, and says what it proves: an EQUIVOCATION with the key
+  alone, a LEFT OUT if its head is the one announced (against a chain of no contribution, only
+  an acceptance of contribution 1, which names the start, proves it; verify says when the
+  evidence it prints does not prove its verdict alone). A host that
+  now serves, signed, another entry for a contribution than the signed one a saved copy holds, at
+  any place the two share, is reported as equivocation too, and nothing is written, `-sync` or not;
+  an entry a saved copy holds unsigned or with a damaged signature, which the host serves signed,
+  is contradicted, and `-sync` replaces it, keeping it aside.
 - **State files:** a state is accepted only as the one encoding of what it holds (points written
   compressed), so its sha256 names it; a Phase 2 must hold at least one circuit, and each circuit at
   most 169 commitments, as many as gnark's Phase 2 seal takes (its contributions take 255). A Phase

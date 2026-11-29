@@ -167,8 +167,24 @@ func TestSignedAcceptances(t *testing.T) {
 		if c.head {
 			args = append(args, "-head", head)
 		}
-		if code, stdout, stderr := runCommand(args...); code == 0 || !strings.Contains(stdout+stderr, c.want) {
+		code, stdout, stderr := runCommand(args...)
+		if code == 0 || !strings.Contains(stdout+stderr, c.want) {
 			t.Errorf("verify -accepted <%s>: exit %d, want %q\n%s%s", c.what, code, c.want, stdout, stderr)
+		}
+		if c.want == "EQUIVOCATION" || c.want == "LEFT OUT" {
+			provenBy(t, stdout, pub)
+		}
+	}
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-key", "", "-evidence", filepath.Join(t.TempDir(), "e")); code != 2 {
+		t.Errorf("verify -evidence with no key: exit %d, want 2\n%s%s", code, stdout, stderr)
+	}
+	// -evidence writes it to a new file too; never over one.
+	forged := resigned(t, a, keyFile, func(e *transcript.Entry) { e.SHA256, e.Participant = missing, "mallory" })
+	evidence := filepath.Join(t.TempDir(), "evidence.json")
+	for again := range 2 {
+		code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-key", pub, "-accepted", forged, "-head", head, "-evidence", evidence)
+		if code == 0 || string(readFile(t, evidence)) != evidenceLine(t, stdout)+"\n" || (again == 1) != strings.Contains(stderr, "writing the evidence to") {
+			t.Fatalf("verify -evidence, run %d: exit %d, the file holds %q\n%s%s", again+1, code, readFile(t, evidence), stdout, stderr)
 		}
 	}
 	// Against a chain with no contribution, only the round announced tells
@@ -186,6 +202,16 @@ func TestSignedAcceptances(t *testing.T) {
 		if code, stdout, stderr := runCommand(args...); code == 0 || !strings.Contains(stdout+stderr, c.want) {
 			t.Errorf("verify -accepted against a chain with no contribution, %v: exit %d, want %q\n%s%s", c.drand, code, c.want, stdout, stderr)
 		}
+	}
+	// An acceptance of a later contribution against a chain of none: LEFT
+	// OUT to its holder, who checked the chain, but nothing signed binds
+	// the head to the start, and verify says check-evidence cannot prove it
+	// alone.
+	later := resigned(t, a, keyFile, func(e *transcript.Entry) { e.Index, e.Prev = 2, e.SHA256 })
+	code, stdout, stderr = runCommand("verify", "-dir", fresh, "-entries", "-head", start, "-size", "8", "-key", pub, "-accepted", later, "-drand", fmt.Sprint(a.Entry.Round))
+	if code == 0 || !strings.Contains(stdout+stderr, "LEFT OUT") || !strings.Contains(stdout, "which check-evidence cannot prove alone") ||
+		!strings.Contains(stdout, "records[0]") || !strings.Contains(stderr, "for others to check the chain at that head themselves") {
+		t.Errorf("verify -accepted <contribution 2> against a chain of none: exit %d\n%s%s", code, stdout, stderr)
 	}
 	round := a.Entry.Round
 	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", head, "-size", "8", "-key", pub, "-drand", fmt.Sprint(round)); code != 0 || !strings.Contains(stdout, fmt.Sprintf("for drand round %d", round)) {
@@ -269,6 +295,7 @@ func TestFetchFindsEquivocation(t *testing.T) {
 		if code == 0 || !strings.Contains(stdout+stderr, "EQUIVOCATION") || !strings.Contains(stdout+stderr, "mallory") {
 			t.Fatalf("verify %s: exit %d\n%s%s", strings.Join(args[1:], " "), code, stdout, stderr)
 		}
+		provenBy(t, stdout, pub)
 		if got := readFile(t, filepath.Join(saved, "state-2.json")); string(got) != string(readFile(t, filepath.Join(dir, "state-2.json"))) {
 			t.Fatalf("verify, -sync %v, changed the saved entry it found equivocation against", sync)
 		}
@@ -666,5 +693,40 @@ func TestSignedPhase2Join(t *testing.T) {
 		"-key", pub, "-drand", fmt.Sprint(round), "-accepted", accepted, "-mine", mine)
 	if code != 0 || !strings.Contains(stdout, "OK: test's Phase 2") || !strings.Contains(stdout, "accepted and signed") {
 		t.Fatalf("verify of the signed Phase 2, with the acceptance: exit %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+// evidenceLine is the evidence verify printed in stdout, whole: its one
+// line of JSON.
+func evidenceLine(t *testing.T, stdout string) string {
+	t.Helper()
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(line, `{"verdict"`) {
+			return line
+		}
+	}
+	t.Fatalf("no evidence printed:\n%s", stdout)
+	return ""
+}
+
+// provenBy checks the evidence verify printed in stdout, as a third
+// party would, from a file: proven with pub, the key announced, and not
+// with another (the remediation review, §4).
+func provenBy(t *testing.T, stdout, pub string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "evidence")
+	if err := os.WriteFile(file, []byte(evidenceLine(t, stdout)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runCommand("check-evidence", "-key", pub, file); code != 0 || !strings.HasPrefix(out, "PROVEN") {
+		t.Errorf("check-evidence: exit %d\n%s%s", code, out, errOut)
+	}
+	if code, out, errOut := runCommand("check-evidence", "-key", strings.Repeat("ab", 32), file); code != 1 || !strings.Contains(errOut, "NOT PROVEN") {
+		t.Errorf("check-evidence -key <another key>: exit %d\n%s%s", code, out, errOut)
+	}
+	for _, args := range [][]string{{"-key", "", file}, {"-key", pub}, {"-key", pub, file, file}} {
+		if code, out, errOut := runCommand(append([]string{"check-evidence"}, args...)...); code != 2 {
+			t.Errorf("check-evidence %v: exit %d, want 2\n%s%s", args, code, out, errOut)
+		}
 	}
 }

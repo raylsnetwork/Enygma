@@ -3,6 +3,7 @@ package transcript
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"enygma_ceremony/ceremony"
 )
 
 // hexSHA is the hex sha256 of data.
@@ -245,6 +248,42 @@ func FuzzFetchSync(f *testing.F) {
 			if !kept {
 				t.Fatalf("Fetch -sync lost %s of the copy it was given", name)
 			}
+		}
+	})
+}
+
+// FuzzReadProof: evidence from anyone is read and checked without
+// panicking, and printed back (Line) as printable ASCII that reads as the
+// same evidence.
+func FuzzReadProof(f *testing.F) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	pub := key.Public().(ed25519.PublicKey)
+	phase := Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8})
+	e := Entry{Index: 2, Participant: "alice", Identity: "open:a", SHA256: hexSHA([]byte("a")), Prev: hexSHA([]byte("p")), At: time.Unix(2, 0).UTC(), Round: 7}
+	a := Sign(key, phase, e)
+	e.Participant = "bob\u200d"
+	b := Sign(key, phase, e)
+	f.Add([]byte(Equivocated(pub, phase, a, b, "").Proof.Line()))
+	f.Add([]byte(LeftOut(pub, Acceptance{Phase: phase, Entry: a}, b.SHA256, 1, &b).Proof.Line()))
+	f.Add([]byte(`{"verdict":"LEFT OUT","records":[{}],"length":-1}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		p, err := ReadProof(bytes.NewReader(data))
+		if err != nil {
+			return
+		}
+		_, _ = p.Check(pub)
+		line := p.Line()
+		for _, r := range line {
+			if r < 0x20 || r >= 0x7f {
+				t.Fatalf("a proof printed holds %U", r)
+			}
+		}
+		back, err := ReadProof(strings.NewReader(line))
+		if err != nil {
+			t.Fatalf("a proof read, printed and read again: %v", err)
+		}
+		if back.Line() != line {
+			t.Fatalf("a proof printed reads as another:\n%s\n%s", line, back.Line())
 		}
 	})
 }
