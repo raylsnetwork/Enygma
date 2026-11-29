@@ -24,45 +24,55 @@ its notice or its status: those come from the party the announcement is there to
    ([2. How participants join](README.md#2-how-participants-join--auth)). For GitHub, create the
    OAuth app and set the `CEREMONY_GITHUB_APP` repository variable to its client ID before tagging:
    the release's programs then refuse a coordinator naming another app.
-2. **Protect the release** (organizers with admin rights on the repository):
+2. **Make the signing key:** `ceremony signing-key -out sign.key`, on a machine of your own, with
+   the program built from the commit to release (`go build`; the release does not exist yet). It
+   prints the key's public half: set the `CEREMONY_SIGN_KEY` repository variable to it before
+   tagging, and announce it. The release's programs then take no acceptance not signed with it, and
+   `verify` checks every entry with it ([ADR 0009](../docs/adr/0009-each-acceptance-is-signed-with-an-announced-key.md)).
+   The file goes onto the coordinator's host alone, at `/srv/ceremony/sign.key`, owned by the
+   account that runs the coordinator (`chown ceremony`, `chmod 600`), with a copy offline: whoever
+   reads it can sign as the coordinator.
+3. **Protect the release** (organizers with admin rights on the repository):
    - a ruleset on `ceremony-v*` tags that restricts their creation, and forbids updates and
      deletions, with no bypass; immutable releases turned on for the organization;
    - Write access to the repository kept to as few people as possible for the ceremony's
      duration;
-   - the `CEREMONY_URL` repository variable inspected (the workflow refuses anything but
-     `https://host[:port]`).
-3. **Review the commit, before tagging.** Name at least two reviewers independent of the
+   - the repository variables inspected: `CEREMONY_URL` (the workflow refuses anything but
+     `https://host[:port]`), `CEREMONY_SIGN_KEY` against the public half `signing-key` printed, and
+     `CEREMONY_GITHUB_APP` against the app; the workflow checks only their form.
+4. **Review the commit, before tagging.** Name at least two reviewers independent of the
    operator, and have them review the commit to be released; run `make ceremony-vulncheck` at it.
    A release, once published, cannot be taken back: review first.
-4. **Release and rebuild.** Tag the reviewed commit, let the `ceremony-release` workflow build and
+5. **Release and rebuild.** Tag the reviewed commit, let the `ceremony-release` workflow build and
    publish, and check its run
    ([1. Release the participant program](README.md#1-release-the-participant-program)). The
    reviewers rebuild it from an LF checkout (`make ceremony-dist` at the commit, as `BUILD` in the
    release says) and publish that their `SHA256SUMS` match the release's. Announce the tag, the
-   full commit hash, each program's sha256 and their statements, the coordinator's address, and,
-   for GitHub, the app's client ID, name and owner: the program tells participants to compare the
+   full commit hash, each program's sha256 and their statements, the coordinator's address, the
+   signing key's public half, and, for GitHub, the app's client ID, name and owner: the program tells participants to compare the
    address and the app with the announcement.
-5. **Trusted contributors.** Line up at least one contributor for Phase 1 and for each protocol's
+6. **Trusted contributors.** Line up at least one contributor for Phase 1 and for each protocol's
    Phase 2 whom outsiders trust and who is independent of the operator. Each builds from the
    announced commit (`go build`, not `go run`) or downloads and compares the sha256, contributes
    from a machine, VM or account that runs nothing else, and publishes their receipt (and the
    sha256 it was built on) through their own channel at once.
-6. **Plan the rescue.** The coordinator draws turns among the least-served networks, so an
+7. **Plan the rescue.** The coordinator draws turns among the least-served networks, so an
    outsider needs many networks to crowd anyone out; still, a lined-up contributor who cannot get a
-   turn contributes by hand, and the operator adds it with `ceremony append` while the coordinator
-   is stopped (README, Phase 1).
-7. **The coordinator's host.** Linux (`coordinate` refuses Windows), a DNS name, ports 80 and 443,
+   turn contributes by hand, and the operator adds it with `ceremony append -sign-key <the key
+   file>` while the coordinator is stopped (README, Phase 1).
+8. **The coordinator's host.** Linux (`coordinate` refuses Windows), a DNS name, ports 80 and 443,
    the disk for every state of the phase, the sample systemd unit with an account of its own.
-   Behind a proxy of your own, give it `-trusted-proxy`. Start it with `-deny-file <path>`, a file
+   Behind a proxy of your own, give it `-trusted-proxy`. Start it with `-sign-key <the key file>`,
+   and with `-deny-file <path>`, a file
    that is there (empty will do): a network can then be denied with a reload, which re-reads only
    a file it was started with.
-8. **Timing.** Choose the close C and the turn length T. `ceremony beacon -close-at C -turn T` names
+9. **Timing.** Choose the close C and the turn length T. `ceremony beacon -close-at C -turn T` names
    the drand round R: the first out after the close, a turn and its check. Give `coordinate`
    `-close-at C -turn T -drand R`, the same T: it checks R against its own `-turn`. R can be out
    about 3 minutes after the head is printed (see the close, below); to leave more time, choose a
    later round than `beacon` names (quicknet gives one every 3 s, so 200 rounds more is 10
    minutes): `coordinate` refuses only one too early.
-9. **Announce, for Phase 1:** the domain size, C, T and R. **For each Phase 2, also:** the
+10. **Announce, for Phase 1:** the domain size, C, T and R. **For each Phase 2, also:** the
    circuits' commit, each circuit's R1CS sha256 and the start's sha256 (`phase2-new` prints them),
    and the SRS sha256 it starts from, once Phase 1 is sealed and resealed (below).
 
@@ -91,7 +101,8 @@ comes at sealing.
    started again, it carries on. If the stop is meant to end it, the program says to announce its
    head as for a close; then `systemctl disable` the unit too, so no reboot starts it again.
 2. Find every lined-up contributor in the chain: `ceremony verify -dir <phase dir> -entries -head
-   <the head> -size <n> -mine <their receipts>` (a Phase 2: `-ceremony <protocol>`). It checks the
+   <the head> -size <n> -key <the key> -drand <R> -mine <their receipts>` (a Phase 2: `-ceremony
+   <protocol>`; a rehearsal that signs nothing: neither `-key` nor `-drand`). It checks the
    entries make a chain to the head, each state has its entry's sha256, and each receipt is a
    contribution's, replaying nothing (every contribution was checked as it came in): as long as
    reading every state once takes, at the disk's speed (a Phase 1 state at 2^18 is about 50 MB, so
@@ -105,9 +116,10 @@ comes at sealing.
 ## Sealing
 
 1. Seal from the coordinator's own directory, checked whole with `ceremony verify -dir <phase dir>
-   -head <the head> -size <n> -mine <lined-up receipts>`; or, better, from a local copy fetched from
-   the published one, which also shows the published copy is the same chain: `ceremony verify
-   -static <published copy> -dir <copy> -head <the head> -size <n> -mine <lined-up receipts>`
+   -head <the head> -size <n> -key <the key> -drand <R> -mine <lined-up receipts>`; or, better, from
+   a local copy fetched from the published one, which also shows the published copy is the same
+   chain: `ceremony verify -static <published copy> -dir <copy> -head <the head> -size <n> -key <the
+   key> -drand <R> -mine <lined-up receipts>`
    (a Phase 2: `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
    Either replays every step (about 45 s each at 2^18). Never seal from a directory others can
    write to. The coordinator's own directory holds its `closed` file, if it has one (a phase
@@ -136,11 +148,16 @@ comes at sealing.
    the SRS's sha256.
 3. Reseal each protocol's Phase 2 with your own SRS and R1CS files; compare every key's sha256, and
    `ceremony-seal.json`'s `srs_sha256`, with yours.
-4. `ceremony verify -static <copy> -dir <a new directory> -head <announced head> -mine <receipts>`
-   for the published receipt of every trusted contributor, with the phase named: `-size <n>` for
+4. `ceremony verify -static <copy> -dir <a new directory> -head <announced head> -key <announced
+   key> -drand <announced round> -mine <receipts>` for the published receipt of every trusted
+   contributor, with the phase named: `-size <n>` for
    Phase 1; for a Phase 2, `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>`.
    Without `-srs` and `-r1cs` a Phase 2 ends `NOT VERIFIED`; without `-size` or `-ceremony`, any
-   phase a host serves passes for the one meant. Contributors do the same for their own.
+   phase a host serves passes for the one meant. `-key` and `-drand` check every entry is signed
+   with the key announced, for the round announced (a program built for the key takes it as
+   `-key`'s default). Contributors do the same
+   for their own, adding `-accepted <the acceptance their program printed>`: if their contribution
+   is not there, it prints the coordinator's signed proof of what it did.
 5. Compare the deployed keys, on the protocols' servers and in the verifier contracts, with the
    seal records.
 
@@ -148,12 +165,16 @@ comes at sealing.
 
 The audit found each of these believed, and each false; they are why the steps above are there.
 - **"`verify -entries` said OK, so the chain is sound."** It replays nothing and checks no start:
-  it shows the entries make a chain and each state is the one its entry names. That each is a valid step holds only for
-  the coordinator's own directory, which checked each as it came in; any other directory, a copy
-  or a backup, is checked by `verify` without `-entries`.
+  it shows the entries make a chain and each state is the one its entry names. That each is a
+  valid step holds only for the coordinator's own directory, which checked each as it came in;
+  any other directory, a copy or a backup, is checked by `verify` without `-entries`.
 - **"The program said done, so I am in."** The program knows only what the coordinator told it.
   A contribution counts once its receipt is in the chain that ends at the announced head, in a
   copy the coordinator does not serve (`verify -static … -head … -mine …`).
+- **"The coordinator signed my acceptance, so I am in."** The signature shows the coordinator
+  accepted the contribution, not that the announced chain holds it: a coordinator holding its key
+  can sign a fork. What the signature adds is proof when it does: `verify -accepted` then shows it
+  signed another contribution in that place, or left that one out.
 - **"Many contributed, so it is secure."** A busy queue and many valid contributions are what one
   party with many identities looks like too. What counts is one contributor you trust in Phase 1
   and in each protocol's Phase 2, found in the sealed chain (`-include`).

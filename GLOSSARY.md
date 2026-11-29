@@ -88,7 +88,11 @@
 
 **Head**: the sha256 of the last contribution of a setup ceremony phase, announced at its close before the beacon round is out. The seal replays the phase up to the head and no other chain, and each contribution names the state before it, so the head fixes every contribution sealed. _Avoid_: tip, latest (for the announced value).
 
-**Receipt**: a contribution's sha256, which its contributor publishes. It counts only once found in the chain that ends at the announced head, in a copy of the phase the coordinator does not serve (`verify -static … -head … -mine …`); the coordinator saying it accepted the contribution is its word alone. A seal's `-include` takes the receipts of the contributors lined up for the phase. _Avoid_: proof of contribution.
+**Receipt**: a contribution's sha256, which its contributor publishes. It counts only once found in the chain that ends at the announced head, in a copy of the phase the coordinator does not serve (`verify -static … -head … -mine …`); the coordinator saying it accepted the contribution is its word alone, signed or not (a **signed acceptance**). A seal's `-include` takes the receipts of the contributors lined up for the phase. _Avoid_: proof of contribution.
+
+**Signed acceptance**: a contribution's entry as the coordinator accepted it, signed with the ceremony's signing key (Ed25519; its public half announced and built into the release), over the phase (as every state of it names it), its drand round and every field of the entry. The participant's program takes no other acceptance and prints it for its contributor to keep. It shows the coordinator accepted the contribution, not that the announced chain holds it; but a chain announced without it is **equivocation**, or a contribution left out, which anyone can check with the key (`verify -key … -accepted …`). _Avoid_: certificate, proof of inclusion.
+
+**Equivocation**: a coordinator signing two different entries as the same contribution of one run of a phase (one phase, one drand round, one index): proof it served two chains. `verify` reports it, printing both signed entries, when a participant's acceptance or a saved copy holds one and the chain checked the other. _Avoid_: fork (for the proof; a fork is what it proves).
 
 **Announcement**: the organizers' public, timestamped statement of what everyone compares against, made where the coordinator cannot answer each reader differently: the release's commit and binaries' sha256s, each phase's close, drand round and head, the SRS's sha256, and each Phase 2's start and circuits.
 

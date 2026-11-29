@@ -66,7 +66,11 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
 4. **On your turn** it downloads the latest state, adds your randomness and uploads the result:
    a few minutes at Phase 1's full size, a few seconds in Phase 2.
 5. **You get a receipt:** your contribution's sha256, printed as soon as the coordinator accepts
-   your contribution. Publish it yourself, somewhere the coordinator has no say.
+   your contribution. Publish it yourself, somewhere the coordinator has no say. A release built
+   for the coordinator's signing key (`version` names it) takes the coordinator's acceptance only
+   signed with that key, the one announced, and prints it, one line of JSON: keep that line in a
+   file. It shows anyone the coordinator accepted your contribution, as number so-and-so of this
+   run of the phase.
 6. **After the close, check it counts.** The program knows only what the coordinator told it, and
    a coordinator can tell one participant alone that their contribution is in. Your contribution
    counts only if it is in the chain that ends at the head announced at the close. Check that from
@@ -74,8 +78,13 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
 
    ```bash
    ceremony verify -static <the phase's published copy> -dir <a new directory> \
-       -head <the announced head> -mine <your receipt>
+       -head <the announced head> -mine <your receipt> \
+       -key <the announced key> -drand <the announced round> -accepted <the file holding your acceptance>
    ```
+
+   If your contribution is not there, `-accepted` says what the coordinator did: it signed
+   another contribution as yours (EQUIVOCATION), or accepted yours and left it out (LEFT OUT).
+   Either is proof against it that anyone can check with the key: publish what it prints.
 
 The randomness comes from your machine (`crypto/rand`). It is drawn inside gnark's `Contribute`, in
 a separate process that exits as soon as it has written your contribution, with core dumps off
@@ -112,9 +121,12 @@ the release to the deployed keys, the announcements, and what each check does an
 
 ### Quick start
 
-1. Set the repository variable `CEREMONY_URL=https://ceremony.example.org`, and push a tag
-   `ceremony-v1`. The `ceremony-release` workflow builds the program and publishes it as that tag's
-   GitHub release (see "1. Release the participant program" below).
+1. Make the coordinator's signing key, with the program built from the commit to release
+   (`go build` in `enygma_ceremony/cmd/ceremony`): `./ceremony signing-key -out sign.key` writes the
+   key and prints its public half. Set the repository variables
+   `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>`, and push
+   a tag `ceremony-v1`. The `ceremony-release` workflow builds the program, with the key built in,
+   and publishes it as that tag's GitHub release (see "1. Release the participant program" below).
 2. On a server with a DNS name pointing at it (ports 80 and 443 open), with the program from that
    release. Ports below 1024 need the right to bind them: as an ordinary user, give the program
    it once (`sudo setcap cap_net_bind_service=+ep ./ceremony-linux-amd64`), or run it as the
@@ -124,13 +136,18 @@ the release to the deployed keys, the announcements, and what each check does an
    ./ceremony-linux-amd64 phase1-new -size 262144 -out p1/state-0
    ./ceremony-linux-amd64 coordinate -dir p1 -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
-       -close-at 2026-12-08T15:00:00Z
+       -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
    ```
+
+   `-drand` is the beacon round announced for the close (`ceremony beacon`, Phase 1 below), and
+   `/srv/ceremony/sign.key` the key file of step 1, owned by the account that runs the coordinator
+   and readable by it alone.
 
 3. Announce, before the phase opens, somewhere the repository's admins cannot edit (and that
    records when): the release's address, its commit, each program's sha256 (`SHA256SUMS`), the
-   coordinator's address, and the people independent of you who reviewed the commit and rebuilt
-   it to those sha256s. That is all a participant needs.
+   coordinator's address, the signing key's public half, the close and its drand round, and the
+   people independent of you who reviewed the commit and rebuilt it to those sha256s. That is all a
+   participant needs.
 
 ### What the coordinator needs
 
@@ -160,7 +177,8 @@ repository's control to check.
    so a release's files and tag cannot change once published; add a ruleset on
    `refs/tags/ceremony-v*` that restricts their creation and blocks updates and deletions, with no
    bypass; keep write access to as few accounts as you can for the ceremony's length; and set the
-   variable `CEREMONY_URL` to the coordinator's address, a plain `https://host[:port]`.
+   variable `CEREMONY_URL` to the coordinator's address, a plain `https://host[:port]`, and
+   `CEREMONY_SIGN_KEY` to the public half of the coordinator's signing key (Phase 1, below).
 2. Have people independent of you review the commit to release.
 3. Push a tag `ceremony-v<n>` at that commit. The `ceremony-release` workflow
    (`.github/workflows/ceremony-release.yml`) checks the tag and the address are plain, builds with
@@ -189,7 +207,8 @@ like), so anyone building the same commit from a clean clone with LF line ending
 the same URL, gets the same files. `make ceremony-repro` builds HEAD twice, from two clean clones
 at different paths, each compiling from scratch, and compares (it leaves out changes not
 committed). `CEREMONY_URL` is data: anything but a plain `https://host[:port]`, or nothing (for a
-local build that joins no coordinator by itself), is refused before anything is built. Locally
+local build that joins no coordinator by itself), is refused before anything is built; so is a
+`CEREMONY_SIGN_KEY` that is anything but 64 lower-case hex digits, or nothing. Locally
 it writes the files to `enygma_ceremony/dist/`, replacing what was there.
 
 ### 2. How participants join (`-auth`)
@@ -342,14 +361,29 @@ in:
    the close, a turn and 5 minutes more (audit L12). Announce both, and give the round to
    `coordinate` as `-drand`: it refuses one too early, and records it at the close, so the seal
    takes no other. `-turn` is more than zero, in both commands.
-3. Serve it:
+3. Serve it, signing each contribution it accepts with the ceremony's key:
 
    ```bash
    ceremony coordinate -dir p1 -auth open -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
-       -close-at 2026-12-08T15:00:00Z -drand <R> \
+       -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key \
        -notice "Phase 1 closes 8 Dec 15:00 UTC; the beacon is drand quicknet round <R>."
    ```
+
+   - **Signed acceptances** ([ADR 0009](../docs/adr/0009-each-acceptance-is-signed-with-an-announced-key.md)):
+     make the key once, before the release, with `ceremony signing-key -out sign.key`. It writes
+     the key to a new file only its owner can read and prints its public half: set that as the
+     repository variable `CEREMONY_SIGN_KEY` before tagging, and announce it. The coordinator
+     signs each entry it writes, with the phase (as every state of it names it) and its drand round
+     (`-drand`), and sends
+     the signed entry with its answer; the participant's program takes no acceptance not signed
+     with the key built into it, and refuses a coordinator naming another. A phase is signed from
+     its first contribution or not at all, with one key and one round: `coordinate` and `append`
+     refuse a directory that holds otherwise, and a program built for a key signs with no other.
+     Keep the file on the coordinator's host alone, owned by the account that runs the coordinator
+     (`chown ceremony`, `chmod 600`; the program refuses one others can
+     read), with a copy offline: whoever reads it can sign as the coordinator. Without
+     `CEREMONY_SIGN_KEY` and `-sign-key`, nothing is signed, as for a rehearsal.
 
    - **Turns:** a turn lasts at most `-turn` (60 minutes), room for a slow laptop. The
      participant's program starts downloading the state at once, and sends a heartbeat three times
@@ -424,7 +458,8 @@ in:
      (the last contributor's program reads the transcript back),
      prints the transcript's **head** (the last contribution's sha256) and the seal command, and
      exits. First find every contributor you lined up for the phase in this chain: `ceremony verify
-     -dir <dir> -entries -head <head> -size <n> -mine <their published receipts>` (a Phase 2:
+     -dir <dir> -entries -head <head> -size <n> -key <the key> -drand <R> -mine <their published
+     receipts>` (a Phase 2:
      `-ceremony <protocol>` for `-size`) checks the entries make a chain to the head and each state
      has its entry's sha256, replaying nothing (each contribution was checked as it came in), as
      long as reading every state once takes, before the round is out; the full `verify`, without `-entries`, about
@@ -433,7 +468,8 @@ in:
      them is one nobody you trust contributed to. Rerun the phase, or stop the coordinator, have a
      lined-up contributor contribute by hand on the latest state (`ceremony contribute -in <latest>
      -out <next> -prev <its sha256>`, `<next>` outside the phase's directory), and add it with
-     `ceremony append -dir <dir> -in <next> -name <their name>`, which checks it on top of the
+     `ceremony append -dir <dir> -in <next> -name <their name> -sign-key <the key file>`, which
+     checks it on top of the
      latest, writes it and its entry as an upload would be (`hand:<its sha256, cut short>` for
      identity), and prints the new head. It is the organizers' own step: it does not hold to
      `-max-contributions` or `-min-free-mib`; but it refuses once the phase's beacon round
@@ -470,7 +506,7 @@ in:
    User=ceremony
    Group=ceremony
    WorkingDirectory=/srv/ceremony
-   ExecStart=/srv/ceremony/ceremony coordinate -dir p1 -acme-domain ceremony.example.org -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 -close-at 2026-12-08T15:00:00Z
+   ExecStart=/srv/ceremony/ceremony coordinate -dir p1 -acme-domain ceremony.example.org -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
    AmbientCapabilities=CAP_NET_BIND_SERVICE
    Restart=on-failure
    # With -deny-file, `systemctl reload` re-reads it.
@@ -531,7 +567,8 @@ in:
    each circuit's.
 3. Serve it, with a new close time and beacon round, and the SRS and circuits so its start is
    checked: `ceremony coordinate -dir p2 -srs phase1.srs -srs-sha256 <its announced sha256> -r1cs
-   <r1cs dir> …`, same address, same page. The page shows the SRS's sha256 and what it was sealed
+   <r1cs dir> -close-at <C> -drand <R> -sign-key /srv/ceremony/sign.key …`, same address, same
+   page, the same key. The page shows the SRS's sha256 and what it was sealed
    from, and `join` prints the SRS's sha256 with each Phase 2 receipt, for participants to compare
    with the announcement.
 4. Seal it, with the head announced at the close:
@@ -561,8 +598,9 @@ Other commands:
 - `ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
 - `ceremony contribute -in A -out B` contributes to a file handed over by hand.
-- `ceremony append -dir <dir> -in <state> -name <name>` adds a contribution made by hand on a
-  phase's latest state, while no coordinator serves the directory.
+- `ceremony append -dir <dir> -in <state> -name <name> -sign-key <the key file>` adds a
+  contribution made by hand on a phase's latest state, while no coordinator serves the directory,
+  signed with the round of the phase's contributions, or of its closed marker.
 
 ### Checking a ceremony
 
@@ -601,6 +639,20 @@ Anyone can check a ceremony without trusting the coordinator:
   a transcript an entry at a time, at most 100,000. Without `-url` or `-static`, it checks `<dir>`
   as it is. It prints names exactly as quoted strings, and refuses a transcript whose names hold
   control characters.
+- **Signatures:** a program built for the coordinator's signing key checks with it (`-key`, the
+  key announced, for another build; `-key ''` checks none): every entry must be signed with it, all
+  for one drand round, the one announced when `-drand` gives it (else a coordinator could sign a
+  fork for a round of its own), and the verdict names the key and the round. The signature names
+  the phase as every state of it does (a Phase 1's size; a Phase 2's protocol, SRS and circuits),
+  which the participant's program checks against the state it contributed to. The seals take only
+  the round a signed chain names. `-accepted <acceptance>`,
+  repeated, finds a participant's signed acceptance (the line their program printed, or a file
+  holding it) in the chain checked: in its place, another contribution signed as the same one of
+  the same run is **EQUIVOCATION**, and a chain ending before it, a contribution the coordinator
+  **LEFT OUT** (only with `-head`: a chain that does not end at the announced head may be a copy
+  from before); each prints the signed entries, which anyone can check with the key. A host that
+  now serves, signed, another entry for a contribution than the signed one a saved copy holds is
+  reported as equivocation too, and nothing is written, `-sync` or not.
 - **State files:** a state is accepted only as the one encoding of what it holds (points written
   compressed), so its sha256 names it; a Phase 2 must hold at least one circuit, and each circuit at
   most 169 commitments, as many as gnark's Phase 2 seal takes (its contributions take 255). A Phase
@@ -692,7 +744,11 @@ Anyone can check a ceremony without trusting the coordinator:
   answers, and it could serve each participant a chain of their own. So a contribution counts only
   once its published receipt is found in the chain that ends at the head announced at the close,
   in a copy the coordinator does not serve (`verify -static … -head … -mine …`), and a seal with
-  `-include <receipts>` refuses a chain without the contributors lined up for the phase.
+  `-include <receipts>` refuses a chain without the contributors lined up for the phase. Signing
+  its acceptances, it can still do so, but no longer without proof: a participant left out holds
+  the coordinator's signed acceptance, and the announced chain then has another contribution
+  signed in its place, or ends before it (`verify -accepted`). Someone between the participant
+  and the coordinator, without its key, can refuse the participant but not tell them they are in.
 - **Uploads come from anyone admitted,** so the coordinator bounds what one costs before checking
   it:
   - at most the previous state's size plus 64 KiB;
@@ -791,7 +847,7 @@ On an Apple-silicon laptop:
 | `ceremony/` | The library: state files, Phase 1, Phase 2, contribute, check, seal, key manifests. |
 | `coordinator/` | The coordinator service: registration (open, or with GitHub sign-in), the queue, turns and heartbeats, checking uploads, the phase's page. It serves no participant code. |
 | `participant/` | A participant's side: joining, waiting, contributing in memory, uploading, heartbeats, riding out restarts. |
-| `transcript/` | A phase's transcript: its directory layout, fetching it, checking it end to end. |
+| `transcript/` | A phase's transcript: its directory layout, fetching it, checking it end to end, and the coordinator's signatures on its entries. |
 | `drand/` | Fetching a drand quicknet round and checking its signature. |
 | `cmd/ceremony/` | The program. |
 | `internal/testcircuits/` | Two small circuits (one with an in-circuit commitment) the tests run whole ceremonies for. |

@@ -23,7 +23,9 @@
 #   plain https://host[:port]: the binaries join it when run with no command;
 #   and, for a phase that signs in with GitHub, CEREMONY_GITHUB_APP to the
 #   ceremony's OAuth app's client ID: the binaries refuse a coordinator naming
-#   another. No attestation covers either: the rebuild does.
+#   another; and CEREMONY_SIGN_KEY to the public half of the coordinator's
+#   signing key (ceremony signing-key): the binaries take no acceptance not
+#   signed with it. No attestation covers any of them: the rebuild does.
 # - turn on immutable releases (organization-enforced, if you can), so assets
 #   and tags cannot change once published; the notes can still be edited.
 # - protect refs/tags/ceremony-v* with a ruleset that restricts creation and
@@ -44,6 +46,7 @@ jobs:
     env:
       CEREMONY_URL: ${{ vars.CEREMONY_URL }}
       CEREMONY_GITHUB_APP: ${{ vars.CEREMONY_GITHUB_APP }}
+      CEREMONY_SIGN_KEY: ${{ vars.CEREMONY_SIGN_KEY }}
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

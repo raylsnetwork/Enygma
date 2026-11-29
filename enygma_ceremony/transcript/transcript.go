@@ -11,6 +11,7 @@ package transcript
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,11 @@ type Entry struct {
 	SHA256   string    `json:"sha256"`
 	Prev     string    `json:"prev"` // sha256 of the state it built on
 	At       time.Time `json:"at"`
+	// Round is the drand round the phase was run with, and Sig the
+	// coordinator's Ed25519 signature of the entry (Signed), in hex, when
+	// it signs what it accepts (ADR 0009); both empty when it does not.
+	Round uint64 `json:"round,omitzero"`
+	Sig   string `json:"sig,omitzero"`
 }
 
 // Transcript is a phase so far: its start and every accepted contribution.
@@ -378,6 +384,11 @@ type FetchOptions struct {
 	// a copy is evidence of what a host served, and a host serving a
 	// different history later has changed its story (I4).
 	Sync bool
+	// Key is the coordinator's announced signing key, when it signs (ADR
+	// 0009): a saved entry and a served one that are each signed with it as
+	// the same contribution, and differ, are reported as equivocation, and
+	// nothing is written, Sync or not.
+	Key ed25519.PublicKey
 	// Check checks each contribution as it is in place (as Check does),
 	// stopping at the first that is not a valid step, before downloading
 	// more. The start is not checked: CheckStart does that.
@@ -440,6 +451,17 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 	from, why, err := contradicted(dir, t)
 	if err != nil {
 		return t, err
+	}
+	if why != "" && opt.Key != nil && from >= 1 && int(from) <= len(t.Contributions) {
+		// Two signed entries for one place: proof against the host, which no
+		// -sync replaces (ADR 0009).
+		start, ierr := ceremony.Inspect(Path(dir, 0)) // the start served: contradicted found it the same, from 1 on
+		saved, err := savedEntry(dir, from)
+		if phase := Phase(start); ierr == nil && err == nil && saved != nil && Equivocation(opt.Key, phase, *saved, t.Contributions[from-1]) {
+			return t, fmt.Errorf("EQUIVOCATION: the coordinator signed two contributions as number %d of this run of the phase, "+
+				"the one this directory holds and the one now served; publish both, which anyone can check with its key:\n%s",
+				from, Evidence(phase, *saved, t.Contributions[from-1]))
+		}
 	}
 	if why != "" {
 		if !opt.Sync {
@@ -523,7 +545,7 @@ func contradicted(dir string, t Transcript) (uint32, string, error) {
 		if err != nil {
 			return 0, "", err
 		}
-		if saved != nil && !sameEntry(*saved, t.Contributions[i-1]) {
+		if saved != nil && !SameEntry(*saved, t.Contributions[i-1]) {
 			return uint32(i), fmt.Sprintf("the host now serves contribution %d's entry otherwise than your copy holds it "+
 				"(by %q at %s, where your copy says by %q at %s): it has rewritten its record", i,
 				t.Contributions[i-1].Participant, t.Contributions[i-1].At.Format(time.RFC3339), saved.Participant, saved.At.Format(time.RFC3339)), nil
@@ -567,10 +589,14 @@ func savedEntry(dir string, i uint32) (*Entry, error) {
 	return &e, nil
 }
 
-// sameEntry reports whether a and b say the same of a contribution.
-func sameEntry(a, b Entry) bool {
+// SameEntry reports whether a and b say the same of a contribution: every
+// field a signature covers (Signed), their round included, but not the
+// signature itself. Ed25519 takes many signatures of one message (a signer
+// may draw its nonce at random), so two signatures of the same entry are not
+// two entries.
+func SameEntry(a, b Entry) bool {
 	return a.Index == b.Index && a.Participant == b.Participant && a.Identity == b.Identity &&
-		a.SHA256 == b.SHA256 && a.Prev == b.Prev && a.At.Equal(b.At)
+		a.SHA256 == b.SHA256 && a.Prev == b.Prev && a.At.Equal(b.At) && a.Round == b.Round
 }
 
 // supersede moves every state and entry in dir from index from on into a

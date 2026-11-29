@@ -25,13 +25,14 @@ const usage = `usage: ceremony [<command> [flags]]
 
 participant
   (no command)                            join the ceremony this program was built for, and contribute
-  join        [-url URL] [-github-app ID] [-name NAME] [-mine SHA256]
+  join        [-url URL] [-github-app ID] [-sign-key KEY] [-name NAME] [-mine SHA256]
                                           join a coordinator, contribute on your turn, upload
   contribute  -in STATE -out STATE [-prev SHA256]
                                           add your randomness to a state handed to you by hand
 
 anyone
-  verify      [-url URL [-sync]] -dir DIR [-mine SHA256] [-size N | -ceremony NAME]
+  verify      [(-url URL | -static URL) [-sync] | -entries] -dir DIR [-head SHA256] [-mine SHA256,...]
+              [-key KEY [-drand N] [-accepted FILE]] [-size N | -ceremony NAME]
               [-srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256) -r1cs DIR]
                                           check a phase's transcript: downloaded into DIR, or DIR as it is
   verify-keys -ceremony NAME -srs SRS -r1cs DIR -keys DIR -phase1-seal-sha256 SHA256 -phase2-seal-sha256 SHA256
@@ -48,9 +49,10 @@ coordinator
   phase2-new  -ceremony NAME -srs SRS -srs-sha256 SHA256 -r1cs DIR [-circuits A,B] -out STATE
                                           start Phase 2 for DIR's circuits (keys.json, or -circuits),
                                           from the SRS announced
-  append      -dir DIR -in STATE -name NAME
+  append      -dir DIR -in STATE -name NAME [-sign-key FILE]
                                           add a lined-up contributor's contribution, made by hand on
                                           the latest state, to a phase no coordinator is serving
+  signing-key -out FILE                   make the key the coordinator signs acceptances with
   beacon      -close-at TIME [-turn D] | -round N
                                           the drand round to announce for a close, or round N's beacon
   phase1-seal -head SHA256 [-include SHA256,...] (-transcript DIR | STATE...) BEACON -out SRS
@@ -115,6 +117,7 @@ var commands = map[string]command{
 	"info":        info,
 	"verify-keys": verifyKeys,
 	"append":      appendCmd,
+	"signing-key": signingKey,
 }
 
 // run executes one command and returns its exit code: 0 done, 1 failed, 2 called wrongly.

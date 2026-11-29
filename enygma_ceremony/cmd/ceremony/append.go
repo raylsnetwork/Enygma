@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,15 @@ import (
 	"enygma_ceremony/transcript"
 )
 
+// signFlags are verify's -key and -drand for an entry e signed with key, for
+// its round; empty for an entry not signed.
+func signFlags(e transcript.Entry, key ed25519.PrivateKey) string {
+	if e.Round == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" -key %x -drand %d", []byte(key.Public().(ed25519.PublicKey)), e.Round)
+}
+
 // appendCmd adds a contribution made by hand on top of a phase's latest
 // state as its next state, with its entry: the rescue for a contributor
 // lined up who got no turn (ADR 0008). It takes the phase directory's
@@ -22,6 +32,7 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 	dir := fs.String("dir", "", "the phase's directory, which no coordinator is serving")
 	in := fs.String("in", "", "the contribution, made with ceremony contribute on the phase's latest state")
 	name := fs.String("name", "", "the contributor's name, as the transcript shows it")
+	signKeyIn := signingKeyFlag(fs)
 	return func(args []string, w io.Writer) error {
 		if err := supported(); err != nil {
 			return err
@@ -37,7 +48,11 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		case within:
 			return fmt.Errorf("%w: -in is a file inside -dir: write the contribution outside the phase's directory", errUsage)
 		}
-		c, err := coordinator.New(coordinator.Config{Dir: *dir})
+		signKey, err := signKeyIn(w)
+		if err != nil {
+			return err
+		}
+		c, err := coordinator.New(coordinator.Config{Dir: *dir, SignKey: signKey})
 		if err != nil {
 			return err
 		}
@@ -53,12 +68,16 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		fmt.Fprintf(w, "Added %s's contribution as state %d of %s, on top of %s:\n"+
 			"  head sha256 %s (contribution %d)\n"+
 			"Find every contributor you lined up for this phase in this chain, then announce this head:\n"+
-			"  ceremony verify -dir %s -entries -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"  ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"Before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
-			"  ceremony verify -dir %s -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal with their receipts:\n"+
 			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, *dir, e.SHA256, quickFlags(start), *dir, e.SHA256, phaseFlags(start), sealCommand(start), *dir, e.SHA256)
+			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start), signFlags(e, signKey), sealCommand(start), *dir, e.SHA256)
+		if signKey != nil {
+			fmt.Fprintf(w, "Give %s their signed acceptance, to keep and check with (verify -accepted, ADR 0009):\n%s\n",
+				e.Participant, transcript.Acceptance{Phase: transcript.Phase(start), Entry: e}.Line())
+		}
 		return nil
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"enygma_ceremony/coordinator"
+	"enygma_ceremony/drand"
 )
 
 // TestCoordinateStops: an interrupt stops the coordinator but does not close
@@ -167,11 +169,27 @@ func (b *lockedBuffer) String() string {
 // its head, and to seal with their receipts.
 func TestCoordinateAnswersAfterItStops(t *testing.T) {
 	needsCoordinator(t)
-	for _, c := range []struct{ turnUnderWay, contributed bool }{{true, false}, {false, true}, {false, false}} {
+	for _, c := range []struct{ turnUnderWay, contributed, signed bool }{{true, false, false}, {false, true, false}, {false, false, false}, {false, true, true}} {
 		turnUnderWay := c.turnUnderWay
 		dir := t.TempDir()
 		if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 			t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
+		}
+		coordinate, joinArgs, phaseFlags := []string{"coordinate", "-dir", dir, "-insecure-http", "-turn", "2s"}, []string(nil), " -size 8"
+		if c.signed { // signing each acceptance, for a round an hour away (ADR 0009)
+			keyFile := filepath.Join(t.TempDir(), "sign.key")
+			code, stdout, stderr := runCommand("signing-key", "-out", keyFile)
+			if code != 0 {
+				t.Fatalf("signing-key: %d\n%s%s", code, stdout, stderr)
+			}
+			pub := strings.Fields(stdout)[len(strings.Fields(stdout))-1]
+			closeAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+			round, err := drand.RoundAt(closeAt.Add(2*time.Second + coordinator.BeaconMargin + time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			coordinate = append(coordinate, "-sign-key", keyFile, "-close-at", closeAt.Format(time.RFC3339), "-drand", fmt.Sprint(round))
+			joinArgs, phaseFlags = []string{"-sign-key", pub}, fmt.Sprintf(" -size 8 -key %s -drand %d", pub, round)
 		}
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -189,7 +207,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		var out lockedBuffer
 		exited := make(chan int, 1)
 		go func() {
-			exited <- run([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr, "-turn", "2s"}, &out, &out)
+			exited <- run(append(coordinate, "-listen", addr), &out, &out)
 		}()
 		var interrupt chan<- os.Signal
 		select {
@@ -205,7 +223,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		}
 		if c.contributed {
 			var joined lockedBuffer
-			if code := run([]string{"join", "-url", url, "-name", "bob"}, &joined, &joined); code != 0 {
+			if code := run(append([]string{"join", "-url", url, "-name", "bob"}, joinArgs...), &joined, &joined); code != 0 {
 				t.Fatalf("bob's join: %d\n%s", code, joined.String())
 			}
 		}
@@ -239,7 +257,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 			t.Fatalf("coordinate: exit %d\n%s", code, out.String())
 		}
 		if !strings.Contains(out.String(), "-entries -head") || !strings.Contains(out.String(), "before sealing, check the whole chain") ||
-			strings.Count(out.String(), " -size 8 -mine <their published receipts") != 2 ||
+			strings.Count(out.String(), phaseFlags+" -mine <their published receipts") != 2 ||
 			!strings.Contains(out.String(), "-include <their receipts>") {
 			t.Fatalf("coordinate printed\n%s\nwant the quick look for the contributors lined up, the whole check, each naming the phase, and -include", out.String())
 		}
