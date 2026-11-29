@@ -24,18 +24,21 @@ import (
 )
 
 // FuzzCleanName: a name the coordinator takes is shown tidied: valid UTF-8,
-// 1 to 64 characters, no control, invisible or unprintable characters, at
-// least one letter or digit, and no space but single spaces between words;
-// tidying it again changes nothing. What it refuses, it refuses for one of
-// the reasons it gives.
+// 1 to 64 characters, at least one letter or digit, and no space but single
+// spaces between words; by rules of the test's own, every character a
+// letter, mark, number, punctuation, symbol or plain space, none on its own
+// list of those that draw nothing (drawsNothing), and no more than 4 marks
+// above or below a character, 8 of any kind; tidying it again changes
+// nothing. What it refuses, it refuses for one of the reasons it gives.
 func FuzzCleanName(f *testing.F) {
-	for _, s := range []string{"Jane Smith", " Jane  Smith ", "Zoë\u00a0Ünal", "李雷", "a\u202eb", "x\ny", "  Zoë \t  Ünal ", strings.Repeat("a", 65), "\xff", "\u00a0"} {
+	for _, s := range []string{"Jane Smith", " Jane  Smith ", "Zoë\u00a0Ünal", "李雷", "a\u202eb", "x\ny", "  Zoë \t  Ünal ", strings.Repeat("a", 65), "\xff", "\u00a0",
+		"a\u2800b", "\ufffcx", "e" + strings.Repeat("\u0301", 4), "Nguyễn", "a\u3164b", "a\U0001D159b", "e" + strings.Repeat("\U0001D165", 9), "a\U00016FE4b", "ကျော်", "မြှော်", "ညှို့", "བསྒྲུབས", "a\u180Bb", "a\u17B4b"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		name, err := cleanName(s)
 		if err != nil {
-			if !errors.Is(err, errNameLength) && !errors.Is(err, errNameCharacters) && !errors.Is(err, errNameVisible) {
+			if !errors.Is(err, errNameLength) && !errors.Is(err, errNameCharacters) && !errors.Is(err, errNameVisible) && !errors.Is(err, errNameMarks) {
 				t.Fatalf("refused %q for no reason it gives: %v", s, err)
 			}
 			return
@@ -46,13 +49,31 @@ func FuzzCleanName(f *testing.F) {
 		if strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") || strings.Contains(name, "  ") {
 			t.Fatalf("took %q as %q, spaces untidied", s, name)
 		}
+		// Rules of its own, not cleanName's (audit I2): every character is a
+		// letter, mark, number, punctuation or symbol, or a plain space; none
+		// is one known to draw nothing; and after each character that is no
+		// mark, the marks that follow it, counted by kind, are at most 4
+		// above or below it and 8 in all, numbers written out here, not read
+		// from cleanName's constants.
 		visible := false
+		var above, all int
 		for _, r := range name {
-			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
-				(unicode.IsSpace(r) && r != ' ') || (!unicode.IsPrint(r) && r != ' ') {
+			drawn := r == ' ' || unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S)
+			if !drawn || drawsNothing(r) {
 				t.Fatalf("took %q as %q, holding %U", s, name, r)
 			}
-			visible = visible || unicode.IsLetter(r) || unicode.IsDigit(r)
+			if !unicode.Is(unicode.M, r) {
+				above, all = 0, 0
+				visible = visible || unicode.IsLetter(r) || unicode.IsDigit(r)
+				continue
+			}
+			all++
+			if !unicode.Is(unicode.Mc, r) {
+				above++
+			}
+			if above > 4 || all > 8 {
+				t.Fatalf("took %q as %q, %d marks above or below a character, %d in all (audit L22)", s, name, above, all)
+			}
 		}
 		if !visible {
 			t.Fatalf("took %q as %q, with nothing to read (audit R-048)", s, name)
@@ -243,4 +264,22 @@ func FuzzUpload(f *testing.F) {
 			t.Fatalf("accepted an upload of sha256 %s; the transcript holds %+v", sha(body), tr.Contributions)
 		}
 	})
+}
+
+// drawsNothing reports whether r is a character known to draw nothing, by
+// a list of its own: the zero-width, joining and directional formatting
+// characters, the soft hyphen, the combining grapheme joiner, the Mongolian
+// vowel separator and free variation selectors, the Khmer inherent vowels,
+// the Hangul fillers, the blank Braille cell, the object
+// replacement character, the musical null notehead, the Khitan filler, and
+// the variation selectors and tag characters.
+func drawsNothing(r rune) bool {
+	switch {
+	case r >= 0x200B && r <= 0x200F, r >= 0x2060 && r <= 0x206F, r == 0xFEFF, r == 0x00AD, r == 0x034F, r == 0x180E,
+		r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800, r == 0xFFFC, r == 0x1D159, r == 0x16FE4,
+		r >= 0x180B && r <= 0x180D, r == 0x180F, r == 0x17B4, r == 0x17B5,
+		r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0000 && r <= 0xE0FFF:
+		return true
+	}
+	return false
 }

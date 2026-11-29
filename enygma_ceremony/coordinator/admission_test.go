@@ -150,16 +150,29 @@ func TestRegistrationFromAProgram(t *testing.T) {
 // TestNamesAreVisible (audit R-048): a name shows as what it is.
 func TestNamesAreVisible(t *testing.T) {
 	for name, ok := range map[string]bool{
-		"Jane Smith": true,
-		"Zoë":        true,
-		"李雷":         true,
-		"R2-D2 🤖":    true,
-		"\U000E0835": false, // a default-ignorable, shown as nothing
-		"alice​":     false, // zero-width space
-		"alice️":     false, // a variation selector
-		"bob⁠":       false, // word joiner
-		"-_-":        false, // nothing to read
-		"ㅤ":          false, // Hangul filler, shown blank
+		"Jane Smith":                          true,
+		"Zoë":                                 true,
+		"李雷":                                  true,
+		"R2-D2 🤖":                             true,
+		"\U000E0835":                          false, // a default-ignorable, shown as nothing
+		"alice​":                              false, // zero-width space
+		"alice️":                              false, // a variation selector
+		"bob⁠":                                false, // word joiner
+		"-_-":                                 false, // nothing to read
+		"ㅤ":                                   false, // Hangul filler, shown blank
+		"a\u2800b":                            false, // a blank Braille cell (audit I2)
+		"\ufffcx":                             false, // an object replacement character (audit I2)
+		"Nguyễn":                              true,
+		"e\u0301\u0302\u0323":                 true,  // three marks on a letter
+		"e" + strings.Repeat("\u0301", 5):     false, // a stack that draws over its neighbours (audit L22)
+		"ညှို့":                               true,  // Nyo: four marks above or below one letter
+		"e\u0301\u0302\u0303a\u0301\u0302":    true,  // three marks on one letter, two on the next: counted afresh at each
+		"alice\U0001D159bob":                  false, // a null notehead, drawn as nothing (audit I2)
+		"e" + strings.Repeat("\U0001D165", 9): false, // spacing marks, past the 8 in all (audit L22)
+		"a\U00016FE4b":                        false, // a Khitan filler, drawn as nothing (audit I2)
+		"ကျော်":                               true,  // Kyaw: four marks on one letter, one above or below it
+		"မြှော်":                              true,  // five, two above or below
+		"क्षत्रिय":                            true,  // Devanagari, its signs on their letters
 	} {
 		if _, err := cleanName(name); (err == nil) != ok {
 			t.Errorf("cleanName(%q): %v, want accepted %v", name, err, ok)
@@ -187,5 +200,33 @@ func TestTimingAndLimits(t *testing.T) {
 	h := newHarness(t, Config{Auth: AuthOpen, TurnPresence: 6 * time.Second})
 	if got := h.srv.heartbeat(); got != 2*time.Second {
 		t.Fatalf("heartbeat for a TurnPresence of 6 s: %s, want 2 s", got)
+	}
+}
+
+// TestPageKeepsNamesInTheirCells (audit L22): in the Contributors table the
+// name column takes only what the others leave, and only the name is cut
+// short, never the account's id or badge: one wide name, or a stack of
+// marks, keeps no receipt out of view.
+func TestPageKeepsNamesInTheirCells(t *testing.T) {
+	page := string(pageFile)
+	// A name opened stays so: once as a row is built, once as it is tapped.
+	if n := strings.Count(page, `nm.classList.toggle("whole", opened.has(e.sha256))`); n != 2 {
+		t.Errorf("page.html sets a name whole from opened %d times, want 2 (as a row is built, and as it is tapped)", n)
+	}
+	for _, want := range []string{
+		"td.who { width: 100%; max-width: 0; overflow: hidden; }",
+		`nm.classList.toggle("whole", opened.has(e.sha256))`, "nm.tabIndex = 0", `nm.addEventListener("keydown"`, `if (window.ResizeObserver) new ResizeObserver(() => markCut()).observe(el("transcript")); else addEventListener("resize", markCut);`, "nm === document.activeElement", `nm.setAttribute("role", "button")`,
+		".who-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }",
+		".who-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; white-space: nowrap; }",
+		"if (now === shown) {", "text.getBoundingClientRect().width > nm.getBoundingClientRect().width + 0.01", "!ev.repeat",
+		`if (!nm.matches(".cut, .whole")) return;`, "if (!sel.isCollapsed && sel.containsNode(nm, true)) return;", "again.focus({ preventScroll: true })",
+		".who-tag { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--muted); }",
+		".who-id { min-width: 0; overflow-wrap: anywhere; }",
+		".who-name.whole { white-space: normal; overflow-wrap: anywhere; }",
+		`nm.className = "who-name"`, `tag.className = "who-tag"`, `num.className = "who-id"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page.html lacks %q", want)
+		}
 	}
 }

@@ -77,6 +77,21 @@ summary:hover { color: var(--fg); }
 /* Contributors */
 .table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
 table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+/* A name, however wide or however many marks it stacks, stays in its cell
+   (audit L22): the name column takes what the others leave (max-width: 0
+   keeps it from widening the table), and only the name is cut short, with
+   an ellipsis, never the account's id or its GitHub badge (audit L17). */
+td.who { width: 100%; max-width: 0; overflow: hidden; }
+.who-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+/* The name is clipped across only (clip visible), so marks above and below
+   a letter are drawn whole, inside the cell, which clips the rest; a
+   browser without clip keeps the hidden before it. */
+.who-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; white-space: nowrap; }
+.who-name.cut, .who-name.whole { cursor: pointer; }
+.who-tag { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--muted); }
+.who-tag .badge { margin-left: 0; }
+.who-id { min-width: 0; overflow-wrap: anywhere; }
+.who-name.whole { white-space: normal; overflow-wrap: anywhere; }
 th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 tr:last-child td { border-bottom: 0; }
 th { color: var(--muted); font-weight: 600; font-size: 13px; }
@@ -95,6 +110,8 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
   .phases { grid-template-columns: 1fr; }
   .stats { grid-template-columns: 1fr 1fr; }
   td.when, th.when { display: none; }
+  th, td { padding-left: 9px; padding-right: 9px; }
+  td.hash { font-size: 12px; }
 }
 </style>
 </head>
@@ -264,7 +281,23 @@ function renderStatus(s) {
   text("footer", `Latest state fingerprint ${s.latest}` + (s.version ? ` · This server runs commit ${s.version}` : ""));
 }
 
+// opened holds the receipts of the names shown whole, which rows built anew
+// keep (a receipt, not an index, which a later phase on this page reuses);
+// shown is the transcript the rows were last built from.
+const opened = new Set();
+let shown = "";
+
+// renderTranscript shows the transcript's contributions, newest first. It
+// builds the rows anew only when the transcript has changed, so a refresh
+// takes neither the keyboard's focus nor a tap under way; when it does
+// build them, the focus goes back to the name it was on.
 function renderTranscript(t) {
+  const now = JSON.stringify(t.contributions);
+  if (now === shown) {
+    return;
+  }
+  shown = now;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.receipt : undefined;
   if (t.contributions.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
@@ -278,12 +311,38 @@ function renderTranscript(t) {
     const idx = document.createElement("td"); idx.className = "num"; idx.textContent = e.index;
     // A GitHub login, with the account's id: the account is the id, and a login can be renamed, and taken later (audit L17).
     const id = typeof e.identity === "string" ? /^github:(\d+)$/.exec(e.identity) : null;
-    const gh = id ? ` (#${id[1]})` : "";
-    const who = document.createElement("td"); who.textContent = e.participant + gh;
+    const who = document.createElement("td"); who.className = "who";
+    const line = document.createElement("div"); line.className = "who-line";
+    const nm = document.createElement("span"); nm.className = "who-name"; nm.textContent = e.participant; nm.title = e.participant;
+    nm.dataset.receipt = e.sha256;
+    nm.classList.toggle("whole", opened.has(e.sha256));
+    // Enter or Space, or a tap, shows a name cut short whole, where no tooltip does.
+    const flip = () => {
+      if (!nm.matches(".cut, .whole")) return;
+      if (opened.has(e.sha256)) opened.delete(e.sha256); else opened.add(e.sha256);
+      nm.classList.toggle("whole", opened.has(e.sha256));
+      markCut();
+    };
+    // A tap, but not the end of a drag that selected the name to copy.
+    nm.addEventListener("click", () => {
+      const sel = getSelection();
+      if (!sel.isCollapsed && sel.containsNode(nm, true)) return;
+      flip();
+    });
+    // Enter or Space, once however long it is held.
+    nm.addEventListener("keydown", ev => { if ((ev.key === "Enter" || ev.key === " ") && !ev.repeat) { ev.preventDefault(); flip(); } });
+    line.append(nm);
     if ((e.identity || "").startsWith("github:")) {
+      const tag = document.createElement("span"); tag.className = "who-tag";
+      if (id) {
+        const num = document.createElement("span"); num.className = "who-id"; num.textContent = `(#${id[1]})`;
+        tag.append(num);
+      }
       const b = document.createElement("span"); b.className = "badge github"; b.textContent = "GitHub";
-      who.append(b);
+      tag.append(b);
+      line.append(tag);
     }
+    who.append(line);
     const hash = document.createElement("td"); hash.className = "hash"; hash.textContent = shortHash(e.sha256); hash.title = e.sha256;
     const at = document.createElement("td"); at.className = "when";
     at.textContent = new Date(e.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -291,7 +350,40 @@ function renderTranscript(t) {
     return tr;
   });
   el("transcript").replaceChildren(...rows);
+  markCut();
+  if (focused !== undefined) {
+    const again = document.querySelector(`.who-name[data-receipt="${focused}"]`);
+    if (again) again.focus({ preventScroll: true }); // where the reader is, not where the name is
+  }
 }
+
+// markCut makes a tab stop and a button of each name cut short, or opened,
+// and only those: a name shown whole as it is has nothing to open.
+function markCut() {
+  // Every width read first, then every change made: one layout, not one a
+  // name. A name's text is measured to the fraction of a pixel, which
+  // scrollWidth rounds away.
+  const names = [...document.querySelectorAll(".who-name")];
+  const cuts = names.map(nm => {
+    const text = document.createRange(); text.selectNodeContents(nm);
+    return text.getBoundingClientRect().width > nm.getBoundingClientRect().width + 0.01;
+  });
+  names.forEach((nm, i) => {
+    const cut = cuts[i];
+    nm.classList.toggle("cut", cut);
+    if (cut || nm.classList.contains("whole") || nm === document.activeElement) { // a name keeps the focus it has
+      nm.tabIndex = 0;
+      nm.setAttribute("role", "button");
+      nm.setAttribute("aria-expanded", String(nm.classList.contains("whole")));
+    } else {
+      nm.removeAttribute("tabindex");
+      nm.removeAttribute("role");
+      nm.removeAttribute("aria-expanded");
+    }
+  });
+}
+// A table made wider or narrower, by the window or by a scrollbar, cuts other names short; a browser without ResizeObserver hears the window.
+if (window.ResizeObserver) new ResizeObserver(() => markCut()).observe(el("transcript")); else addEventListener("resize", markCut);
 
 async function refresh() {
   let s, t;

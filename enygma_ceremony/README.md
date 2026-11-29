@@ -188,7 +188,7 @@ in:
 
 | `-auth` | Joining | Identity in the transcript |
 |---|---|---|
-| `open` (default) | Run the program from the release. | A name they type (any language, spaces and punctuation; up to 64 characters), or `anonymous`. |
+| `open` (default) | Run the program from the release. | A name they type (any language, spaces and punctuation; up to 64 characters, with at least one letter or digit, no characters that draw nothing, and at most 4 marks above or below a character, 8 in all), or `anonymous`. |
 | `github` | The same, after signing in with a GitHub account older than `-github-min-age` (30 days). Each account contributes once. | Their GitHub login. |
 
 - **Limits for open and GitHub phases.** They guard the queue, so honest participants get their
@@ -715,7 +715,7 @@ Anyone can check a ceremony without trusting the coordinator:
   | `transcript` `FuzzLoad` | Whatever its entries hold, a transcript loads only as a chain. |
   | `transcript` `FuzzFetch` | Whatever a coordinator serves, `verify` writes only state files and their entries, inside its directory, and only states with the sha256 the transcript gives them. |
   | `drand` `FuzzVerify` | No signature passes but drand's own. |
-  | `coordinator` `FuzzCleanName` | A name is shown tidied, with no control, invisible or unprintable characters, and at least one letter or digit. |
+  | `coordinator` `FuzzCleanName` | A name is shown tidied, at least one letter or digit, every character a letter, mark, number, punctuation, symbol or plain space, none on a list of its own of characters that draw nothing, and at most 4 marks above or below a character and 8 of any kind on one. |
   | `coordinator` `FuzzRequests` | No request makes the coordinator panic or answer 5xx, or breaks its transcript. |
   | `coordinator` `FuzzUpload` | A turn holder's upload is accepted only if it is a genuine contribution, not edited. The transcript holds what was accepted, and only that. |
   | `internal/termsafe` `FuzzLine` | Any text, made one line to print, is valid UTF-8 with no line break, escape or C1 control, and no run of spaces or of fillers that draw empty cells. |
