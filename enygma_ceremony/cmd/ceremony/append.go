@@ -52,11 +52,13 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		fmt.Fprintf(w, "Added %s's contribution as state %d of %s, on top of %s:\n"+
 			"  head sha256 %s (contribution %d)\n"+
-			"Check that every contributor you lined up for this phase is in this chain, then announce this head:\n"+
+			"Find every contributor you lined up for this phase in this chain, then announce this head:\n"+
+			"  ceremony verify -dir %s -entries -head %s %s -mine <their published receipts, comma-separated>\n"+
+			"Before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
 			"  ceremony verify -dir %s -head %s %s -mine <their published receipts, comma-separated>\n"+
 			"and seal with their receipts:\n"+
 			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, *dir, e.SHA256, phaseFlags(start), sealCommand(start), *dir, e.SHA256)
+			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, *dir, e.SHA256, quickFlags(start), *dir, e.SHA256, phaseFlags(start), sealCommand(start), *dir, e.SHA256)
 		return nil
 	}
 }

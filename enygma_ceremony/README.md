@@ -107,6 +107,9 @@ program at once, without showing what the certificate says.
 
 ## Running a ceremony
 
+[RUNBOOK.md](RUNBOOK.md) is the organizers' checklist: the order of the steps below, from before
+the release to the deployed keys, the announcements, and what each check does and does not prove.
+
 ### Quick start
 
 1. Set the repository variable `CEREMONY_URL=https://ceremony.example.org`, and push a tag
@@ -420,9 +423,13 @@ in:
      answers read-only for 30 s more when a turn was under way or a contribution just accepted
      (the last contributor's program reads the transcript back),
      prints the transcript's **head** (the last contribution's sha256) and the seal command, and
-     exits. First check that every contributor you lined up for the phase is in this chain:
-     `ceremony verify -dir <dir> -head <head> -mine <their published receipts>`. If one is
-     missing, announce nothing and seal nothing: the queue is open to anyone, and a chain without
+     exits. First find every contributor you lined up for the phase in this chain: `ceremony verify
+     -dir <dir> -entries -head <head> -size <n> -mine <their published receipts>` (a Phase 2:
+     `-ceremony <protocol>` for `-size`) checks the entries make a chain to the head and each state
+     has its entry's sha256, replaying nothing (each contribution was checked as it came in), as
+     long as reading every state once takes, before the round is out; the full `verify`, without `-entries`, about
+     45 s a contribution at 2^18, comes before the seal. If one is missing, announce nothing and
+     seal nothing: the queue is open to anyone, and a chain without
      them is one nobody you trust contributed to. Rerun the phase, or stop the coordinator, have a
      lined-up contributor contribute by hand on the latest state (`ceremony contribute -in <latest>
      -out <next> -prev <its sha256>`, `<next>` outside the phase's directory), and add it with
@@ -710,7 +717,10 @@ Anyone can check a ceremony without trusting the coordinator:
   while they wait. Every program finishes, each contribution once; nothing else is accepted; the
   transcript checks from end to end.
 - **The fuzz targets' seeds.** `make ceremony-fuzz` (`FUZZTIME`, 1 minute by default, per target)
-  then searches for inputs that fail them, in everything the ceremony reads from others:
+  then searches for inputs that fail them, in the readers below of what others send. Not
+  everything is fuzzed: `FuzzRequests` drives the coordinator's handlers, not the HTTP server in
+  front of them, and the GitHub sign-in, the release pipeline and the seals' readers of their own
+  inputs have tests, not fuzz targets.
 
   | Target | Holds that |
   |---|---|
@@ -722,9 +732,11 @@ Anyone can check a ceremony without trusting the coordinator:
   | `ceremony` `FuzzPhase2Shapes` | Contributing to a well-formed Phase 2 of any shape (circuits, commitments, lengths, challenge) never panics. |
   | `transcript` `FuzzLoad` | Whatever its entries hold, a transcript loads only as a chain. |
   | `transcript` `FuzzFetch` | Whatever a coordinator serves, `verify` writes only state files and their entries, inside its directory, and only states with the sha256 the transcript gives them. |
+  | `transcript` `FuzzFetchSync` | Whatever a coordinator serves, `verify -sync` over a directory holding a copy writes nothing outside it, and loses nothing of the copy: each file is still there, or moved as it was into `superseded-<time>`. |
+  | `participant` `FuzzAnswers` | Whatever a coordinator answers the participant's program (its registration, turn and state), the program neither panics nor hangs, prints no escape character, nor ends with an error holding one, and never says a contribution was accepted when none was made. |
   | `drand` `FuzzVerify` | No signature passes but drand's own. |
   | `coordinator` `FuzzCleanName` | A name is shown tidied, at least one letter or digit, every character a letter, mark, number, punctuation, symbol or plain space, none on a list of its own of characters that draw nothing, and at most 4 marks above or below a character and 8 of any kind on one. |
-  | `coordinator` `FuzzRequests` | No request makes the coordinator panic or answer 5xx, or breaks its transcript. |
+  | `coordinator` `FuzzRequests` | No request makes the coordinator's handlers panic or answer a 5xx (save a 503 saying when to try again), or leaves its transcript other than a chain holding at most the one contribution its one token could make. |
   | `coordinator` `FuzzUpload` | A turn holder's upload is accepted only if it is a genuine contribution, not edited. The transcript holds what was accepted, and only that. |
   | `internal/termsafe` `FuzzLine` | Any text, made one line to print, is valid UTF-8 with no line break, escape or C1 control, and no run of spaces or of fillers that draw empty cells. |
   | `internal/termsafe` `FuzzWriter` | Whatever the program prints, split anywhere across writes, reaches the terminal as valid UTF-8 with no escape, carriage return or C1 control. |
@@ -732,6 +744,9 @@ Anyone can check a ceremony without trusting the coordinator:
   The targets that need a genuine contribution make one in each fuzzing process. The fuzzer
   mutates an edit script applied to it (`internal/fuzzedit`), so the script means the same
   edits in every process.
+- **Known vulnerabilities.** `make ceremony-vulncheck` checks the ceremony's code, and the
+  dependencies it calls, against Go's vulnerability database, with `govulncheck` at a pinned
+  version. It needs the network. Run it before tagging a release.
 
 ## Measured
 

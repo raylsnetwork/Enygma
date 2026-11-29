@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -142,6 +143,107 @@ func FuzzFetch(f *testing.F) {
 			data, err := os.ReadFile(Path(dir, uint32(i)))
 			if err != nil || hexSHA(data) != hash {
 				t.Fatalf("state %d: %v, sha256 %s, the transcript says %s", i, err, hexSHA(data), hash)
+			}
+		}
+	})
+}
+
+// FuzzFetchSync: whatever a coordinator serves, verify -sync over a directory
+// holding a copy writes nothing outside it, and loses nothing of the copy:
+// each file it held is still there, or moved, as it was, into a
+// superseded-<time> directory inside it (audit L13, I4, I20).
+func FuzzFetchSync(f *testing.F) {
+	s0, s1 := []byte("state 0"), []byte("state 1")
+	held := Transcript{Start: hexSHA(s0), Contributions: []Entry{
+		{Index: 1, Participant: "alice", Identity: "open:a", SHA256: hexSHA(s1), Prev: hexSHA(s0)},
+	}}
+	good, err := json.Marshal(held)
+	if err != nil {
+		f.Fatal(err)
+	}
+	other, err := json.Marshal(Transcript{Start: hexSHA(s0), Contributions: []Entry{
+		{Index: 1, Participant: "mallory", Identity: "open:m", SHA256: hexSHA([]byte("another state 1")), Prev: hexSHA(s0)},
+	}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(good, s0, s1)
+	f.Add(other, s0, []byte("another state 1"))
+	f.Add([]byte(`{"start":"`+hexSHA(s0)+`","contributions":[]}`), s0, s1)
+	f.Add([]byte(`{"start":"`+hexSHA([]byte("another start"))+`","contributions":[]}`), []byte("another start"), s1)
+	type served struct{ transcript, s0, s1 []byte }
+	var now atomic.Pointer[served]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := now.Load()
+		switch {
+		case r.URL.Path == "/v1/transcript":
+			w.Write(s.transcript)
+		case r.URL.Path == "/v1/states/0":
+			w.Write(s.s0)
+		case strings.HasPrefix(r.URL.Path, "/v1/states/"):
+			w.Write(s.s1)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	f.Cleanup(srv.Close)
+	f.Fuzz(func(t *testing.T, transcript, served0, served1 []byte) {
+		now.Store(&served{transcript, served0, served1})
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "transcript")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		before := map[string][]byte{"state-0": s0, "state-1": s1}
+		if err := os.WriteFile(Path(dir, 0), s0, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(Path(dir, 1), s1, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveEntry(dir, held.Contributions[0]); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := os.ReadFile(Path(dir, 1) + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before["state-1.json"] = entry
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = Fetch(ctx, srv.Client(), srv.URL, dir, io.Discard, FetchOptions{Sync: true})
+		found := map[string][][]byte{}
+		walkErr := filepath.WalkDir(parent, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || path == parent || path == dir {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, path)
+			parts := strings.Split(rel, string(filepath.Separator))
+			switch {
+			case len(parts) == 1 && d.IsDir() && strings.HasPrefix(parts[0], "superseded-"):
+				return nil
+			case len(parts) == 1 && !d.IsDir() && stateFile.MatchString(parts[0]),
+				len(parts) == 2 && !d.IsDir() && strings.HasPrefix(parts[0], "superseded-") && stateFile.MatchString(parts[1]):
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				found[d.Name()] = append(found[d.Name()], data)
+				return nil
+			}
+			t.Errorf("Fetch -sync wrote %s", path)
+			return nil
+		})
+		if walkErr != nil {
+			t.Fatal(walkErr)
+		}
+		for name, data := range before {
+			kept := false
+			for _, got := range found[name] {
+				kept = kept || bytes.Equal(got, data)
+			}
+			if !kept {
+				t.Fatalf("Fetch -sync lost %s of the copy it was given", name)
 			}
 		}
 	})

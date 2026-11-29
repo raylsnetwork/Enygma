@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -123,5 +124,42 @@ func TestPhase2SealChecksItsKeysFirst(t *testing.T) {
 		"-transcript", filepath.Join(t.TempDir(), "none"), "-keys", keys)
 	if code == 0 || !strings.Contains(stderr, "CubicPK.key: an output is there already") {
 		t.Fatalf("phase2-seal with a key there already: exit %d, %s; want it refused for the key, first", code, stderr)
+	}
+}
+
+// TestVerifyEntries: verify -entries checks a phase's own directory at the
+// close, replaying nothing (audit H2, H3): its entries a chain to the head,
+// each state its entry's sha256, each receipt a contribution's own; a state
+// changed since, or an entry left with no state beside it, is not counted,
+// and it takes no flag of a download or a replay.
+func TestVerifyEntries(t *testing.T) {
+	needsCoordinator(t)
+	dir, _, _ := phase1Transcript(t)
+	r1, r2 := sha256Hex(t, filepath.Join(dir, "state-1")), sha256Hex(t, filepath.Join(dir, "state-2"))
+	code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", r2, "-size", "8", "-mine", r1+","+r2)
+	if code != 0 || !strings.Contains(stdout, "ENTRIES OK") {
+		t.Fatalf("verify -entries of a sound phase: exit %d\n%s%s", code, stdout, stderr)
+	}
+	// An entry with no state beside it (a commit that failed half way) is
+	// no contribution: its sha256 is not found.
+	left := strings.Repeat("ef", 32)
+	entry := fmt.Sprintf(`{"index":3,"participant":"x","identity":"open:x","sha256":"%s","prev":"%s","at":"2026-12-01T12:00:00Z"}`, left, r2)
+	if err := os.WriteFile(filepath.Join(dir, "state-3.json"), []byte(entry), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", r2, "-mine", left); code == 0 || !strings.Contains(stdout+stderr, "not in the chain checked") {
+		t.Fatalf("verify -entries -mine of an entry with no state: exit %d\n%s%s", code, stdout, stderr)
+	}
+	// A state changed since its entry was written.
+	if err := os.WriteFile(filepath.Join(dir, "state-2"), append(readFile(t, filepath.Join(dir, "state-2")), 0), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", r2); code == 0 || !strings.Contains(stdout+stderr, "but its entry says") {
+		t.Fatalf("verify -entries of a state changed since: exit %d\n%s%s", code, stdout, stderr)
+	}
+	for _, flags := range [][]string{{"-url", "https://example.org"}, {"-sync"}, {"-max-state", "9"}, {"-srs-sha256", r1}} {
+		if code, _, _ := runCommand(append([]string{"verify", "-dir", dir, "-entries"}, flags...)...); code != 2 {
+			t.Fatalf("verify -entries %s: exit %d, want 2: -entries checks DIR as it is", flags, code)
+		}
 	}
 }
