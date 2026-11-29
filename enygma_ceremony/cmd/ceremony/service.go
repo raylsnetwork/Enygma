@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -212,7 +213,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	})
 	entries := fs.Bool("entries", false, "DIR as it is: check its entries make a chain to -head and each state has the sha256 its entry gives, replaying no contribution: "+
 		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
-	return func(args []string, w io.Writer) error {
+	evidence := fs.String("evidence", "", "with -key: on EQUIVOCATION or LEFT OUT, write the evidence, whole, to this new file too (it is printed whole, as one line of JSON, either way)")
+	verifyChain := func(args []string, w io.Writer) error {
 		if *dir == "" || len(args) != 0 || srsIn.given() != (*r1cs != "") || *maxState < 1 || *maxBytes < 1 || (*size != 0 && *name != "") || (*url != "" && *static != "") {
 			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256, or -phase1 with -phase1-head, -phase1-drand and "+
 				"-phase1-close-at) and -r1cs for a Phase 2, at most one of -size and -ceremony, and positive limits", errUsage)
@@ -221,7 +223,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			var other []string
 			fs.Visit(func(f *flag.Flag) {
 				switch f.Name {
-				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "accepted", "drand":
+				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "accepted", "drand", "evidence":
 				default:
 					other = append(other, "-"+f.Name)
 				}
@@ -235,8 +237,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if (len(accepted) > 0 || *announcedRound != 0) && key == nil {
-			return fmt.Errorf("%w: -accepted and -drand take -key, the key announced", errUsage)
+		if (len(accepted) > 0 || *announcedRound != 0 || *evidence != "") && key == nil {
+			return fmt.Errorf("%w: -accepted, -drand and -evidence take -key, the key announced", errUsage)
 		}
 		var acceptances []transcript.Acceptance
 		for _, a := range accepted {
@@ -271,7 +273,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		var t transcript.Transcript
 		if from := *url + *static; from != "" {
-			fmt.Fprintf(w, "Downloading the transcript from %s into %s, checking each step as it arrives.\n", from, *dir)
+			fmt.Fprintf(w, "Downloading the transcript from %s into %s, checking each step as it arrives.\n", publicAddress(from), *dir)
 			opt := transcript.FetchOptions{Static: *static != "", Sync: *sync, Check: true, MaxBytes: *maxBytes, MaxState: *maxState, Key: key}
 			client := participant.HTTPClient()
 			if opt.Static {
@@ -330,7 +332,11 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			case *announcedRound != 0:
 				round = *announcedRound
 			}
-			if err := checkAccepted(t, key, phase, round, len(announced) == 1, acceptances, w); err != nil {
+			headed := ""
+			if len(announced) == 1 {
+				headed = hex.EncodeToString(announced[0][:])
+			}
+			if err := checkAccepted(t, key, phase, round, headed, acceptances, w); err != nil {
 				return err
 			}
 			signed = fmt.Sprintf(", each signed with the key %x", []byte(key))
@@ -368,6 +374,107 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		fmt.Fprintf(w, "OK: %s: the start, and %d contributions, each a valid step on top of the one before it%s; latest sha256 %s%s\n",
 			phaseOf(start), len(t.Contributions), signed, t.Latest(), ending)
+		return nil
+	}
+	return func(args []string, w io.Writer) error {
+		err := verifyChain(args, w)
+		var proof *transcript.ProofError
+		if !errors.As(err, &proof) {
+			return err
+		}
+		// The address downloaded from, as anyone may reach it: no
+		// credentials, and no local directory's path, the checker's own.
+		proof.Proof.Source = publicAddress(cmp.Or(*url, *static))
+		return publishProof(proof, w, *evidence)
+	}
+}
+
+// publishProof prints the evidence proof carries on w, whole, as one line
+// of JSON, and writes it to path too when given (a new file), and returns
+// proof's verdict, short, saying where the evidence is: an error is printed
+// on one line cut short, and evidence must reach its reader whole (the
+// remediation review, §4).
+func publishProof(proof *transcript.ProofError, w io.Writer, path string) error {
+	line := proof.Proof.Line()
+	// What check-evidence will say of it, said here first: evidence that
+	// does not prove its verdict alone is not passed off as proof.
+	key, err := transcript.ParseKey(proof.Proof.Key)
+	if err == nil {
+		_, err = proof.Proof.Check(key)
+	}
+	alone, publish := err == nil, "publish it"
+	switch {
+	case !alone:
+		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which check-evidence cannot prove alone (%v):\n%s\n", err, line)
+		publish = "publish it with the head announced, for others to check the chain at that head themselves"
+	case proof.Proof.Verdict == transcript.VerdictLeftOut:
+		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which anyone checks with the key, and its head against the announcement "+
+			"(ceremony check-evidence -key <the key announced> FILE):\n%s\n", line)
+	default:
+		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which anyone checks with the key alone "+
+			"(ceremony check-evidence -key <the key announced> FILE):\n%s\n", line)
+	}
+	where := "printed above, as one line of JSON"
+	if path != "" {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			_, err = f.WriteString(line + "\n")
+			if err = errors.Join(err, f.Close()); err != nil {
+				err = errors.Join(err, os.Remove(path)) // no part of it left to publish, nor in the way of the next
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%w; writing the evidence to %s: %v: it is printed above; %s", proof, path, err, publish)
+		}
+		where += ", and written to " + path
+	}
+	return fmt.Errorf("%w: the evidence is %s; %s", proof, where, publish)
+}
+
+// publicAddress is s, an address verify downloaded from, without the
+// credentials it may carry (user:password@), for evidence to publish and
+// what verify prints.
+func publicAddress(s string) string {
+	u, err := neturl.Parse(s)
+	if err == nil && u.Opaque == "" {
+		u.User = nil
+		return u.String()
+	}
+	// Not an address with an authority it reads (bot:token@host, with no
+	// scheme, parses as an opaque one): what comes before an @ may be
+	// credentials.
+	if at := strings.LastIndex(s, "@"); at >= 0 {
+		return s[at+1:]
+	}
+	return s
+}
+
+// checkEvidence checks evidence verify wrote (transcript.Proof) with the
+// key announced: each record signed with it, and what the records prove.
+func checkEvidence(fs *flag.FlagSet) func([]string, io.Writer) error {
+	keyIn := keyFlag(fs, "key", "the key the coordinator signs its acceptances with, as announced")
+	return func(args []string, w io.Writer) error {
+		key, err := keyIn()
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || key == nil {
+			return fmt.Errorf("%w: check-evidence takes -key, the key announced, and the file verify wrote the evidence to", errUsage)
+		}
+		f, err := os.Open(args[0])
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		proof, err := transcript.ReadProof(f)
+		if err != nil {
+			return fmt.Errorf("%s: %w", args[0], err)
+		}
+		proven, err := proof.Check(key)
+		if err != nil {
+			return fmt.Errorf("NOT PROVEN: %w", err)
+		}
+		fmt.Fprintln(w, proven)
 		return nil
 	}
 }
@@ -408,11 +515,12 @@ func phaseFlags(start ceremony.Info, srs string) string {
 // entry is signed with key for drand round (ADR 0009; zero when t holds
 // none and no round was announced). An acceptance of this run of the phase
 // that t holds otherwise is equivocation: two contributions the coordinator
-// signed as one. One the announced chain (headed: t ends at the announced
-// head) ends before is a contribution the coordinator accepted and left
-// out. Each is proof against it, printed for anyone to check with the key
-// alone.
-func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string, round uint64, headed bool, acceptances []transcript.Acceptance, w io.Writer) error {
+// signed as one. One the announced chain (t ends at the announced head,
+// headed; "" when none was given) ends before is a contribution the
+// coordinator accepted and left out. Each is proof against it, a
+// transcript.ProofError, printed whole for anyone to check with the key
+// (and a LEFT OUT's head against the announcement).
+func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string, round uint64, headed string, acceptances []transcript.Acceptance, w io.Writer) error {
 	for _, a := range acceptances {
 		e := a.Entry
 		switch {
@@ -421,20 +529,22 @@ func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string,
 		case round != 0 && e.Round != round:
 			return fmt.Errorf("-accepted: contribution %d's acceptance is of the run of this phase with drand round %d, not this one, with %d: "+
 				"it says nothing of this chain, unless the organizers announced no run with round %d", e.Index, e.Round, round, e.Round)
-		case int(e.Index) > len(t.Contributions) && !headed:
+		case int(e.Index) > len(t.Contributions) && headed == "":
 			return fmt.Errorf("-accepted: the chain checked ends at contribution %d, before contribution %d: give -head <the head announced>, "+
 				"so that it is the chain announced that is checked", len(t.Contributions), e.Index)
 		case int(e.Index) > len(t.Contributions) && round == 0:
 			return errors.New("-accepted: the chain checked holds no contribution, and no -drand names the round announced: " +
 				"give -drand <the round announced>, which tells this run of the phase from any other")
 		case int(e.Index) > len(t.Contributions):
-			return fmt.Errorf("LEFT OUT: the coordinator signed its acceptance of contribution %d, sha256 %s, and the chain announced ends at "+
-				"contribution %d: it accepted a contribution and left it out. Publish the acceptance, which anyone can check with its key:\n%s",
-				e.Index, e.SHA256, len(t.Contributions), a.Line())
+			var last *transcript.Entry
+			if n := len(t.Contributions); n > 0 {
+				last = &t.Contributions[n-1]
+			}
+			return transcript.LeftOut(key, a, headed, len(t.Contributions), last)
 		case transcript.Equivocation(key, phase, e, t.Contributions[e.Index-1]):
-			return fmt.Errorf("EQUIVOCATION: the coordinator signed two contributions as number %d of this run of the phase, the one accepted "+
-				"and the one in the chain checked; publish both, which anyone can check with its key:\n%s",
-				e.Index, transcript.Evidence(phase, e, t.Contributions[e.Index-1]))
+			proof := transcript.Equivocated(key, phase, e, t.Contributions[e.Index-1], "the one accepted and the one in the chain checked")
+			proof.Proof.Head, proof.Proof.Length = headed, len(t.Contributions)
+			return proof
 		case !transcript.SameEntry(e, t.Contributions[e.Index-1]):
 			return fmt.Errorf("-accepted: the chain checked holds another contribution %d than the one accepted:\n%s",
 				e.Index, transcript.Evidence(phase, e, t.Contributions[e.Index-1]))

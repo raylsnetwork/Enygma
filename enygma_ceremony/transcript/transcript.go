@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -166,10 +167,13 @@ func Load(dir string) (Transcript, error) {
 		if err != nil {
 			return Transcript{}, fmt.Errorf("state %d's entry: %w", i, err)
 		}
-		t.Contributions = append(t.Contributions, e)
-		if err := t.check(); err != nil {
+		// Each entry checked once, on top of the one before it: linear in
+		// the chain, where checking the chain whole at each was quadratic
+		// (the remediation review, other table).
+		if err := checkEntry(int(i), t.Latest(), e); err != nil {
 			return Transcript{}, fmt.Errorf("%s.json: %w", Path(dir, i), err)
 		}
+		t.Contributions = append(t.Contributions, e)
 	}
 }
 
@@ -204,16 +208,25 @@ func (t Transcript) check() error {
 	}
 	prev := t.Start
 	for i, e := range t.Contributions {
-		if e.Index != uint32(i+1) || e.Prev != prev {
-			return fmt.Errorf("entry %d is not contribution %d on top of %s", i+1, i+1, prev)
-		}
-		if !isSHA256(e.SHA256) {
-			return fmt.Errorf("contribution %d's sha256 is %q", e.Index, e.SHA256)
-		}
-		if err := checkName(e.Participant); err != nil {
-			return fmt.Errorf("contribution %d: %w", e.Index, err)
+		if err := checkEntry(i+1, prev, e); err != nil {
+			return err
 		}
 		prev = e.SHA256
+	}
+	return nil
+}
+
+// checkEntry checks that e is contribution i on top of the state of sha256
+// prev, with a sha256 and a name fit to show.
+func checkEntry(i int, prev string, e Entry) error {
+	if e.Index != uint32(i) || e.Prev != prev {
+		return fmt.Errorf("entry %d is not contribution %d on top of %s", i, i, prev)
+	}
+	if !isSHA256(e.SHA256) {
+		return fmt.Errorf("contribution %d's sha256 is %q", e.Index, e.SHA256)
+	}
+	if err := checkName(e.Participant); err != nil {
+		return fmt.Errorf("contribution %d: %w", e.Index, err)
 	}
 	return nil
 }
@@ -419,9 +432,12 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 		t   Transcript
 		err error
 	)
+	// A static copy's entries come one file each: charged to the budget as
+	// they arrive, as the states are (the remediation review, other table).
+	budget := opt.MaxBytes
 	if opt.Static {
 		stateURL = func(i int) string { return fmt.Sprintf("%s/state-%d", url, i) }
-		t, err = fetchStatic(ctx, client, url)
+		t, err = fetchStatic(ctx, client, url, &budget)
 	} else {
 		t, err = fetchTranscript(ctx, client, url+"/v1/transcript")
 	}
@@ -432,39 +448,67 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 		return t, err
 	}
 	// Nothing is written before what dir holds is compared with what is
-	// served: a fetch it then refuses has changed nothing.
-	budget := opt.MaxBytes
+	// served, but for the start, staged beside it at a name of its own
+	// when only state-0 names it: a fetch it then refuses has changed
+	// nothing.
 	downloaded := "" // state-0, when it was downloaded to learn its sha256
 	if t.Start == "" {
 		// A static copy of a phase with no contributions names its start
-		// nowhere but in state-0: downloaded as any state is, beside it,
-		// it is what state-0 has.
-		downloaded = filepath.Join(dir, ".start")
+		// nowhere but in state-0: downloaded as any state is, beside it at
+		// a name of its own (no file there is touched), it is what state-0
+		// has.
+		f, err := os.CreateTemp(dir, ".start-")
+		if err != nil {
+			return t, err
+		}
+		downloaded = f.Name()
+		defer func() { _ = os.Remove(downloaded) }() // gone already, once in place
+		if err := f.Close(); err != nil {
+			return t, err
+		}
 		start, n, err := download(ctx, client, stateURL(0), dir, downloaded, "", min(opt.MaxState, budget))
 		if err != nil {
 			return t, fmt.Errorf("state 0: %w", err)
 		}
-		defer func() { _ = os.Remove(downloaded) }() // gone already, once in place
 		budget -= n
 		t.Start = start
 	}
-	from, why, err := contradicted(dir, t)
+	// The phase the signatures name, from dir's state-0, when an entry is
+	// compared: the start served, as contradicted found it the same before
+	// it compares any entry ("" when it cannot be read, which no signature
+	// names).
+	phase := sync.OnceValue(func() string {
+		start, err := ceremony.Inspect(Path(dir, 0))
+		if err != nil {
+			return ""
+		}
+		return Phase(start)
+	})
+	from, why, repair, err := contradicted(dir, t, opt.Key, phase)
 	if err != nil {
 		return t, err
 	}
-	if why != "" && opt.Key != nil && from >= 1 && int(from) <= len(t.Contributions) {
+	if why != "" && opt.Key != nil && from >= 1 {
 		// Two signed entries for one place: proof against the host, which no
-		// -sync replaces (ADR 0009).
-		start, ierr := ceremony.Inspect(Path(dir, 0)) // the start served: contradicted found it the same, from 1 on
-		saved, err := savedEntry(dir, from)
-		if phase := Phase(start); ierr == nil && err == nil && saved != nil && Equivocation(opt.Key, phase, *saved, t.Contributions[from-1]) {
-			return t, fmt.Errorf("EQUIVOCATION: the coordinator signed two contributions as number %d of this run of the phase, "+
-				"the one this directory holds and the one now served; publish both, which anyone can check with its key:\n%s",
-				from, Evidence(phase, *saved, t.Contributions[from-1]))
+		// -sync replaces (ADR 0009). Every place both hold is looked at, not
+		// only the first that differs, before anything is written.
+		for i := from; int(i) <= len(t.Contributions); i++ {
+			saved, err := savedEntry(dir, i)
+			if err != nil {
+				continue // no evidence: -sync moves it aside, as anything from the first difference on
+			}
+			if served := t.Contributions[i-1]; saved != nil && Equivocation(opt.Key, phase(), *saved, served) {
+				pe := Equivocated(opt.Key, phase(), *saved, served, "the one this directory holds and the one now served")
+				pe.Proof.Length = len(t.Contributions)
+				return t, pe
+			}
 		}
 	}
 	if why != "" {
-		if !opt.Sync {
+		switch {
+		case !opt.Sync && repair:
+			return t, errors.New(why + ": -sync replaces it with the entry served, keeping yours aside")
+		case !opt.Sync:
 			return t, errors.New(why + ": keep this copy, which is evidence of what was served before; " +
 				"check into an empty directory (or -sync to replace it, keeping what it replaces)")
 		}
@@ -518,9 +562,11 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 
 // contradicted compares dir with t, writing nothing. It returns the first
 // index from which dir holds something t contradicts (a state of another
-// sha256, an entry that says otherwise, or states past t's end), and why;
-// why is "" when dir holds nothing t contradicts.
-func contradicted(dir string, t Transcript) (uint32, string, error) {
+// sha256, an entry that says otherwise, or, with key, one not signed with
+// it where t's is, as contribution of phase, which repair reports: the
+// copy's fault, not the host's; or states past t's end), and why; why is
+// "" when dir holds nothing t contradicts.
+func contradicted(dir string, t Transcript, key ed25519.PublicKey, phase func() string) (from uint32, why string, repair bool, err error) {
 	for i := range len(t.Contributions) + 1 {
 		hash := t.Start
 		if i > 0 {
@@ -528,27 +574,36 @@ func contradicted(dir string, t Transcript) (uint32, string, error) {
 		}
 		have, err := existing(Path(dir, uint32(i)))
 		if err != nil {
-			return 0, "", err
+			return 0, "", false, err
 		}
 		switch {
 		case have == "" || have == hash:
 		case i == 0:
-			return 0, fmt.Sprintf("%s holds another phase: its state-0 has sha256 %s, the one served %s", dir, have, hash), nil
+			return 0, fmt.Sprintf("%s holds another phase: its state-0 has sha256 %s, the one served %s", dir, have, hash), false, nil
 		default:
 			return uint32(i), fmt.Sprintf("the host now serves a different contribution %d (sha256 %s) on top of the same chain as your copy, "+
-				"which holds sha256 %s there: it has changed its story", i, hash, have), nil
+				"which holds sha256 %s there: it has changed its story", i, hash, have), false, nil
 		}
 		if i == 0 {
 			continue
 		}
 		saved, err := savedEntry(dir, uint32(i))
 		if err != nil {
-			return 0, "", err
+			return 0, "", false, err
 		}
 		if saved != nil && !SameEntry(*saved, t.Contributions[i-1]) {
 			return uint32(i), fmt.Sprintf("the host now serves contribution %d's entry otherwise than your copy holds it "+
 				"(by %q at %s, where your copy says by %q at %s): it has rewritten its record", i,
-				t.Contributions[i-1].Participant, t.Contributions[i-1].At.Format(time.RFC3339), saved.Participant, saved.At.Format(time.RFC3339)), nil
+				t.Contributions[i-1].Participant, t.Contributions[i-1].At.Format(time.RFC3339), saved.Participant, saved.At.Format(time.RFC3339)), false, nil
+		}
+		// The same entry, its signature damaged or gone in the copy:
+		// -sync replaces it, keeping it aside (the remediation review,
+		// other table), where before no fetch could, and every verify with
+		// the key refused the copy. (One saved before the coordinator
+		// signed has no round, so is another entry, above.)
+		if saved != nil && key != nil && saved.CheckSig(key, phase()) != nil && t.Contributions[i-1].CheckSig(key, phase()) == nil {
+			return uint32(i), fmt.Sprintf("your copy holds contribution %d's entry not signed with the key, where the host serves it "+
+				"signed", i), true, nil
 		}
 	}
 	end := uint32(len(t.Contributions))
@@ -556,12 +611,12 @@ func contradicted(dir string, t Transcript) (uint32, string, error) {
 		switch _, err := os.Lstat(path); {
 		case err == nil:
 			return end + 1, fmt.Sprintf("your copy holds contribution %d, past the end of what the host now serves (%d contributions): "+
-				"it has dropped contributions it served before", end+1, end), nil
+				"it has dropped contributions it served before", end+1, end), false, nil
 		case !errors.Is(err, os.ErrNotExist):
-			return 0, "", err
+			return 0, "", false, err
 		}
 	}
-	return 0, "", nil
+	return 0, "", false, nil
 }
 
 // savedEntry reads state i's entry in dir: nil when there is none, and one
@@ -639,9 +694,10 @@ func fetchTranscript(ctx context.Context, client *http.Client, url string) (Tran
 
 // fetchStatic reads the transcript of a phase directory published at url:
 // its entries, state-<i>.json from 1 until one is not there (404 or 403), at
-// most entryCap, and the start's sha256 from the first entry; "" when there
-// is none, for Fetch to take from state-0 itself.
-func fetchStatic(ctx context.Context, client *http.Client, url string) (Transcript, error) {
+// most entryCap, each charged to budget as it arrives and checked to follow
+// the one before it, and the start's sha256 from the first entry; "" when
+// there is none, for Fetch to take from state-0 itself.
+func fetchStatic(ctx context.Context, client *http.Client, url string, budget *int64) (Transcript, error) {
 	t := Transcript{Contributions: []Entry{}}
 	for i := 1; ; i++ {
 		body, err := get(ctx, client, fmt.Sprintf("%s/state-%d.json", url, i))
@@ -656,18 +712,29 @@ func fetchStatic(ctx context.Context, client *http.Client, url string) (Transcri
 			return t, fmt.Errorf("more than %d entries", entryCap)
 		}
 		var e Entry
-		err = json.NewDecoder(io.LimitReader(body, 1<<16)).Decode(&e)
+		limit := min(1<<16, *budget)
+		r := &io.LimitedReader{R: body, N: limit}
+		err = json.NewDecoder(r).Decode(&e)
 		body.Close()
-		if err != nil {
+		*budget -= limit - r.N
+		switch {
+		case (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && r.N == 0 && limit < 1<<16:
+			return t, fmt.Errorf("state-%d.json: more than is left to download (-max-bytes)", i)
+		case err != nil:
 			return t, fmt.Errorf("state-%d.json: %w", i, err)
+		}
+		if i == 1 {
+			if !isSHA256(e.Prev) {
+				return t, fmt.Errorf("the start's sha256 is %q", e.Prev)
+			}
+			t.Start = e.Prev
+		}
+		if err := checkEntry(i, t.Latest(), e); err != nil {
+			return t, err
 		}
 		t.Contributions = append(t.Contributions, e)
 	}
-	if len(t.Contributions) == 0 {
-		return t, nil
-	}
-	t.Start = t.Contributions[0].Prev
-	return t, t.check()
+	return t, nil
 }
 
 // errNotThere is a host answering 404, or 403 as object storage does: it

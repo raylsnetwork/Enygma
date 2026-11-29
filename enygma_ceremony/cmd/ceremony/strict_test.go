@@ -286,3 +286,19 @@ func TestCloseAdvice(t *testing.T) {
 		}
 	}
 }
+
+// TestPublicAddress: evidence names the address it was downloaded from
+// without the credentials it may carry (the remediation review, §4).
+func TestPublicAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://bot:token@mirror.example/phase1": "https://mirror.example/phase1",
+		"https://bot@mirror.example/phase1":       "https://mirror.example/phase1",
+		"https://mirror.example/phase1":           "https://mirror.example/phase1",
+		"bot:token@mirror.example/phase1":         "mirror.example/phase1",
+		"":                                        "",
+	} {
+		if got := publicAddress(in); got != want {
+			t.Errorf("publicAddress(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

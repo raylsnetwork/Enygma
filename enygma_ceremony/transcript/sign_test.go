@@ -1,9 +1,12 @@
 package transcript
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"enygma_ceremony/ceremony"
+	"enygma_ceremony/internal/termsafe"
 )
 
 // TestSignature: a signature covers every field of the entry and the phase,
@@ -199,5 +203,146 @@ func TestEquivocation(t *testing.T) {
 	tr.Contributions[1] = Sign(key, phase, Entry{Index: 2, Participant: "c", Identity: "open:c", SHA256: strings.Repeat("22", 32), Prev: a.SHA256, At: a.At, Round: 7})
 	if round, err := CheckSigned(tr, pub, phase); err != nil || round != 7 {
 		t.Errorf("CheckSigned of a chain signed for one round: %d, %v", round, err)
+	}
+}
+
+// TestProof (the remediation review, §4): evidence of equivocation, a
+// Phase 2's longer than the 1,000 runes an error line is cut to, with a
+// name holding a joiner that a terminal-safe writer drops, comes through
+// that writer whole, as one line of JSON, and anyone checks it with the key
+// alone; evidence that does not prove its verdict is refused.
+func TestProof(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := ceremony.Info{Kind: ceremony.KindPhase2, Ceremony: "enygma_retail_payments"}
+	for i := range 12 {
+		info.Circuits = append(info.Circuits, fmt.Sprintf("Circuit%d", i))
+		info.R1CS = append(info.R1CS, [32]byte{byte(i)})
+	}
+	phase := Phase(info)
+	e := Entry{Index: 3, Participant: "ada \U0001F469\u200d\U0001F4BB", Identity: "github:1", SHA256: strings.Repeat("11", 32),
+		Prev: strings.Repeat("00", 32), At: time.Unix(3, 0).UTC(), Round: 7}
+	a := Sign(key, phase, e)
+	e.SHA256, e.Participant = strings.Repeat("22", 32), "mallory"
+	b := Sign(key, phase, e)
+	proof := Equivocated(pub, phase, a, b, "these two")
+	line := proof.Proof.Line()
+	if n := len([]rune(line)); n <= 1000 {
+		t.Fatalf("the evidence is %d runes, want more than an error line's 1,000", n)
+	}
+	for _, r := range line {
+		if r < 0x20 || r >= 0x7f {
+			t.Fatalf("the evidence holds %U, not printable ASCII", r)
+		}
+	}
+	var printed bytes.Buffer
+	if _, err := termsafe.NewWriter(&printed).Write([]byte(line + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	back, err := ReadProof(&printed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proven, err := back.Check(pub); err != nil || !strings.HasPrefix(proven, "PROVEN") {
+		t.Fatalf("the evidence, through a terminal-safe writer: %q, %v", proven, err)
+	}
+	// An acceptance's line comes through it whole too.
+	printed.Reset()
+	if _, err := termsafe.NewWriter(&printed).Write([]byte(Acceptance{Phase: phase, Entry: a}.Line())); err != nil {
+		t.Fatal(err)
+	}
+	if acc, err := ReadAcceptance(printed.String()); err != nil || acc.Entry.CheckSig(pub, acc.Phase) != nil || acc.Entry.Participant != a.Participant {
+		t.Fatalf("an acceptance, through a terminal-safe writer: %+v, %v", acc, err)
+	}
+
+	// LEFT OUT: the coordinator's signed entry at the head binds the
+	// chain's length to it; without one, a chain of none.
+	head := Sign(key, phase, Entry{Index: 2, Participant: "bob", Identity: "open:b", SHA256: strings.Repeat("33", 32), Prev: strings.Repeat("44", 32),
+		At: time.Unix(2, 0).UTC(), Round: 7})
+	left := LeftOut(pub, Acceptance{Phase: phase, Entry: a}, head.SHA256, 2, &head).Proof
+	if proven, err := left.Check(pub); err != nil || !strings.Contains(proven, "the chain announced ends at contribution 2") {
+		t.Fatalf("LEFT OUT: %q, %v", proven, err)
+	}
+	first := a
+	first.Index, first.Prev = 1, strings.Repeat("55", 32)
+	first = Sign(key, phase, first)
+	if proven, err := LeftOut(pub, Acceptance{Phase: phase, Entry: first}, first.Prev, 0, nil).Proof.Check(pub); err != nil ||
+		!strings.Contains(proven, "the start of the run") {
+		t.Fatalf("LEFT OUT of contribution 1 from a chain of none: %q, %v", proven, err)
+	}
+	if proven, err := LeftOut(pub, Acceptance{Phase: phase, Entry: a}, first.Prev, 0, nil).Proof.Check(pub); err == nil ||
+		!strings.Contains(err.Error(), "this is of contribution 3") {
+		t.Fatalf("LEFT OUT of contribution 3 from a chain of none, which nothing signed binds: %q, %v, want it refused", proven, err)
+	}
+	otherHead := head
+	otherHead.Round = 8
+	otherHead = Sign(key, phase, otherHead)
+	// A head entry, signed, at the contribution's own place: the chain
+	// holds it.
+	holding := head
+	holding.Index, holding.SHA256 = 3, strings.Repeat("77", 32)
+	holding = Sign(key, phase, holding)
+	other, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		what  string
+		edit  func(p *Proof)
+		key   ed25519.PublicKey
+		proof Proof
+	}{
+		{"another key", nil, other, proof.Proof},
+		{"named for another key", func(p *Proof) { p.Key = hex.EncodeToString(other) }, pub, proof.Proof},
+		{"a record changed", func(p *Proof) { p.Records[1].Entry.Participant = "bob" }, pub, proof.Proof},
+		{"one entry twice", func(p *Proof) { p.Records[1] = p.Records[0] }, pub, proof.Proof},
+		{"one record", func(p *Proof) { p.Records = p.Records[:1] }, pub, proof.Proof},
+		{"a record of another round", func(p *Proof) { p.Round++ }, pub, proof.Proof},
+		{"named for another phase", func(p *Proof) { p.Phase = Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8}) }, pub, proof.Proof},
+		{"another verdict", func(p *Proof) { p.Verdict = "GUILTY" }, pub, proof.Proof},
+		{"a head holding the contribution", func(p *Proof) { p.Length = 3 }, pub, left},
+		{"no head", func(p *Proof) { p.Head = "" }, pub, left},
+		{"a shorter chain than the head's entry says", func(p *Proof) { p.Length = 1 }, pub, left},
+		{"another head than the head's entry", func(p *Proof) { p.Head = strings.Repeat("66", 32) }, pub, left},
+		{"no head entry", func(p *Proof) { p.HeadEntry = nil }, pub, left},
+		{"a head entry of another run", func(p *Proof) { p.HeadEntry = &otherHead }, pub, left},
+		{"a head entry not signed", func(p *Proof) { h := *p.HeadEntry; h.Participant = "eve"; p.HeadEntry = &h }, pub, left},
+		{"a head entry for a chain of none", func(p *Proof) { p.Length = 0 }, pub, left},
+		{"two records", func(p *Proof) { p.Records = append(p.Records, p.Records[0]) }, pub, left},
+		{"a length below none", func(p *Proof) { p.Length, p.HeadEntry = -1, nil }, pub, left},
+		{"a chain holding the contribution, its head signed", func(p *Proof) { p.Length, p.Head, p.HeadEntry = 3, holding.SHA256, &holding }, pub, left},
+		{"no head, for a chain of none", func(p *Proof) { p.Length, p.Head, p.HeadEntry = 0, "", nil }, pub, left},
+		{"a length below none, of contribution 1 on top of the head", func(p *Proof) {
+			p.Records, p.Index, p.Length, p.Head, p.HeadEntry = []Acceptance{{Phase: phase, Entry: first}}, 1, -1, first.Prev, nil
+		}, pub, left},
+		{"contribution 1 on top of another than the head", func(p *Proof) {
+			p.Records, p.Index, p.Length, p.Head, p.HeadEntry = []Acceptance{{Phase: phase, Entry: first}}, 1, 0, strings.Repeat("66", 32), nil
+		}, pub, left},
+	} {
+		p := c.proof
+		p.Records = append([]Acceptance(nil), p.Records...)
+		if c.edit != nil {
+			c.edit(&p)
+		}
+		if proven, err := p.Check(c.key); err == nil {
+			t.Errorf("%s: %q, want it refused", c.what, proven)
+		}
+	}
+	for _, c := range []struct{ what, data string }{
+		{"a field no evidence has", strings.Replace(line, `{"verdict"`, `{"x":1,"verdict"`, 1)},
+		{"two documents", line + line},
+		{"too much", line + strings.Repeat(" ", MaxProof)},
+	} {
+		if _, err := ReadProof(strings.NewReader(c.data)); err == nil {
+			t.Errorf("ReadProof of %s: taken", c.what)
+		}
+	}
+	if _, err := ReadProof(strings.NewReader("\xff\xfe" + line)); err == nil || !strings.Contains(err.Error(), "UTF-16") {
+		t.Errorf("ReadProof of evidence saved as UTF-16: %v, want it named", err)
+	}
+	if hex.EncodeToString(pub) != proof.Proof.Key {
+		t.Errorf("the evidence names the key %s, not %x", proof.Proof.Key, []byte(pub))
 	}
 }

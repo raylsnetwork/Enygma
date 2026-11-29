@@ -165,7 +165,13 @@ with a new round.
    with the key announced, for the round announced (a program built for the key takes it as
    `-key`'s default). Contributors do the same
    for their own, adding `-accepted <the acceptance their program printed>`: if their contribution
-   is not there, it prints the coordinator's signed proof of what it did.
+   is not there, it prints the coordinator's signed proof of what it did, whole, as one line of
+   JSON (`-evidence FILE` saves it too). Publish it as it is; anyone checks it with
+   `ceremony check-evidence -key <the announced key> FILE`, and a LEFT OUT's head against the
+   announcement. Should `verify` say check-evidence cannot prove it alone (a contribution after
+   the first, left out of a chain announced with none), publish it with the head announced:
+   others check the chain at that head themselves, with the `verify` command check-evidence
+   prints.
 5. Compare the deployed keys, on the protocols' servers and in the verifier contracts, with the
    seal records.
 
