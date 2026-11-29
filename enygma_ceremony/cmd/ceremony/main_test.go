@@ -193,6 +193,22 @@ func TestBeacon(t *testing.T) {
 	if want := "drand quicknet round 34444813, out at 2026-12-01T15:10:03Z"; code != 0 || !strings.Contains(stdout, want) {
 		t.Fatalf("beacon -close-at: exit %d\n%s%s\nwant %q", code, stdout, stderr, want)
 	}
+	// -when says when a round comes out, or came out, as a verifier checks a
+	// head was announced before it (the runbook).
+	for round, want := range map[string]string{
+		"1":          "drand quicknet round 1 came out at 2023-08-23T15:09:27Z",
+		"3000000000": "drand quicknet round 3000000000 comes out at 2308-11-04T07:09:24Z",
+	} {
+		if code, stdout, stderr := runCommand("beacon", "-when", round); code != 0 || !strings.Contains(stdout, want) {
+			t.Fatalf("beacon -when %s: exit %d, want %q\n%s%s", round, code, want, stdout, stderr)
+		}
+	}
+	if code, stdout, stderr := runCommand("beacon", "-when", "34444813", "-round", "34444813"); code != 2 {
+		t.Fatalf("beacon -when -round: exit %d, want 2\n%s%s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runCommand("beacon", "-when", "34444813", "-turn", "5m"); code != 2 {
+		t.Fatalf("beacon -when -turn: exit %d, want 2\n%s%s", code, stdout, stderr)
+	}
 	// A zero -turn is no turn to beacon, but 60 minutes to coordinate (audit I13).
 	if code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "0"); code != 2 {
 		t.Fatalf("beacon -turn 0: exit %d, want 2\n%s%s", code, stdout, stderr)

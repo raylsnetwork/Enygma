@@ -53,8 +53,8 @@ coordinator
                                           add a lined-up contributor's contribution, made by hand on
                                           the latest state, to a phase no coordinator is serving
   signing-key -out FILE                   make the key the coordinator signs acceptances with
-  beacon      -close-at TIME [-turn D] | -round N
-                                          the drand round to announce for a close, or round N's beacon
+  beacon      -close-at TIME [-turn D] | -round N | -when N
+                                          the drand round to announce for a close, round N's beacon, or when N comes out
   phase1-seal -head SHA256 -include SHA256,... -transcript DIR [-key KEY] BEACON -out SRS
                                           replay Phase 1 up to the announced head, apply the beacon,
                                           write the SRS and its record

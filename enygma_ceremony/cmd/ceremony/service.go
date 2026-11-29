@@ -703,7 +703,7 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 func selfDescription() string {
 	v := coordinator.Version()
 	if v == "" {
-		v = "unknown (no commit stamped: go run, -buildvcs=false, or outside a git clone; build it with go build in a clone of the commit announced, as the release's notes say, to compare it)"
+		v = "unknown (no commit stamped: go run, -buildvcs=false, or outside a git clone; build it with go build in a clone of the commit announced, as the release's COMMANDS.txt says, to compare it)"
 	}
 	s := "This program: commit " + v
 	if h, err := selfHash(); err == nil { // the file a contribution's child is started from, checked against it then
@@ -1266,11 +1266,32 @@ func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 	closeAt := fs.String("close-at", "", "when the phase closes, RFC 3339 (2026-12-01T15:00:00Z): print the drand round to announce for it")
 	turn := fs.Duration("turn", 60*time.Minute, "the phase's -turn, more than zero: the last turn handed out may run this long past the close")
 	round := fs.Uint64("round", 0, "a drand round: fetch it, check its signature, and print its randomness as the beacon")
+	when := fs.Uint64("when", 0, "a drand round: print when it comes out (or came out), fetching nothing; a head announced after it binds nothing")
 	return func(args []string, w io.Writer) error {
 		// A zero -turn is coordinate's default of 60 minutes, not none: a
 		// round for no turn at all would come out during the last (audit I13).
-		if (*closeAt == "") == (*round == 0) || len(args) != 0 || *closeAt != "" && (*turn <= 0 || *turn > coordinator.MaxTurn) {
-			return fmt.Errorf("%w: beacon takes -close-at (and a -turn of more than zero, at most %s), or -round", errUsage, coordinator.MaxTurn)
+		given := 0
+		for _, g := range []bool{*closeAt != "", *round != 0, *when != 0} {
+			if g {
+				given++
+			}
+		}
+		turnGiven := false
+		fs.Visit(func(f *flag.Flag) { turnGiven = turnGiven || f.Name == "turn" })
+		if given != 1 || len(args) != 0 || *closeAt != "" && (*turn <= 0 || *turn > coordinator.MaxTurn) || *closeAt == "" && turnGiven {
+			return fmt.Errorf("%w: beacon takes -close-at (and a -turn of more than zero, at most %s), -round or -when (with no -turn)", errUsage, coordinator.MaxTurn)
+		}
+		if *when != 0 {
+			out, err := drand.Time(*when)
+			if err != nil {
+				return err
+			}
+			comes := "comes"
+			if !time.Now().Before(out) {
+				comes = "came"
+			}
+			fmt.Fprintf(w, "drand quicknet round %d %s out at %s\n", *when, comes, out.UTC().Format(time.RFC3339))
+			return nil
 		}
 		if *closeAt != "" {
 			t, err := time.Parse(time.RFC3339, *closeAt)

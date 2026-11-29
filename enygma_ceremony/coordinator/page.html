@@ -133,6 +133,7 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
       <pre id="phase2-srs" hidden></pre>
     </div>
   </div>
+  <pre id="signing" hidden></pre>
   <p class="why">Each contribution mixes fresh randomness from a participant's computer into the keys, and that
     randomness is then thrown away. The keys are secure as long as one participant in each phase was honest and
     ran a program this server did not give them. That can be you.</p>
@@ -155,12 +156,16 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
     <ol class="how">
       <li id="release-step">Open the ceremony's release on GitHub. Take the link from the ceremony's announcement or
         the repository, rather than from this page alone.</li>
-      <li>In a terminal (PowerShell on Windows), run the release's first command for your system: it downloads the
-        program and checks its sha256 against the release. Compare that sha256 with the ceremony's announcement (the
-        release's notes can be edited; the announcement is what counts), then run the second command. It waits for
-        your turn by itself; leave it running until it says you are done, then publish the receipt it prints.</li>
-      <li>Or build it from source, at the commit the announcement names (not the tag's name, which can be moved), and
-        compare the commit it prints with the announcement (the release's notes give the Windows commands):
+      <li>Download the release's <code>COMMANDS.txt</code> and check its sha256 against the one the ceremony's
+        announcement gives: the release's notes can be edited, and hold no commands; the announcement is what counts.
+        Then, in a terminal (PowerShell on Windows), run its first command for your system: it downloads the program
+        and checks its sha256 against the release. Compare that sha256 with the announcement too, then run the second
+        command. It waits for your turn by itself; leave it running until it says you are done, then publish the
+        receipt it prints.</li>
+      <li>Or build it from source, at the commit the announcement names (not the tag's name, which can be moved),
+        passing it the signing key, the app's client ID for a GitHub sign-in, and the SRS's sha256 for a Phase 2, as
+        the announcement names them (this page fills in none; leave out what the announcement does not name), and
+        compare the commit it prints with the announcement (<code>COMMANDS.txt</code> gives the Windows commands):
         <pre id="source"></pre></li>
     </ol>
   </div>
@@ -180,7 +185,8 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
         from a copy of this phase published apart from this server, checks that each one builds on the one before it
         and that the chain ends at the head announced at the close, and finds your receipt in it. Your contribution
         counts only in that chain. Asking this server would only tell you what it says, which it can say to you
-        alone.</p>
+        alone. Fill in each value from the announcement; leave out <code>-key</code>, <code>-drand</code> and
+        <code>-accepted</code> only if it names no signing key.</p>
       <pre id="verify"></pre>
     </div>
   </details>
@@ -229,11 +235,27 @@ function renderPhases(s) {
   // Which Phase 1 this Phase 2 builds on: its SRS, as the server says. Its keys are only as sound as that
   // Phase 1, so the values are for comparing with the ceremony's announcement, not for taking on trust.
   const p1 = s.phase1;
-  el("phase2-srs").hidden = one || !s.srs_sha256;
-  text("phase2-srs", one || !s.srs_sha256 ? "" : `Built on the SRS of sha256 ${s.srs_sha256}` +
+  const srs = !one && s.srs_sha256 ? `Built on the SRS of sha256 ${s.srs_sha256}` +
     (p1 ? `,\nthe seal of Phase 1 up to head ${p1.head} (${p1.contributions} contributions), ` +
-      (p1.drand_round ? `with drand round ${p1.drand_round}` : "with a rehearsal's beacon, not drand's") : "") +
-    ".\nCompare them with the ceremony's announcement.");
+      (p1.drand_round ? `with drand round ${p1.drand_round}` : "with a rehearsal's beacon, not drand's") : "") + "." : "";
+  const shown = one ? "" : (srs + circuits(s)).replace(/^\n/, "");
+  el("phase2-srs").hidden = !shown;
+  text("phase2-srs", shown ? shown + "\nCompare them with the ceremony's announcement." : "");
+  // The key this phase's acceptances are signed with, and their round, as the server says: for comparing
+  // with the announcement. The program takes the key from the release, or from -sign-key, never from here.
+  el("signing").hidden = !s.sign_key;
+  text("signing", !s.sign_key ? "" : `This phase's acceptances are signed with the key ${s.sign_key}` +
+    (s.drand_round ? `, for drand round ${s.drand_round}` : "") +
+    ".\nCompare them with the ceremony's announcement: your program takes the key from the release, or from you.");
+}
+
+// circuits lists a Phase 2's circuits, each with its constraint system's sha256, as the server says.
+function circuits(s) {
+  const names = s.circuits || [];
+  if (!names.length) return "";
+  const r1cs = s.r1cs_sha256 || [];
+  return "\nIts circuits, each with its constraint system's sha256:\n" +
+    names.map((c, i) => `  ${c}  ${r1cs[i] || "(none given)"}`).join("\n");
 }
 
 // release splits a GitHub release address into its repository and the directory a clone of it makes.
@@ -256,14 +278,20 @@ function renderHow(s) {
   text("source", (r
     ? `git clone ${r.repo} && cd ${r.dir} && git checkout <the commit announced>\n`
     : `git clone <the repository> && cd <the repository> && git checkout <the commit announced>\n`) +
-    `[ "$(git rev-parse HEAD)" = <the commit announced> ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url ${origin}`);
+    `[ "$(git rev-parse HEAD)" = <the commit announced> ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url ${origin}` +
+    // The pins, as placeholders: what this server says of them is what the announcement checks.
+    // Each shown whatever this server says of its phase or sign-in, which a pin is there to check.
+    ` -sign-key <the key announced> -github-app <the app's client ID, as announced: for a GitHub sign-in>` +
+    ` -srs-sha256 <the SRS's sha256, as announced: for a Phase 2>`);
   // The check that counts (audit H2): the chain that ends at the announced head, from a copy this server
   // does not serve, and the phase announced (I3).
+  // The phase as announced, not as this server names it: verify holds the chain to it.
   const phase = s.phase === "phase 2"
-    ? `-ceremony ${s.ceremony} -srs <the SRS> -srs-sha256 <its sha256, as announced> -r1cs <the circuits' directory>`
-    : `-size ${s.domain}`;
+    ? `-ceremony <the protocol announced> -srs <the SRS> -srs-sha256 <its sha256, as announced> -r1cs <the circuits' directory>`
+    : `-size <the size announced>`;
   text("verify", `ceremony verify -static <this phase's published copy> -dir <a new directory> ` +
-    `-head <the head announced at the close> ${phase} -mine <your receipt>`);
+    `-head <the head announced at the close> ${phase} -mine <your receipt> ` +
+    `-key <the key announced> -drand <the round announced> -accepted <the file holding your acceptance>`);
 }
 
 function renderStatus(s) {

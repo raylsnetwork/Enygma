@@ -48,9 +48,20 @@ its notice or its status: those come from the party the announcement is there to
    ([1. Release the participant program](README.md#1-release-the-participant-program)). The
    reviewers rebuild it from an LF checkout (`make ceremony-dist` at the commit, as `BUILD` in the
    release says) and publish that their `SHA256SUMS` match the release's. Announce the tag, the
-   full commit hash, each program's sha256 and their statements, the coordinator's address, the
-   signing key's public half, and, for GitHub, the app's client ID, name and owner: the program tells participants to compare the
-   address and the app with the announcement.
+   full commit hash, each program's sha256, the sha256 of the release's `COMMANDS.txt` (the build
+   job prints it; check it against the published file: `gh release download <tag> -p COMMANDS.txt
+   --clobber --repo <owner>/<repo>`, then `gh release verify-asset <tag> COMMANDS.txt --repo <owner>/<repo>`,
+   then its sha256), the reviewers' statements and where they publish their results, the
+   coordinator's address, the signing key's public half, and, for GitHub, the app's client ID,
+   name and owner: the program tells participants to compare the address and the app with the
+   announcement, and the README tells them to take their commands only from a `COMMANDS.txt` whose
+   sha256 matches it. The release's notes hold no command: anyone with write access can edit them;
+   its files and tag cannot change once it is published (immutable releases), which `gh release
+   verify <tag>` checks. Then check the organization's audit log (the organization's settings,
+   Logs, Audit log; a repository under a personal account has none, so keep the ceremony's in an
+   organization), filtered to the repository, for changes to its Actions variables, the
+   `CEREMONY_*` ones, since the release, and again at each phase's close: any is announced, with
+   what it changed.
 6. **Trusted contributors.** Line up at least one contributor for Phase 1 and for each protocol's
    Phase 2 whom outsiders trust and who is independent of the operator. Each builds from the
    announced commit (`go build`, not `go run`) or downloads and compares the sha256, contributes
@@ -90,6 +101,8 @@ its notice or its status: those come from the party the announcement is there to
   (write the new file in the same directory and `mv` it over the old, so the coordinator never
   reads half of one), then `systemctl reload` (no restart).
 - Lined-up contributors report when they got their turn, and publish their receipt at once.
+- Watch the organization's audit log for changes to the repository's `CEREMONY_*` variables, and
+  `gh release verify <tag>` the release: neither should change while the ceremony runs.
 
 ## At the close: before announcing the head
 
@@ -149,6 +162,10 @@ with a new round.
 
 ## Independent verifiers, for each phase
 
+The reviewers and verifiers publish their results where the announcement says, each signed in a
+way readers can check (a signed commit or tag in their own repository, say), and participants and
+users look for them there, not on the coordinator's page.
+
 1. Re-export the circuits at the announced commit and compare their R1CS sha256s with the
    announcement.
 2. Reseal Phase 1 yourself, from a static copy, with the announced head, round and close, and
@@ -172,7 +189,16 @@ with a new round.
    the first, left out of a chain announced with none), publish it with the head announced:
    others check the chain at that head themselves, with the `verify` command check-evidence
    prints.
-5. Compare the deployed keys, on the protocols' servers and in the verifier contracts, with the
+5. Check that each phase's head was announced, publicly and with a timestamp you can check (the
+   announcement channel's: a signed tag or commit in a mirror you trust, a post's time), before its
+   beacon round came out (`ceremony beacon -when <the round>` says when it comes out). A head
+   announced after its round binds nothing: the beacon was known as it was chosen. Publish what you
+   found, either way.
+6. Look at each seal record's `sealed_by`, the commit of the program that sealed: it must be the
+   commit announced. A record without one was written by a program that did not know its commit
+   (`go run`, or built outside a clone): where it came from is unknown, so reseal with a program
+   built at the announced commit, and compare.
+7. Compare the deployed keys, on the protocols' servers and in the verifier contracts, with the
    seal records.
 
 ## What the checks do not tell you
