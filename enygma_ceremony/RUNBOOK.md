@@ -101,6 +101,24 @@ its notice or its status: those come from the party the announcement is there to
   (write the new file in the same directory and `mv` it over the old, so the coordinator never
   reads half of one), then `systemctl reload` (no restart).
 - Lined-up contributors report when they got their turn, and publish their receipt at once.
+- Should the log say a contribution is in place but not synced (the page then says the phase is
+  paused), the disk failed after the state was written: the coordinator did not take it, sent its
+  contributor no acceptance, and told them to publish its sha256; it hands out no turn. Announce
+  nothing. See to the disk (the kernel's log), and remount the filesystem, or reboot: a sync that
+  failed once can succeed later without the first write having reached the disk, and only after a
+  remount do the restart's sync, and the check below, read the disk rather than what the kernel
+  holds of it. Then restart the coordinator: it syncs the directory before anything else (and refuses to start while
+  it cannot), takes the state if it is there, and hands out turns again (on a closed phase,
+  interrupt it for the head). The log names the state, its sha256 and its contributor (whose
+  program printed the sha256 and stopped, unless its answer was lost on the way). Check the state
+  is there before you tell them anything: `ceremony verify -dir <phase dir> -entries -head <the
+  latest sha256, the page's "Latest state fingerprint"> -mine <that sha256>`, which says
+  "Contribution N is sha256 …" if it is. If it is, tell them their contribution is in under it; in
+  a GitHub phase, `ceremony join -mine <that sha256>` then gets them the signed acceptance (an open
+  phase registers anew, and one added by hand has no program to ask: for those, the receipt, found
+  in the chain after the close, is what counts). If it is not, the write was lost: tell them their
+  receipt is void, and to join again. Either way, the head is still announced before the beacon round: should the
+  restart come too late for that, the close failed, and the phase is run again.
 - Watch the organization's audit log for changes to the repository's `CEREMONY_*` variables, and
   `gh release verify <tag>` the release: neither should change while the ceremony runs.
 

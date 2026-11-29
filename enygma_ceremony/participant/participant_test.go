@@ -463,6 +463,37 @@ func refusedUploads(t *testing.T, code int) {
 	}
 }
 
+// TestUnconfirmedUploadShowsItsReceipt (the remediation review, §6): an
+// upload the coordinator answers unconfirmed (in place, but not synced)
+// ends the run with its receipt shown, to publish.
+func TestUnconfirmedUploadShowsItsReceipt(t *testing.T) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	real := *p.handler.Load()
+	unconfirmed := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/contribution" {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"unconfirmed","index":1,"sha256":"`+strings.Repeat("ab", 32)+`"}`)
+			return
+		}
+		real.ServeHTTP(w, r)
+	}))
+	p.handler.Store(&unconfirmed)
+	var out syncBuffer
+	c := p.client(t, "alice")
+	c.Out = &out
+	c.pause = func(context.Context, time.Duration) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := c.Run(ctx); !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("Run with its upload unconfirmed: %v, want ErrUnconfirmed", err)
+	}
+	if len(c.made) == 0 || !strings.Contains(out.String(), fmt.Sprintf("Your contribution sha256 %x is in place as number 1", c.made[0].Hash)) ||
+		!strings.Contains(out.String(), "Publish this sha256 now") {
+		t.Fatalf("the receipt shown is not the contribution's, or none is:\n%s", out.String())
+	}
+}
+
 // TestWaitsThroughAStop: a program waiting its turn while the coordinator
 // stops (Ctrl-C, or a systemd stop or restart) keeps waiting, and joins the
 // coordinator started next, rather than take the stop for a closed phase.

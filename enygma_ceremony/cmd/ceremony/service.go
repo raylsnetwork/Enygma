@@ -1061,6 +1061,19 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				fmt.Fprintf(w, "%s checked too near the beacon round to be added, and refused: none is in the transcript. "+
 					"A contributor lined up and refused so is in the phase only if it is run again (append is refused too).\n", were)
 			}
+			if n := c.Unsynced(); n != 0 {
+				// No head to announce: the one on disk ends at a state that
+				// may not survive a crash.
+				fmt.Fprintf(w, "STATE %d WAS PUT IN PLACE BUT NOT SYNCED: it may not survive a crash. Announce nothing: check the filesystem "+
+					"(the kernel's log; remount it), since a sync that failed once can later succeed without the write reaching the disk; "+
+					"then start the coordinator again, which syncs the directory first, and take the head it prints (on a closed phase, "+
+					"when you interrupt it).\n", n)
+				if out, err := drand.Time(c.Round()); c.Round() != 0 && err == nil {
+					fmt.Fprintf(w, "The head is still to be announced before drand round %d comes out, at %s: should it not be, the close "+
+						"failed, and the phase is run again.\n", c.Round(), out.UTC().Format(time.RFC3339))
+				}
+				return nil
+			}
 			if cutOff {
 				fmt.Fprintf(w, "A turn was under way at the cut-off, %s before the beacon round: its contribution cannot be added, and is in no "+
 					"transcript (its participant is told so). A contributor lined up and refused so is in the phase only if it is run again.\n",

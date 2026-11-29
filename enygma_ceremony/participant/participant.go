@@ -783,6 +783,15 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	if err != nil {
 		return Result{}, err
 	}
+	if r.Status == coordinator.Unconfirmed {
+		// In place, the coordinator says, but not confirmed to last: no
+		// acceptance. The receipt, in this program's words, at once (the
+		// remediation review, §6).
+		fmt.Fprintf(c.Out, "Your contribution sha256 %x is in place as number %d, but the coordinator could not make sure it survives a "+
+			"crash, so it signed no acceptance. Publish this sha256 now, as your receipt, and check after the close that it is in the "+
+			"chain announced.\n", receipt.Hash, receipt.Index)
+		return Result{}, ErrUnconfirmed
+	}
 	got, err := parseHash(r.SHA256)
 	if err != nil {
 		return Result{}, err
@@ -1158,6 +1167,11 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 	}
 	return req, nil
 }
+
+// ErrUnconfirmed is a contribution the coordinator put in place but could not
+// confirm survives a crash (coordinator.Unconfirmed): the phase is paused
+// until it is started again, and the run ends, its receipt shown.
+var ErrUnconfirmed = errors.New("the coordinator could not confirm your contribution survives a crash, and paused the phase: publish the sha256 shown")
 
 // httpError is an error status from the coordinator.
 type httpError struct {
