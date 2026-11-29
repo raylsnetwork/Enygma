@@ -2198,7 +2198,7 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 		Identity:    string(p.identity),
 		SHA256:      hex.EncodeToString(hash[:]),
 		Prev:        hex.EncodeToString(prev.hash[:]),
-		At:          now.UTC(),
+		At:          s.entryTime(now),
 	})
 	if err := s.commit(tmp, e); errors.Is(err, errUncertain) {
 		// In place, but perhaps not after a crash: not taken in this run.
@@ -2337,7 +2337,7 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 		Identity:    "hand:" + sum[:16],
 		SHA256:      sum,
 		Prev:        hex.EncodeToString(prev.hash[:]),
-		At:          s.cfg.now().UTC(),
+		At:          s.entryTime(s.cfg.now()),
 	})
 	if err := s.commit(tmp, e); err != nil {
 		if errors.Is(err, errUncertain) {
@@ -2463,6 +2463,21 @@ func (s *Server) CutOff() bool {
 	now := s.cfg.now()
 	s.advance(now)
 	return s.turn != nil && s.sealable(now) != nil
+}
+
+// entryTime is the time an entry is stamped with: now, or the entry
+// before's, should the clock have gone back (corrected after a reboot, or
+// the phase moved to another host). The times stay in order, as a seal
+// holds them to be, which a signature makes it too late to mend after
+// (audit L12). s.mu is held.
+func (s *Server) entryTime(now time.Time) time.Time {
+	if n := len(s.entries); n > 0 && now.Before(s.entries[n-1].At) {
+		s.cfg.Log.Printf("WARNING: the clock reads %s, before contribution %d's time, %s: it went back; the next is stamped with that time, "+
+			"and the beacon round's cut-off reads the clock as it is: set it right", now.UTC().Format(time.RFC3339Nano), n,
+			s.entries[n-1].At.UTC().Format(time.RFC3339Nano))
+		return s.entries[n-1].At.UTC()
+	}
+	return now.UTC()
 }
 
 // Unsynced is the state this run put in place but could not sync, and so

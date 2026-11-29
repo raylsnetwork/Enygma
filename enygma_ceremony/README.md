@@ -402,10 +402,18 @@ in:
    turn handed out before the close may run `-turn` past it, and its check takes about a minute,
    so `ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round out after
    the close, a turn and 10 minutes more: 5 to check the last upload, and 5 to announce the head
-   (audit L12). A contribution whose check ends less than 5 minutes before the round is refused,
+   (audit L12). `coordinate -close-at` takes its `-drand` (a rehearsal with no round:
+   `-rehearsal`). A phase ended by hand, with no `-close-at`, has no round announced ahead (an
+   unsigned phase: a signed one has its `-drand`): its round is chosen after its stop, and
+   announced with its head before it comes out, as a round any later binds nothing. A
+   contribution whose check ends less than 5 minutes before the round is refused,
    not added, so the last is committed at least 5 minutes before the beacon, and `coordinate`
    prints the head within a minute of the last turn's end, or of the close, and at the latest at
-   that cut-off. The phase's directory keeps the close, the round and
+   that cut-off. A seal holds the round to be out after the last contribution, by the time its entry
+   names; it refuses a chain whose entries name no time, or times out of order, and `verify` says
+   so first (the coordinator never stamps an entry before the one before it, though its clock go
+   back). The phase's
+   directory keeps the close, the round and
    the turn (`schedule`), which a coordinator started on it again takes where none is given;
    once the phase has a contribution, or has closed, it refuses others (before, a corrected
    schedule replaces the one kept). At its close or stop, `coordinate` says when the round comes
@@ -545,9 +553,11 @@ in:
      storage): the next phase is served at the same address.
    - **Interrupting:** Ctrl-C (or a systemd stop) stops handing out turns early and waits for the
      one under way; a second Ctrl-C stops at once. An interrupted phase is not closed: started
-     again, it carries on. Queued participants are told to keep waiting meanwhile, so to end a
-     phase and tell its participants, close it with `-close-at`: after an interrupt, their programs
-     keep trying to reach the coordinator for 10 minutes before they give up.
+     again, it carries on. Queued participants are told to keep waiting meanwhile, so a phase
+     ends, and tells its participants, at its `-close-at` (given with its `-drand` when it is
+     started: a phase with a contribution keeps its schedule). One stopped for good is ended by
+     hand: announce its head as the runbook's close says; after an interrupt, its participants'
+     programs keep trying to reach the coordinator for 10 minutes before they give up.
    - **Restarts are safe:** the directory is the transcript, and participants' programs join
      again by themselves. The queue, sessions, the hourly registration counts, the turns given
      without a contribution (`-max-turns`) and the contributions counted to each address are in
