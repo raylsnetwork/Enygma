@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/coordinator"
+	"enygma_ceremony/drand"
 	"enygma_ceremony/transcript"
 )
 
@@ -217,6 +219,70 @@ func TestResealHoldsToTheAnnounced(t *testing.T) {
 		code, stdout, stderr := verify(drandSRS, c.extra...)
 		if code != c.code || !strings.Contains(stdout+stderr, c.want) {
 			t.Errorf("verify -phase1 of an SRS sealed with a drand round, %s: exit %d, want %d and %q\n%s%s", c.what, code, c.code, c.want, stdout, stderr)
+		}
+	}
+}
+
+// TestTurnGiven: coordinate passes -turn on only when given, so a phase
+// started again takes the turn it was run with (the remediation review,
+// §3).
+func TestTurnGiven(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want time.Duration
+	}{{nil, 0}, {[]string{"-turn", "30m"}, 30 * time.Minute}, {[]string{"-turn", "60m"}, 60 * time.Minute}} {
+		fs := flag.NewFlagSet("coordinate", flag.ContinueOnError)
+		turn := fs.Duration("turn", 60*time.Minute, "")
+		if err := fs.Parse(c.args); err != nil {
+			t.Fatal(err)
+		}
+		if got := turnGiven(fs, *turn); got != c.want {
+			t.Errorf("turnGiven of %v: %s, want %s", c.args, got, c.want)
+		}
+	}
+}
+
+// TestCloseAdvice: at its close or stop, coordinate says to announce the
+// head before the round, when it comes out and the time left; a stop, that
+// the phase carries on; the round out, that a head announced now binds
+// nothing, and never to announce it (the remediation review, §3).
+func TestCloseAdvice(t *testing.T) {
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	round := func(at time.Time) uint64 {
+		r, err := drand.RoundAt(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	ahead, gone := round(now.Add(10*time.Minute)), round(now.Add(-time.Minute))
+	for _, c := range []struct {
+		what    string
+		round   uint64
+		closed  bool
+		want    []string
+		wantOut bool
+	}{
+		{"closed, no round", 0, true, []string{"Closed after 3 contributions. Announce the head now, before the beacon round is out:"}, false},
+		{"one contribution", 0, true, []string{"Closed after 1 contribution. Announce"}, false},
+		{"stopped, no round", 0, false, []string{"Stopped after 3 contributions. The phase is not closed", "If this stop ends it, announce the head now"}, false},
+		{"closed, the round to come", ahead, true, []string{"Closed after 3 contributions. Announce the head now, before drand round", "(in 10m0s)"}, false},
+		{"stopped, the round to come", ahead, false, []string{"carries on", "If this stop ends it, announce the head now, before drand round", "(in 10m0s)"}, false},
+		{"closed, the round out", gone, true, []string{"a head announced now binds nothing", "the close failed"}, true},
+		{"stopped, the round out", gone, false, []string{"Stopped after 3 contributions. The beacon, drand round", "a head announced now binds nothing", "the close failed"}, true},
+	} {
+		n := 3
+		if c.what == "one contribution" {
+			n = 1
+		}
+		got, out := closeAdvice(c.round, c.closed, n, now)
+		for _, want := range c.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q, want %q in it", c.what, got, want)
+			}
+		}
+		if out != c.wantOut || (out && (strings.Contains(strings.ToLower(got), "announce the head now") || strings.Contains(got, "carries on"))) {
+			t.Errorf("%s: out %v, want %v: %q", c.what, out, c.wantOut, got)
 		}
 	}
 }

@@ -363,7 +363,21 @@ in:
    can know it while contributing, or while the last contribution can still be refused. The last
    turn handed out before the close may run `-turn` past it, and its check takes about a minute,
    so `ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round out after
-   the close, a turn and 5 minutes more (audit L12). Announce both, and give the round to
+   the close, a turn and 10 minutes more: 5 to check the last upload, and 5 to announce the head
+   (audit L12). A contribution whose check ends less than 5 minutes before the round is refused,
+   not added, so the last is committed at least 5 minutes before the beacon, and `coordinate`
+   prints the head within a minute of the last turn's end, or of the close, and at the latest at
+   that cut-off. The phase's directory keeps the close, the round and
+   the turn (`schedule`), which a coordinator started on it again takes where none is given;
+   once the phase has a contribution, or has closed, it refuses others (before, a corrected
+   schedule replaces the one kept). At its close or stop, `coordinate` says when the round comes
+   out, or that it is out: a head announced once it is binds nothing, so a phase whose head was
+   not announced before it (a coordinator down at the close, and started only after the round)
+   is a failed close, to run again in a new directory from a new start, with a new round. A
+   large phase, whose check at the close (`verify -entries`) takes minutes, needs a later round
+   than `beacon` names (the runbook's Timing). A round named by an earlier `beacon`, which kept
+   5 minutes past the turn, not 10, is too early: a phase not yet begun names another; one that
+   has contributions is run again, in a new directory. Announce both, and give the round to
    `coordinate` as `-drand`: it refuses one too early, and records it at the close, so the seal
    takes no other. `-turn` is more than zero, in both commands.
 3. Serve it, signing each contribution it accepts with the ceremony's key:
@@ -462,7 +476,10 @@ in:
      answers read-only for 30 s more when a turn was under way or a contribution just accepted
      (the last contributor's program reads the transcript back),
      prints the transcript's **head** (the last contribution's sha256) and the seal command, and
-     exits. First find every contributor you lined up for the phase in this chain: `ceremony verify
+     exits. A turn still under way at the cut-off, 5 minutes before the beacon round, adds
+     nothing: the head is printed then, and `coordinate` serves on, with no read-only 30 s, only
+     until the turn ends and its participant is told their contribution was refused. First find
+     every contributor you lined up for the phase in this chain: `ceremony verify
      -dir <dir> -entries -head <head> -size <n> -key <the key> -drand <R> -mine <their published
      receipts>` (a Phase 2:
      `-ceremony <protocol>` for `-size`) checks the entries make a chain to the head and each state

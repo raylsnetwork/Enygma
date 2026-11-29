@@ -122,3 +122,40 @@ func TestCheckDirRefuses(t *testing.T) {
 		t.Fatalf("CheckDir, refusing, left %v behind, %v", entries, err)
 	}
 }
+
+// TestWriteFile: WriteFile writes a file whole, readable by anyone, over the
+// one there, and leaves nothing beside it; in a directory that is not there,
+// it fails.
+func TestWriteFile(t *testing.T) {
+	dir := t.TempDir()
+	for _, data := range []string{"first\n", "second, longer\n"} {
+		if err := WriteFile(dir, "f", []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "f"))
+		if err != nil || string(got) != data {
+			t.Fatalf("f holds %q (%v), want %q", got, err, data)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("the directory holds %v (%v), want f alone", entries, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "f")); err != nil || fi.Mode().Perm()&0o044 != 0o044 {
+		t.Fatalf("f is not readable by anyone: %v %v", fi.Mode(), err)
+	}
+	if err := WriteFile(filepath.Join(dir, "none"), "f", nil); err == nil {
+		t.Fatal("WriteFile into a directory that is not there: no error")
+	}
+	// A rename that fails, over a directory, leaves nothing written beside.
+	over := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(over, "f", "in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(over, "f", []byte("x")); err == nil {
+		t.Fatal("WriteFile over a directory: no error")
+	}
+	if entries, err := os.ReadDir(over); err != nil || len(entries) != 1 {
+		t.Fatalf("after a failed WriteFile, the directory holds %v (%v), want f alone", entries, err)
+	}
+}

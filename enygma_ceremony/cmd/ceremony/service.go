@@ -444,6 +444,52 @@ func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string,
 	return nil
 }
 
+// closeAdvice is what coordinate says at a phase's close or stop, before
+// its head: its contributions, and to announce the head before its beacon
+// round, with when it comes out and the time left (a stop: that the phase
+// carries on, and to announce it if the stop ends it); or, the round out,
+// that a head announced now binds nothing, and what stands then (the
+// remediation review, §3), out true.
+func closeAdvice(round uint64, closed bool, contributions int, now time.Time) (advice string, out bool) {
+	n := fmt.Sprintf("%d contributions", contributions)
+	if contributions == 1 {
+		n = "1 contribution"
+	}
+	what := "Closed after " + n + "."
+	if !closed {
+		what = "Stopped after " + n + "."
+	}
+	at, err := drand.Time(round)
+	known := round != 0 && err == nil
+	if known && !now.Before(at) {
+		return what + fmt.Sprintf(" The beacon, drand round %d, came out at %s: a head announced now binds nothing. The head below stands "+
+			"only if it was announced before then, at an earlier close or stop of this phase; if it was not, the close failed: announce "+
+			"nothing, seal nothing, and run the phase again, in a new directory from a new start, with a new round.\n",
+			round, at.UTC().Format(time.RFC3339)), true
+	}
+	before := "before the beacon round is out:\n"
+	if known {
+		before = fmt.Sprintf("before drand round %d, the phase's beacon, comes out at %s (in %s):\n", round, at.UTC().Format(time.RFC3339),
+			at.Sub(now).Round(time.Second))
+	}
+	if closed {
+		return what + " Announce the head now, " + before, false
+	}
+	return what + " The phase is not closed: started again, it carries on.\nIf this stop ends it, announce the head now, " + before, false
+}
+
+// turnGiven is -turn as given to coordinate, or zero when it was not: a
+// phase started again then takes the turn it was run with (its schedule),
+// or the default.
+func turnGiven(fs *flag.FlagSet, turn time.Duration) time.Duration {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "turn" })
+	if !given {
+		return 0
+	}
+	return turn
+}
+
 // quickFlags are the flags naming the phase that start is the start of, for
 // verify -entries, which reads no SRS: -size, or -ceremony.
 func quickFlags(start ceremony.Info) string {
@@ -587,15 +633,18 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		"Serves it plain HTTP, and takes the address of a request from it as the last it put in X-Forwarded-For; "+
 		"from anywhere else, the connection's address")
 	insecureHTTP := fs.Bool("insecure-http", false, "serve plain HTTP with no TLS in front: for tests and rehearsals on this machine only, since participants' tokens, and the page, travel in clear")
-	turn := fs.Duration("turn", 60*time.Minute, "a participant's time to download, contribute and upload: about 2 minutes at 2^18 on a laptop, room for a slow one")
+	turn := fs.Duration("turn", 60*time.Minute, "a participant's time to download, contribute and upload: about 2 minutes at 2^18 on a laptop, room for a slow one "+
+		"(not given, a phase started again takes the turn it was run with)")
 	turnPresence := fs.Duration("turn-presence", 2*time.Minute, "how long the turn holder's program may go silent before the turn passes on: at least twice -poll, so a program still asking hears of its turn")
 	presence := fs.Duration("presence", 30*time.Second, "how recently a queued participant must have asked to be given the turn")
 	away := fs.Duration("away", 10*time.Minute, "how long a queued participant may go quiet and keep their place")
 	poll := fs.Duration("poll", 5*time.Second, "how often queued participants ask")
 	closeAt := fs.String("close-at", "", "when to stop handing out turns, RFC 3339 (2026-12-01T15:00:00Z); a phase closed at its time stays closed. "+
 		"The last turn may run -turn past it: announce the drand round ceremony beacon -close-at … -turn … names, and give it as -drand")
-	drandRound := fs.Uint64("drand", 0, "with -close-at, the drand quicknet round announced as the beacon: refused unless out after the close, a -turn and "+
-		coordinator.BeaconMargin.String()+" to check the last upload; the closed marker records it, and the seal takes no other")
+	drandRound := fs.Uint64("drand", 0, "with -close-at, the drand quicknet round announced as the beacon: refused unless out after the close, a -turn, "+
+		coordinator.CheckBudget.String()+" to check the last upload and "+coordinator.AnnounceMargin.String()+" to announce the head; no contribution is "+
+		"committed less than "+coordinator.AnnounceMargin.String()+" before it. The phase's directory keeps the close and the round "+
+		"(a coordinator started on it again with neither takes them), and its closed marker the round, which the seal takes and no other")
 	signKeyIn := signingKeyFlag(fs)
 	srsIn := srsFlags(fs, false) // Phase 2: the SRS it started from, to check state-0 before serving (with -r1cs)
 	r1cs, circuitsIn := circuitsFlags(fs)
@@ -743,7 +792,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			IPv6Prefix: *ipv6Prefix, MaxQueue: *maxQueue, MaxTurns: *maxTurns,
 			MaxContributions: *maxContributions, MaxContributionsPerAddress: *maxContributionsPerAddress,
 			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
-			Turn: *turn, TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
+			Turn: turnGiven(fs, *turn), TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
 			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Phase1: phase1, Log: logger,
 			SignKey: signKey,
@@ -881,9 +930,78 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		} else {
 			logger.Printf("waiting for the turn under way, if any (interrupt to stop now)") // advance logged the close
 		}
-		busy, hurried := c.Busy(), false
+		// The head, published before the beacon round is out, binds the seal
+		// to this chain: nothing can be added after, or left off the end
+		// (audit R-003, R-004). report prints it, with what to do; cutOff,
+		// printed at the cut-off, a turn still under way.
+		report := func(cutOff bool) error {
+			t, err := transcript.Load(*dir)
+			if err != nil {
+				return err
+			}
+			start, err := ceremony.Inspect(transcript.Path(*dir, 0))
+			if err != nil {
+				return err
+			}
+			if late := c.Late(); late > 0 {
+				were := fmt.Sprintf("%d contributions were", late)
+				if late == 1 {
+					were = "1 contribution was"
+				}
+				fmt.Fprintf(w, "%s checked too near the beacon round to be added, and refused: none is in the transcript. "+
+					"A contributor lined up and refused so is in the phase only if it is run again (append is refused too).\n", were)
+			}
+			if cutOff {
+				fmt.Fprintf(w, "A turn was under way at the cut-off, %s before the beacon round: its contribution cannot be added, and is in no "+
+					"transcript (its participant is told so). A contributor lined up and refused so is in the phase only if it is run again.\n",
+					coordinator.AnnounceMargin)
+			}
+			// A head announced once its beacon is out binds nothing (the
+			// remediation review, §3): say when it comes out, or that it is
+			// out. Whether the head was announced in time, at this close or
+			// at an earlier stop, only the announcement shows.
+			advice, out := closeAdvice(c.Round(), c.Closed(), len(t.Contributions), time.Now())
+			fmt.Fprint(w, advice)
+			check := "Before you announce it"
+			if out {
+				check = "If it was announced in time, check it all the same"
+			}
+			signFlags := ""
+			if signKey != nil {
+				signFlags = fmt.Sprintf(" -key %x -drand %d", []byte(signKey.Public().(ed25519.PublicKey)), c.SignRound())
+			}
+			fmt.Fprintf(w, "  head sha256 %s (contribution %d)\n"+
+				"%s: find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
+				"this replays nothing, each contribution checked as it came in, and reads every state once:\n"+
+				"  ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
+				"If one is missing, announce nothing and seal nothing: see the README, on running a ceremony.\n"+
+				"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
+				"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
+				"and seal, with the round you announced and their receipts:\n"+
+				"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
+				t.Latest(), len(t.Contributions), check, *dir, t.Latest(), quickFlags(start), signFlags, *dir, t.Latest(), phaseFlags(start, announcedSRS), signFlags,
+				sealCommand(start, announcedSRS), *dir, t.Latest())
+			return nil
+		}
+		busy, hurried, reported, printed := c.Busy(), false, false, false
 	wait:
 		for c.Busy() {
+			// Past the cut-off before the beacon round, the turn under way
+			// adds nothing (its upload is refused when its check ends), so the
+			// head is final: printed now, not after a check that may run past
+			// the round; the coordinator serves on until the turn ends, its
+			// participant told to publish nothing (the remediation review, §3).
+			if !reported && !printed && c.CutOff() {
+				reported, printed = true, true
+				logger.Printf("past the cut-off, %s before the beacon round: the turn under way cannot add its contribution, and the head is final; "+
+					"serving until the turn ends, for its participant to hear so (interrupt to stop now)", coordinator.AnnounceMargin)
+				// Failed, it is printed again at the end; the turn's
+				// participant hears of their refusal all the same.
+				if err := report(true); err != nil {
+					logger.Printf("printing the head at the cut-off: %v", err)
+					reported = false
+				}
+			}
 			select {
 			case <-sigs:
 				hurried = true
@@ -896,12 +1014,13 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// The program whose upload ended the last turn reads the transcript
 		// back after its reply: answered still, read-only, for a moment
 		// (audit L5), when a turn was under way or a contribution was just
-		// accepted, unless told to stop at once.
+		// accepted, unless told to stop at once, or the head was printed at
+		// the cut-off (the turn's contribution refused, nothing to read back).
 		recent := false
 		if t, err := transcript.Load(*dir); err == nil && len(t.Contributions) > 0 {
 			recent = time.Since(t.Contributions[len(t.Contributions)-1].At) < readGrace
 		}
-		if !hurried && (busy || recent) {
+		if !hurried && !reported && (busy || recent) {
 			logger.Printf("serving the transcript, read-only, for %s (interrupt to stop now)", readGrace)
 			select {
 			case <-sigs:
@@ -918,39 +1037,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				logger.Printf("shutting down: %v", err)
 			}
 		}
-		// The head, published before the beacon round is out, binds the seal
-		// to this chain: nothing can be added after, or left off the end
-		// (audit R-003, R-004).
-		t, err := transcript.Load(*dir)
-		if err != nil {
-			return err
+		if reported {
+			return nil
 		}
-		start, err := ceremony.Inspect(transcript.Path(*dir, 0))
-		if err != nil {
-			return err
-		}
-		if c.Closed() {
-			fmt.Fprintf(w, "Closed after %d contributions. Announce the head now, before the beacon round is out:\n", len(t.Contributions))
-		} else {
-			fmt.Fprintf(w, "Stopped after %d contributions. The phase is not closed: started again, it carries on.\n"+
-				"If this stop ends it, announce the head now, before the beacon round is out:\n", len(t.Contributions))
-		}
-		signFlags := ""
-		if signKey != nil {
-			signFlags = fmt.Sprintf(" -key %x -drand %d", []byte(signKey.Public().(ed25519.PublicKey)), c.SignRound())
-		}
-		fmt.Fprintf(w, "  head sha256 %s (contribution %d)\n"+
-			"Before you announce it, find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
-			"this replays nothing, each contribution checked as it came in, and reads every state once:\n"+
-			"  ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
-			"If one is missing, announce nothing and seal nothing: see the README, on running a ceremony.\n"+
-			"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
-			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
-			"and seal, with the round you announced and their receipts:\n"+
-			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			t.Latest(), len(t.Contributions), *dir, t.Latest(), quickFlags(start), signFlags, *dir, t.Latest(), phaseFlags(start, announcedSRS), signFlags,
-			sealCommand(start, announcedSRS), *dir, t.Latest())
-		return nil
+		return report(false)
 	}
 }
 
@@ -1058,8 +1148,10 @@ func toHTTPS(w http.ResponseWriter, r *http.Request) {
 // round's beacon. The last turn handed out before the close may run -turn
 // past it (audit R-031), and its upload is checked after that, so the round
 // to announce is the first out strictly after the close plus -turn plus
-// coordinator.BeaconMargin (audit L12): no contribution can follow it, nor
-// be accepted after it. coordinate -drand takes it.
+// coordinator.BeaconMargin, the time to check the last upload and to
+// announce the head (audit L12; the remediation review, §3): no
+// contribution can follow it, nor be accepted after it. coordinate -drand
+// takes it.
 func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 	closeAt := fs.String("close-at", "", "when the phase closes, RFC 3339 (2026-12-01T15:00:00Z): print the drand round to announce for it")
 	turn := fs.Duration("turn", 60*time.Minute, "the phase's -turn, more than zero: the last turn handed out may run this long past the close")
@@ -1083,8 +1175,9 @@ func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(w, "drand quicknet round %d, out at %s: the first out after the close, the last turn (%s), and %s to check its upload. "+
-				"Announce it, and pass it to coordinate as -drand.\n", r, out.UTC().Format(time.RFC3339), *turn, coordinator.BeaconMargin)
+			fmt.Fprintf(w, "drand quicknet round %d, out at %s: the first out after the close, the last turn (%s), %s to check its upload "+
+				"and %s to announce the head. Announce it, and pass it to coordinate as -drand.\n", r, out.UTC().Format(time.RFC3339), *turn,
+				coordinator.CheckBudget, coordinator.AnnounceMargin)
 			return nil
 		}
 		b, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays(), *round)

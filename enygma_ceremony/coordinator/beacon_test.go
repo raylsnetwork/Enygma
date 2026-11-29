@@ -2,12 +2,16 @@ package coordinator
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"enygma_ceremony/ceremony"
 	"enygma_ceremony/drand"
 )
 
@@ -64,7 +68,11 @@ func TestDrandRound(t *testing.T) {
 	}
 	defer c.Release()
 	h.tick(turnTime + BeaconMargin) // the round is out by now
-	if _, err := c.Append(filepath.Join(h.dir, "state-0"), "late"); err == nil || !strings.Contains(err.Error(), "could not be sealed") {
+	late := filepath.Join(t.TempDir(), "late")
+	if err := os.WriteFile(late, h.contribution(readState(t, h.dir, 0)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Append(late, "late"); err == nil || !strings.Contains(err.Error(), "could not be sealed") {
 		t.Fatalf("Append after the beacon round: %v, want it refused", err)
 	}
 
@@ -90,4 +98,268 @@ func TestDrandRound(t *testing.T) {
 	if _, _, err := ClosedWith(dir); err == nil {
 		t.Fatal("a marker naming no close it can read: taken")
 	}
+
+}
+
+// TestLateCheckIsRefused (the remediation review, §3): a contribution whose
+// check starts in time but ends less than AnnounceMargin before the phase's
+// beacon round is refused, not committed, so the phase stays sealable and
+// its head is announced before the round; Append likewise. A coordinator
+// started again keeps the phase's schedule (ScheduleFile), and refuses
+// another once the phase has closed.
+func TestLateCheckIsRefused(t *testing.T) {
+	closes := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	round, err := drand.RoundAt(closes.Add(turnTime + BeaconMargin + time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := drand.Time(round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var h *harness
+	var late, upload, cutOff atomic.Bool
+	cfg := Config{Auth: AuthOpen, CloseAt: closes, DrandRound: round}
+	cfg.check = func(prev, next string) error {
+		err := ceremony.Check(prev, next)
+		if late.Load() { // the check ends at the cut-off
+			h.clock.Store(out.Add(-AnnounceMargin).UnixNano())
+			if upload.Load() { // its turn under way: past the cut-off
+				cutOff.Store(h.srv.CutOff())
+			}
+		}
+		return err
+	}
+	h = newHarness(t, cfg)
+	h.addrs["alice"] = "192.0.2.1"
+	h.register("alice", Registration{Name: "alice"})
+	if r := h.ask("alice"); r.Status != Go {
+		t.Fatalf("alice: %+v, want the turn", r)
+	}
+	late.Store(true)
+	upload.Store(true)
+	code, body, _ := h.contribute("alice")
+	upload.Store(false)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(string(body), "too near the phase's beacon round") {
+		t.Fatalf("an upload checked past the cut-off: %d %s, want it refused", code, body)
+	}
+	if n := len(h.transcript().Contributions); n != 0 || h.srv.Late() != 1 {
+		t.Fatalf("after an upload checked past the cut-off: %d contributions, %d late; want none in, one late", n, h.srv.Late())
+	}
+	if !cutOff.Load() || h.srv.CutOff() {
+		t.Fatalf("CutOff: %v while the turn was under way past the cut-off, %v once it ended; want true, then false", cutOff.Load(), h.srv.CutOff())
+	}
+
+	// Append, its check ending past the cut-off.
+	h.http.Close()
+	h.srv.Release()
+	h.clock.Store(start.UnixNano())
+	c, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(in, h.contribution(readState(t, h.dir, 0)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Append(in, "carol"); err == nil || !strings.Contains(err.Error(), "could not be sealed") {
+		t.Fatalf("Append checked past the cut-off: %v, want it refused", err)
+	}
+	c.Release()
+	if _, err := os.Stat(filepath.Join(h.dir, "state-1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Append checked past the cut-off left state-1: %v", err)
+	}
+
+	// Started again with no close, round or turn given, it keeps the
+	// schedule. (The clock moved past the close above, which marked the
+	// phase closed, binding the schedule.)
+	late.Store(false)
+	h.clock.Store(start.UnixNano())
+	again := h.cfg
+	again.CloseAt, again.DrandRound, again.Turn = time.Time{}, 0, 0
+	c, err = New(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Round() != round || !c.cfg.CloseAt.Equal(closes) || c.cfg.Turn != turnTime {
+		t.Fatalf("started again with no schedule given: round %d, close %s, turn %s; want %d, %s, %s", c.Round(), c.cfg.CloseAt, c.cfg.Turn, round, closes, turnTime)
+	}
+	c.Release()
+	for _, change := range []func(*Config){
+		func(c *Config) { c.DrandRound = round + 1 },
+		func(c *Config) { c.CloseAt = c.CloseAt.Add(-time.Minute) },
+		func(c *Config) { c.Turn = turnTime / 2 },
+	} {
+		other := h.cfg
+		change(&other)
+		// The closed marker, which names the round too, may refuse it first.
+		if c, err := New(other); err == nil || !strings.Contains(err.Error(), "was started to close at") && !strings.Contains(err.Error(), "closed with drand round") {
+			if err == nil {
+				c.Release()
+			}
+			t.Fatalf("started again, closed, with another schedule: %v, want it refused", err)
+		}
+	}
+}
+
+// TestCutOff: past the cut-off, AnnounceMargin before the phase's beacon
+// round, with no turn under way, nothing is cut off; nor, ever, for a phase
+// with no round (TestLateCheckIsRefused: a turn under way is).
+func TestCutOff(t *testing.T) {
+	closes := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	round, err := drand.RoundAt(closes.Add(turnTime + BeaconMargin + time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := drand.Time(round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, Config{Auth: AuthOpen, CloseAt: closes, DrandRound: round})
+	h.clock.Store(out.Add(-AnnounceMargin).UnixNano())
+	if h.srv.CutOff() {
+		t.Error("at the cut-off, no turn under way: cut off")
+	}
+	free := newHarness(t, Config{Auth: AuthOpen})
+	free.addrs["alice"] = "192.0.2.1"
+	free.register("alice", Registration{Name: "alice"})
+	if r := free.ask("alice"); r.Status != Go {
+		t.Fatalf("alice: %+v, want the turn", r)
+	}
+	if free.srv.CutOff() {
+		t.Error("a phase with no round, its turn under way: cut off")
+	}
+}
+
+// TestStartedAgainAfterTheRound: a phase stopped before its close and
+// started again after its round, with nothing given, takes its schedule,
+// closes, and marks itself closed with that round, as a seal holds to; no
+// contribution can be added (the remediation review, §3).
+func TestStartedAgainAfterTheRound(t *testing.T) {
+	closes := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	round, err := drand.RoundAt(closes.Add(turnTime + BeaconMargin + time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := drand.Time(round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, Config{Auth: AuthOpen, CloseAt: closes, DrandRound: round})
+	h.http.Close()
+	h.srv.Release()
+	h.clock.Store(out.Add(time.Hour).UnixNano())
+	again := h.cfg
+	again.CloseAt, again.DrandRound, again.Turn = time.Time{}, 0, 0
+	c, err := New(again)
+	if err != nil {
+		t.Fatalf("started again after the round: %v", err)
+	}
+	defer c.Release()
+	if !c.Closed() || c.Round() != round {
+		t.Fatalf("started again after the round: closed %v, round %d; want closed, with %d", c.Closed(), c.Round(), round)
+	}
+	if at, got, err := ClosedWith(h.dir); err != nil || got != round || !at.Equal(closes) {
+		t.Fatalf("its closed marker: %s, %d, %v; want %s, %d", at, got, err, closes, round)
+	}
+}
+
+// TestScheduleBinds: before a phase has a contribution, a schedule given
+// otherwise replaces the one kept, as corrected before anyone took part;
+// once it has one, the schedule kept binds (the remediation review, §3).
+func TestScheduleBinds(t *testing.T) {
+	closes := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	round, err := drand.RoundAt(closes.Add(turnTime + BeaconMargin + time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, Config{Auth: AuthOpen, CloseAt: closes, DrandRound: round})
+	h.http.Close()
+	h.srv.Release()
+	// Corrected before it binds: the schedule given replaces the one kept.
+	corrected := h.cfg
+	corrected.CloseAt, corrected.DrandRound = closes.Add(time.Minute), round+20
+	c, err := New(corrected)
+	if err != nil {
+		t.Fatalf("a schedule corrected before any contribution: %v", err)
+	}
+	c.Release()
+	if sc, err := readSchedule(h.dir); err != nil || sc.round != round+20 || !sc.closes.Equal(closes.Add(time.Minute)) {
+		t.Fatalf("the schedule kept after a correction: %+v, %v", sc, err)
+	}
+	// Replaced before it binds by a schedule with no round: none is kept,
+	// nor its turn taken.
+	noRound := h.cfg
+	noRound.DrandRound, noRound.Turn = 0, 0
+	if c, err := New(noRound); err != nil {
+		t.Fatalf("a schedule with no round, before any contribution: %v", err)
+	} else {
+		if c.cfg.Turn != 60*time.Minute {
+			t.Errorf("a run replacing the schedule took its turn, %s, not the default", c.cfg.Turn)
+		}
+		c.Release()
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, ScheduleFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a schedule replaced by one with no round is still kept: %v", err)
+	}
+	h.cfg = corrected
+	h.restart()
+	h.addrs["alice"] = "192.0.2.1"
+	h.register("alice", Registration{Name: "alice"})
+	if r := h.ask("alice"); r.Status != Go {
+		t.Fatalf("alice: %+v, want the turn", r)
+	}
+	h.mustContribute("alice")
+	h.http.Close()
+	h.srv.Release()
+	if c, err := New(h.cfg); err != nil {
+		t.Fatalf("started again with the schedule it was run to: %v", err)
+	} else {
+		c.Release()
+	}
+	other := h.cfg
+	other.DrandRound = round + 21
+	if c, err := New(other); err == nil || !strings.Contains(err.Error(), "was started to close at") {
+		if err == nil {
+			c.Release()
+		}
+		t.Fatalf("started again, with a contribution, with another round: %v, want it refused", err)
+	}
+}
+
+// TestScheduleFile: a schedule that names no round, or no turn, or a close
+// that is no time, is refused, not taken as none.
+func TestScheduleFile(t *testing.T) {
+	for _, data := range []string{"2026-12-01T14:00:00Z\nturn 1h0m0s\n", "2026-12-01T14:00:00Z\ndrand 5\n", "today\ndrand 5\nturn 1h0m0s\n", "2026-12-01T14:00:00Z\ndrand 5x\nturn 1h0m0s\n"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ScheduleFile), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readSchedule(dir); err == nil {
+			t.Errorf("a schedule of %q: taken", data)
+		}
+	}
+	if sc, err := readSchedule(t.TempDir()); err != nil || sc.round != 0 {
+		t.Errorf("no schedule: %+v, %v; want none", sc, err)
+	}
+	// A close to the fraction of a second, as -close-at takes it, is kept so.
+	dir := t.TempDir()
+	closes := time.Date(2026, 12, 1, 14, 0, 0, 500_000_000, time.UTC)
+	if err := writeSchedule(dir, closes, 5, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if sc, err := readSchedule(dir); err != nil || !sc.closes.Equal(closes) || sc.round != 5 || sc.turn != time.Hour {
+		t.Errorf("a schedule written and read back: %+v, %v", sc, err)
+	}
+}
+
+// readState is state i of the phase in dir.
+func readState(t *testing.T, dir string, i uint32) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("state-%d", i)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
