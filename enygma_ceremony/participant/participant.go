@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,9 +152,14 @@ type Client struct {
 	// uploaded, and an acceptance not signed with it is not taken. Nil checks
 	// nothing.
 	SignKey ed25519.PublicKey
+	// SRS, when not nil, is the sha256 of the SRS announced for the Phase 2
+	// this participant joins: a state handed over that is not a Phase 2 on
+	// it is refused before any randomness is drawn (audit H1). Nil checks
+	// nothing, and the program prints what it contributes to, to compare.
+	SRS *[32]byte
 
 	cfg         coordinator.ClientConfig
-	made        []ceremony.Receipt                         // every contribution this run made, uploaded or not
+	made        []made                                     // every contribution this run made, uploaded or not
 	refused     [][32]byte                                 // those of made the coordinator refused outright (unheard)
 	session     string                                     // the token the coordinator knows this participant by
 	githubToken string                                     // a GitHub phase: kept in memory, to join again after a coordinator restart
@@ -161,6 +167,15 @@ type Client struct {
 	lastPlace   [2]int                                     // the Position and Draw last sent as a StageQueued event (waiting)
 	pause       func(context.Context, time.Duration) error // the waits between tries: sleep, unless a test sets it
 	nameAsked   bool                                       // AskName has been asked, its answer in Name (join)
+}
+
+// made is a contribution this run made, with the phase of the state it was
+// made on (transcript.Phase), as this program read it from the bytes it
+// handed over: the child that contributes says nothing of a Phase 2's names
+// (audit I15).
+type made struct {
+	ceremony.Receipt
+	phase string
 }
 
 // Result is the participant's contribution, as the coordinator recorded it.
@@ -708,6 +723,25 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	if err != nil {
 		return Result{}, err
 	}
+	// What the state is, read here from the bytes handed to the child: the
+	// child's receipt names no Phase 2's protocol or circuits (audit I15),
+	// and a signed acceptance names them all (ADR 0009).
+	info, err := ceremony.Describe(bytes.NewReader(state), int64(len(state)))
+	if info.Kind == ceremony.KindPhase2 {
+		// What decoding a Phase 2 held goes back before the child decodes it
+		// again, so the two together hold no more than one (audit R-037).
+		debug.FreeOSMemory()
+	}
+	if err != nil {
+		c.unheard()
+		return Result{}, fmt.Errorf("the state handed over: %w", err)
+	}
+	if c.SRS != nil && (info.Kind != ceremony.KindPhase2 || info.SRS != *c.SRS) {
+		c.unheard()
+		return Result{}, fmt.Errorf("the coordinator handed over %s, not a Phase 2 on the SRS announced, of sha256 %x: "+
+			"stopping before any randomness is drawn (audit H1)", phaseOf(info), *c.SRS)
+	}
+	fmt.Fprintf(c.Out, "It is %s; compare with the announcement.\n%s", phaseOf(info), ceremony.Circuits(info, circuitLines))
 	fmt.Fprintln(c.Out, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
 	c.event(Event{Stage: StageContributing})
 	var next bytes.Buffer
@@ -727,9 +761,16 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	if err != nil {
 		return Result{}, err
 	}
+	if receipt.In != info.Hash {
+		c.unheard()
+		return Result{}, fmt.Errorf("the contribution is on top of sha256 %x, not the state of sha256 %x handed over", receipt.In, info.Hash)
+	}
+	// The child's receipt, with the names it leaves out read here.
+	receipt.Ceremony, receipt.Circuits, receipt.R1CS = info.Ceremony, info.Circuits, info.R1CS
+	phase := transcript.Phase(info)
 	// Kept before the upload: if its answer is lost, the coordinator's later
 	// "done" is checked against this, not taken on its word.
-	c.made = append(c.made, receipt)
+	c.made = append(c.made, made{Receipt: receipt, phase: phase})
 	state = nil // the next state is all an upload needs
 	fmt.Fprintln(c.Out, "Uploading; the coordinator checks your contribution before answering.")
 	r, err := c.upload(ctx, next.Bytes())
@@ -750,7 +791,22 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 		return Result{}, fmt.Errorf("the coordinator recorded contribution %d sha256 %x, but yours is %d sha256 %x",
 			r.Index, got, receipt.Index, receipt.Hash)
 	}
-	return c.accepted(ctx, r, receipt.Index, receipt.Hash, &receipt.In, receipt.Info, false)
+	return c.accepted(ctx, r, receipt.Index, receipt.Hash, &receipt.In, receipt.Info, phase, false)
+}
+
+// circuitLines is the most circuits a turn lists, a line each: a protocol
+// has a few, and the state handed over could claim tens of thousands.
+const circuitLines = 64
+
+// phaseOf names the phase of a state, as the announcement does.
+func phaseOf(i ceremony.Info) string {
+	switch i.Kind {
+	case ceremony.KindPhase1:
+		return fmt.Sprintf("Phase 1 for circuits of up to %d constraints", i.N)
+	case ceremony.KindPhase2:
+		return fmt.Sprintf("%s's Phase 2, on the SRS of sha256 %x", i.Ceremony, i.SRS)
+	}
+	return i.Kind.String()
 }
 
 // accepted reports a contribution of this participant's that the
@@ -760,14 +816,14 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 // contributor with none. Then the transcript is read back: one that cannot
 // be read leaves the receipt standing, unconfirmed; one read that does not
 // hold it, or is no chain, is the coordinator contradicting itself.
-func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, already bool) (Result, error) {
+func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, phase string, already bool) (Result, error) {
 	if c.SignKey == nil {
 		fmt.Fprintf(c.Out, "The coordinator accepted your contribution as number %d: sha256 %x\n", index, hash)
 	} else {
 		// Its word, until its signature checks: someone between the
 		// program and the coordinator, without its key, can say as much.
 		fmt.Fprintf(c.Out, "The coordinator says it accepted your contribution as number %d: sha256 %x. Checking its signature.\n", index, hash)
-		if err := c.signed(r, index, hash, prev, of); err != nil {
+		if err := c.signed(r, index, hash, prev, phase); err != nil {
 			return Result{}, err
 		}
 	}
@@ -788,19 +844,19 @@ func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32
 }
 
 // signed checks that r, the coordinator's acceptance of contribution index
-// with sha256 hash, built on prev when prev is not nil, of the phase of
-// state of when this run made it, is signed with the key announced
-// (Client.SignKey; ADR 0009), and prints it for the participant to keep:
-// should the chain announced at the close not hold their contribution, it
-// shows the coordinator accepted it.
-func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info) error {
+// with sha256 hash, built on prev when prev is not nil, of phase (as this run
+// read it from the state it contributed to; empty when this run made none),
+// is signed with the key announced (Client.SignKey; ADR 0009), and prints it
+// for the participant to keep: should the chain announced at the close not
+// hold their contribution, it shows the coordinator accepted it.
+func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, phase string) error {
 	var err error
 	switch e := r.Entry; {
 	case e == nil:
 		err = errors.New("it sent no entry")
 	case e.Index != index || e.SHA256 != hex.EncodeToString(hash[:]) || prev != nil && e.Prev != hex.EncodeToString(prev[:]):
 		err = errors.New("the entry it sent is of another contribution")
-	case of.Hash != [32]byte{} && r.Phase != transcript.Phase(of):
+	case phase != "" && r.Phase != phase:
 		// Signed for another phase than the one contributed to, it would
 		// prove nothing of this one.
 		err = errors.New("it names another phase than the one you contributed to")
@@ -812,7 +868,7 @@ func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *
 			"publish its sha256 %x all the same, and tell the organizers", err, hash)
 	}
 	line := transcript.Acceptance{Phase: r.Phase, Entry: *r.Entry}.Line()
-	if of.Hash == [32]byte{} {
+	if phase == "" {
 		// An earlier run's contribution: this run downloaded no state of
 		// the phase to check the one it names against.
 		fmt.Fprintln(c.Out, "This run made no contribution, so it could not check the phase the acceptance names against one it contributed to: compare it with the announcement yourself.")
@@ -853,7 +909,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 		if m.Hash == h && m.Index == r.Index {
 			// This run's, its upload's answer lost: as contribute would have
 			// reported it.
-			return c.accepted(ctx, r, m.Index, m.Hash, &m.In, m.Info, false)
+			return c.accepted(ctx, r, m.Index, m.Hash, &m.In, m.Info, m.phase, false)
 		}
 	}
 	if c.Mine != "" {
@@ -862,7 +918,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 			return Result{}, fmt.Errorf("%q is not a sha256 of a contribution", c.Mine)
 		}
 		if mine == h {
-			return c.accepted(ctx, r, r.Index, h, nil, ceremony.Info{}, true)
+			return c.accepted(ctx, r, r.Index, h, nil, ceremony.Info{}, "", true)
 		}
 	}
 	return Result{}, fmt.Errorf("the coordinator says you have contributed already, as contribution %d with sha256 %x, "+
