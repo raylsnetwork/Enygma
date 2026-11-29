@@ -201,7 +201,9 @@ type Config struct {
 	// check checks an upload, next, on top of prev: ceremony.Check unless a
 	// test sets it.
 	check func(prev, next string) error
-	rand  func(n int) int // a number from 0 to n-1, drawn at random: rand.IntN unless a test sets it
+	// syncDir syncs a directory: durable.SyncDir unless a test sets it.
+	syncDir func(dir string) error
+	rand    func(n int) int // a number from 0 to n-1, drawn at random: rand.IntN unless a test sets it
 	// found runs after participant() finds a registration and lets go of
 	// s.mu, where another request may forget it: nothing, unless a test
 	// sets it.
@@ -214,6 +216,11 @@ const (
 	Go     = "go"     // your turn: download the state, contribute, upload by Reply.Deadline
 	Done   = "done"   // your contribution is in the transcript
 	Closed = "closed" // the phase takes no more contributions
+	// Unconfirmed: your contribution is in place, but the coordinator could
+	// not make sure it survives a crash, so it signs no acceptance: publish
+	// its sha256 yourself, and check after the close (the remediation
+	// review, §6).
+	Unconfirmed = "unconfirmed"
 )
 
 // ClientConfig tells a participant's program how to join (GET /v1/config).
@@ -243,8 +250,8 @@ type Reply struct {
 	Position int       `json:"position,omitzero"` // Queued: a rough rank, 1 being next, were turns given to the fewest served, then in the order queued (Server.place)
 	Draw     int       `json:"draw,omitzero"`     // Queued: how many networks, yours among them, the next turn is drawn among; zero when networks served fewer come first
 	Wait     float64   `json:"wait,omitzero"`     // Queued: an estimate of the seconds until your turn
-	Index    uint32    `json:"index,omitzero"`    // Go: the latest state's; Done: your contribution's
-	SHA256   string    `json:"sha256,omitzero"`   // Go: the latest state's; Done: your contribution's
+	Index    uint32    `json:"index,omitzero"`    // Go: the latest state's; Done, Unconfirmed: your contribution's
+	SHA256   string    `json:"sha256,omitzero"`   // Go: the latest state's; Done, Unconfirmed: your contribution's
 	Deadline time.Time `json:"deadline,omitzero"` // Go: by when the upload must have started (UploadWithin of the download, or the turn's end)
 	Poll     float64   `json:"poll,omitzero"`     // Queued: seconds until you ask again
 	Notice   string    `json:"notice,omitzero"`   // Closed
@@ -282,6 +289,9 @@ type Status struct {
 	Version    string    `json:"version,omitzero"`     // the commit the coordinator was built from
 	SignKey    string    `json:"sign_key,omitzero"`    // the public half of the key it signs acceptances with (Config.SignKey)
 	DrandRound uint64    `json:"drand_round,omitzero"` // the round its signatures name, when it signs
+	// Paused: a contribution was put in place but could not be synced, so
+	// no turn is handed out until the coordinator is started again.
+	Paused bool `json:"paused,omitzero"`
 }
 
 // registrationsPerHour bounds the registrations one network address makes
@@ -294,6 +304,7 @@ type Server struct {
 	start     ceremony.Info // state-0
 	phase     string        // the phase, as each signature names it (transcript.Phase)
 	round     uint64        // the phase's beacon round: DrandRound, its closed marker's, or its signed entries'; zero when none
+	unsynced  uint32        // a state put in place but not synced (errUncertain), not taken by this run: no turn is handed out after it; zero when none
 	late      int           // contributions refused as too near the round to be sealed (sealable)
 	signRound uint64        // the drand round each signature names (Config.SignKey)
 
@@ -409,6 +420,9 @@ func New(cfg Config) (_ *Server, err error) {
 	if cfg.check == nil {
 		cfg.check = ceremony.Check
 	}
+	if cfg.syncDir == nil {
+		cfg.syncDir = durable.SyncDir
+	}
 	// One coordinator to a phase: a second would clear the first's uploads
 	// in progress, and the two would race to commit (audit R-043). Taken
 	// first, so the schedule read is the one this run writes over.
@@ -421,6 +435,14 @@ func New(cfg Config) (_ *Server, err error) {
 			unlockDir(lock)
 		}
 	}()
+	// The directory is synced before anything reads it: a state an earlier
+	// run put in place but could not sync (commit, errUncertain), for which
+	// it sent no acceptance, this run takes. A sync that succeeds now does
+	// not show an earlier failed one reached the disk: the operator checks
+	// the filesystem first (the runbook; the remediation review, §6).
+	if err := cfg.syncDir(cfg.Dir); err != nil {
+		return nil, fmt.Errorf("coordinator: syncing %s: %w", cfg.Dir, err)
+	}
 	// A phase run to a schedule keeps it (ScheduleFile): started again, or
 	// opened by append, it takes the close, round and turn it was started
 	// with where none is given (the remediation review, §3).
@@ -900,7 +922,7 @@ func (s *Server) advance(now time.Time) {
 	// says. One not asking just now (a laptop asleep, a background tab
 	// throttled) is passed over but keeps their place, as long as Away
 	// allows (audit R-020).
-	if s.turn == nil && !s.closed && !s.stopping && len(s.queue) > 0 && !s.full() && s.diskRoom() {
+	if s.turn == nil && !s.closed && !s.stopping && s.unsynced == 0 && len(s.queue) > 0 && !s.full() && s.diskRoom() {
 		if i := s.draw(now); i >= 0 {
 			w := s.queue[i]
 			s.queue = slices.Delete(s.queue, i, i+1)
@@ -2167,7 +2189,22 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 		Prev:        hex.EncodeToString(prev.hash[:]),
 		At:          now.UTC(),
 	})
-	if err := s.commit(tmp, e); err != nil {
+	if err := s.commit(tmp, e); errors.Is(err, errUncertain) {
+		// In place, but perhaps not after a crash: not taken in this run.
+		// Its entry, signed, is on disk, but this run neither counts it, nor
+		// serves it, nor answers its contributor with it; and hands out no
+		// turn, so nothing builds on it, until a run started again has
+		// synced the directory and read it there (New; the remediation
+		// review, §6).
+		accepted = true // its turn ends here, not as one that made nothing
+		s.unsynced = e.Index
+		s.turn = nil
+		s.cfg.Log.Printf("WARNING: %s's contribution, state %d, sha256 %s: %v. No acceptance sent, and no turn handed out. Announce "+
+			"nothing: check the filesystem (the kernel's log; remount it), since a sync that failed once can later succeed without the "+
+			"write reaching the disk; then start the coordinator again, which syncs the directory first and takes the state", p.name, e.Index, e.SHA256, err)
+		s.reply(w, Reply{Status: Unconfirmed, Index: e.Index, SHA256: e.SHA256})
+		return
+	} else if err != nil {
 		s.cfg.Log.Printf("saving %s's contribution: %v", p.name, err)
 		s.fail(w, http.StatusInternalServerError, "the coordinator could not save your contribution")
 		return
@@ -2251,6 +2288,9 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 		return transcript.Entry{}, errors.New("the coordinator has released the directory")
 	case s.serving:
 		return transcript.Entry{}, errors.New("the coordinator is serving the phase: stop it first")
+	case s.unsynced != 0:
+		return transcript.Entry{}, fmt.Errorf("state %d is in place but not synced: add nothing on top of it until the coordinator is "+
+			"started again", s.unsynced)
 	}
 	// Late already, refused before a copy and a check that can take
 	// minutes; looked at again after the check.
@@ -2289,6 +2329,12 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 		At:          s.cfg.now().UTC(),
 	})
 	if err := s.commit(tmp, e); err != nil {
+		if errors.Is(err, errUncertain) {
+			s.unsynced = e.Index
+			return transcript.Entry{}, fmt.Errorf("%w: it is state %d, sha256 %s, and no acceptance is printed for it, so its contributor "+
+				"publishes that sha256 as their receipt. Announce nothing: check the filesystem (remount it), then start the coordinator "+
+				"again, which syncs the directory first, and take the head it prints", err, e.Index, e.SHA256)
+		}
 		return transcript.Entry{}, err
 	}
 	s.done[identity(e.Identity)] = len(s.entries)
@@ -2408,6 +2454,14 @@ func (s *Server) CutOff() bool {
 	return s.turn != nil && s.sealable(now) != nil
 }
 
+// Unsynced is the state this run put in place but could not sync, and so
+// did not take (errUncertain); zero when none.
+func (s *Server) Unsynced() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsynced
+}
+
 // Round is the phase's beacon round (Config.DrandRound, its closed marker's,
 // or its signed entries'); zero when it has none.
 func (s *Server) Round() uint64 { return s.round }
@@ -2456,25 +2510,39 @@ func (s *Server) commit(tmp string, e transcript.Entry) error {
 	if cerr := entry.Close(); err == nil {
 		err = cerr
 	}
+	renamed := false
 	if err == nil {
 		err = os.Rename(entry.Name(), s.path(e.Index)+".json")
+		renamed = err == nil
 	}
 	if err == nil {
-		err = durable.SyncDir(s.cfg.Dir)
+		err = s.cfg.syncDir(s.cfg.Dir)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(entry.Name()))
+		// No contribution: its entry, signed, goes too, from where it is.
+		gone := entry.Name()
+		if renamed {
+			gone = s.path(e.Index) + ".json"
+		}
+		return errors.Join(err, os.Remove(gone))
 	}
 	if err := os.Rename(tmp, s.path(e.Index)); err != nil {
 		return err
 	}
-	// The state is in place, and the transcript holds it from here on: a
-	// failure to sync now is a warning, not a refusal.
-	if err := durable.SyncDir(s.cfg.Dir); err != nil {
-		s.cfg.Log.Printf("WARNING: syncing %s after state %d: %v: the state may not survive a crash", s.cfg.Dir, e.Index, err)
+	// The state is in place, and the transcript holds it from here on; but
+	// unsynced, it may not survive a crash, so it is no acceptance's to sign
+	// (the remediation review, §6).
+	if err := s.cfg.syncDir(s.cfg.Dir); err != nil {
+		return fmt.Errorf("%w (%v)", errUncertain, err)
 	}
 	return nil
 }
+
+// errUncertain is commit's error for a state it put in place but could not
+// sync: in the transcript, but perhaps not after a crash. Its contributor
+// gets no acceptance; the coordinator hands out no turn after it until it
+// is started again, which syncs the directory first (New).
+var errUncertain = errors.New("the state is in place, but its directory could not be synced: it may not survive a crash")
 
 // refusal is what an uploader is told of why their contribution was refused:
 // ceremony's reason, without the coordinator's file names, and not too long
@@ -2537,6 +2605,7 @@ func (s *Server) status() Status {
 		CloseAt:       s.cfg.CloseAt,
 		Notice:        s.cfg.Notice,
 		ReleaseURL:    s.cfg.ReleaseURL,
+		Paused:        s.unsynced != 0,
 		Version:       Version(),
 		SignKey:       s.signKey(),
 		DrandRound:    s.signRound,
