@@ -18,16 +18,15 @@ import (
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/internal/durable"
 	"enygma_ceremony/internal/termsafe"
-	"enygma_ceremony/transcript"
 )
 
 const usage = `usage: ceremony [<command> [flags]]
 
 participant
   (no command)                            join the ceremony this program was built for, and contribute
-  join        [-url URL] [-github-app ID] [-sign-key KEY] [-name NAME] [-mine SHA256]
+  join        [-url URL] [-github-app ID] [-sign-key KEY] [-srs-sha256 SHA256] [-name NAME] [-mine SHA256]
                                           join a coordinator, contribute on your turn, upload
-  contribute  -in STATE -out STATE [-prev SHA256]
+  contribute  -in STATE -out STATE [-prev SHA256] [-srs-sha256 SHA256]
                                           add your randomness to a state handed to you by hand
 
 anyone
@@ -166,20 +165,23 @@ func provenance(i ceremony.Info) string {
 	switch i.Kind {
 	case ceremony.KindPhase2:
 		fmt.Fprintf(&b, "  on the SRS of sha256 %x\n", i.SRS)
-		for j, name := range i.Circuits {
-			fmt.Fprintf(&b, "  circuit %s: constraint system sha256 %x\n", name, i.R1CS[j])
-		}
+		b.WriteString(ceremony.Circuits(i, 0))
 	case ceremony.KindSRS:
 		fmt.Fprintf(&b, "  %s\n", sealedFrom(*i.Phase1))
 	}
 	return b.String()
 }
 
+// contributeByHand contributes to the file at in, writing out:
+// ceremony.Contribute, but for a test that replaces in as it is read.
+var contributeByHand = ceremony.Contribute
+
 // contribute adds this machine's randomness to a state handed over by hand.
 func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 	in := fs.String("in", "", "the latest state, as the coordinator hands it to you")
 	out := fs.String("out", "", "where to write your contribution (must not exist)")
 	prev := fs.String("prev", "", "the sha256 the state handed to you must have, such as the latest one a copy of the transcript you checked ends at: any other is refused")
+	srsPin := fs.String("srs-sha256", "", "a Phase 2: the sha256 of the SRS announced for it; a state that is not a Phase 2 on that SRS is refused before any randomness is drawn")
 	return func(args []string, w io.Writer) error {
 		if *in == "" || *out == "" || len(args) != 0 {
 			return fmt.Errorf("%w: contribute takes -in and -out", errUsage)
@@ -188,15 +190,38 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(want) > 1 {
 			return fmt.Errorf("%w: -prev is one sha256", errUsage)
 		}
-		if len(want) == 1 {
-			// Before the minutes a contribution takes; the bytes contributed
-			// to are checked again below.
-			if h, _, err := transcript.HashFile(*in); err != nil || h != want[0] {
-				return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): not contributing (%v)", *in, h, want[0], err)
-			}
+		wantSRS, err := sha256List(*srsPin)
+		if err != nil || len(wantSRS) > 1 {
+			return fmt.Errorf("%w: -srs-sha256 is one sha256", errUsage)
+		}
+		// What the state is, before the minutes a contribution takes, to
+		// compare with the announcement (audit H1).
+		f, err := os.Open(*in)
+		if err != nil {
+			return err
+		}
+		st, err := f.Stat()
+		var info ceremony.Info
+		if err == nil {
+			info, err = ceremony.Describe(f, st.Size())
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", *in, err)
+		}
+		if len(wantSRS) == 1 && (info.Kind != ceremony.KindPhase2 || info.SRS != wantSRS[0]) {
+			return fmt.Errorf("%s is %s, not a Phase 2 on the SRS of sha256 %x given (-srs-sha256): not contributing", *in, describe(info), wantSRS[0])
+		}
+		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
+		// Before the minutes a contribution takes; the bytes contributed to
+		// are checked again below.
+		if len(want) == 1 && info.Hash != want[0] {
+			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): not contributing", *in, info.Hash, want[0])
 		}
 		fmt.Fprintln(w, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
-		r, err := ceremony.Contribute(*in, *out)
+		r, err := contributeByHand(*in, *out)
 		if err != nil {
 			return err
 		}
@@ -204,6 +229,12 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// a decoy handed over by hand is found here, not after the fact.
 		if len(want) == 1 && r.In != want[0] {
 			return errors.Join(fmt.Errorf("%s has sha256 %x, not the %x given (-prev): nothing to publish", *in, r.In, want[0]), os.Remove(*out))
+		}
+		// And they are the bytes described above, and checked against
+		// -srs-sha256: a file replaced meanwhile is found here.
+		if r.In != info.Hash {
+			return errors.Join(fmt.Errorf("%s changed while it was contributed to: it had sha256 %x as described, and %x contributed to: nothing to publish",
+				*in, info.Hash, r.In), os.Remove(*out))
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n", describe(r.Info), *out)
 		fmt.Fprint(w, provenance(r.Info))

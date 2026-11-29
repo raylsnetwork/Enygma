@@ -63,8 +63,13 @@ the release (its notes, or `COMMANDS.txt`, one of its attested files), not from 
    file swapped in at the very moment its turn starts could still pass). If your laptop
    sleeps or your network drops for a few minutes you keep your place. It asks for your name
    once; if the coordinator restarts, it joins again by itself, under the same name.
-4. **On your turn** it downloads the latest state, adds your randomness and uploads the result:
-   a few minutes at Phase 1's full size, a few seconds in Phase 2.
+4. **On your turn** it downloads the latest state, says what it is (Phase 1's size, or a Phase 2's
+   protocol, SRS and each circuit's constraint system, by sha256): compare them with the
+   announcement. Then it adds your randomness and uploads the result: a few minutes at Phase 1's
+   full size, a few seconds in Phase 2. For a Phase 2, run it as `join -srs-sha256 <the SRS's
+   announced sha256>` (the program run with no command takes no flags): it then stops before
+   drawing any randomness if the state is on another SRS. `contribute`, by hand, takes the same
+   flag.
 5. **You get a receipt:** your contribution's sha256, printed as soon as the coordinator accepts
    your contribution. Publish it yourself, somewhere the coordinator has no say. A release built
    for the coordinator's signing key (`version` names it) takes the coordinator's acceptance only
@@ -597,7 +602,8 @@ Other commands:
 - `ceremony info <state>` says what a state file holds.
 - `ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
-- `ceremony contribute -in A -out B` contributes to a file handed over by hand.
+- `ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a Phase 2's announced SRS>]`
+  contributes to a file handed over by hand, saying first what it is; the flags refuse any other.
 - `ceremony append -dir <dir> -in <state> -name <name> -sign-key <the key file>` adds a
   contribution made by hand on a phase's latest state, while no coordinator serves the directory,
   signed with the round of the phase's contributions, or of its closed marker.

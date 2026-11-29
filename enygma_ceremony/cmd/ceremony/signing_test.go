@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/coordinator"
 	"enygma_ceremony/drand"
+	"enygma_ceremony/internal/testcircuits"
 	"enygma_ceremony/transcript"
 )
 
@@ -508,5 +510,143 @@ func TestBuiltKey(t *testing.T) {
 	}
 	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-key", ""); code != 0 {
 		t.Errorf("verify -key '': exit %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+// TestSignedPhase2Join: a signed Phase 2 join, through the child the program
+// contributes in, takes the coordinator's acceptance, which names the whole
+// phase though the child's receipt names none of it (audit I15); the
+// acceptance printed then verifies, in full, from a copy the coordinator
+// does not serve, under the announced head; and a join pinned to another SRS
+// stops before drawing any randomness (the remediation review, §1 and §2).
+func TestSignedPhase2Join(t *testing.T) {
+	needsCoordinator(t)
+	work := t.TempDir()
+	p := func(name string) string { return filepath.Join(work, name) }
+	r1cs := p("r1cs")
+	if err := os.Mkdir(r1cs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := testcircuits.WriteR1CS(r1cs); err != nil {
+		t.Fatal(err)
+	}
+	beacon, circuits := strings.Repeat("a5", 32), "Cubic,Committed"
+	for _, args := range []func() []string{
+		func() []string { return []string{"phase1-new", "-size", "64", "-out", p("p1-0")} },
+		func() []string { return []string{"contribute", "-in", p("p1-0"), "-out", p("p1-1")} },
+		func() []string {
+			return []string{"phase1-seal", "-unverified-beacon", beacon, "-head", sha256Hex(t, p("p1-1")), "-out", p("srs"), p("p1-1")}
+		},
+	} {
+		if code, stdout, stderr := runCommand(args()...); code != 0 {
+			t.Fatalf("%s: exit %d\n%s%s", args()[0], code, stdout, stderr)
+		}
+	}
+	srs := sha256Hex(t, p("srs"))
+	dir := p("p2")
+	if code, stdout, stderr := runCommand("phase2-new", "-ceremony", "test", "-srs", p("srs"), "-srs-sha256", srs, "-rehearsal",
+		"-r1cs", r1cs, "-circuits", circuits, "-out", filepath.Join(dir, "state-0")); code != 0 {
+		t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
+	}
+	keyFile := filepath.Join(t.TempDir(), "sign.key")
+	code, stdout, stderr := runCommand("signing-key", "-out", keyFile)
+	if code != 0 {
+		t.Fatalf("signing-key: %d\n%s%s", code, stdout, stderr)
+	}
+	pub := strings.Fields(stdout)[len(strings.Fields(stdout))-1]
+	key, err := readSigningKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAt := time.Now().Add(time.Hour)
+	round, err := drand.RoundAt(closeAt.Add(time.Minute + coordinator.BeaconMargin + time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := coordinator.New(coordinator.Config{
+		Dir: dir, Auth: coordinator.AuthOpen, Turn: time.Minute, Presence: 5 * time.Second, Poll: 20 * time.Millisecond,
+		CloseAt: closeAt, DrandRound: round, SignKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(c.Handler())
+	defer srv.Close()
+
+	// Pinned to another SRS, the program stops before contributing.
+	other := strings.Repeat("ee", 32)
+	code, stdout, stderr = runCommand("join", "-url", srv.URL, "-name", "eve", "-sign-key", pub, "-srs-sha256", other)
+	if code == 0 || !strings.Contains(stdout+stderr, "stopping before any randomness is drawn") || strings.Contains(stdout, "Contributing.") {
+		t.Fatalf("join -srs-sha256 <another SRS>: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = runCommand("join", "-url", srv.URL, "-name", "alice", "-sign-key", pub, "-srs-sha256", srs)
+	if code != 0 || !strings.Contains(stdout, "It is test's Phase 2, on the SRS of sha256 "+srs) ||
+		!strings.Contains(stdout, "circuit Committed: constraint system sha256 ") || !strings.Contains(stdout, "signed its acceptance with the key announced") {
+		t.Fatalf("a signed Phase 2 join, pinned to the SRS: exit %d\n%s%s", code, stdout, stderr)
+	}
+	accepted := filepath.Join(t.TempDir(), "alice")
+	if err := os.WriteFile(accepted, []byte(acceptanceLine(t, stdout)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mine := sha256Hex(t, filepath.Join(dir, "state-1"))
+	if !strings.Contains(stdout, "to test's Phase 2 on the SRS of sha256 "+srs) {
+		t.Errorf("join's report does not name the protocol and the SRS:\n%s", stdout)
+	}
+	if code, _, _ := runCommand("join", "-url", srv.URL, "-srs-sha256", "zz"); code != 2 {
+		t.Errorf("join -srs-sha256 zz: exit %d, want 2", code)
+	}
+	if code, _, _ := runCommand("contribute", "-in", filepath.Join(dir, "state-1"), "-out", filepath.Join(t.TempDir(), "next"), "-srs-sha256", "zz"); code != 2 {
+		t.Errorf("contribute -srs-sha256 zz: exit %d, want 2", code)
+	}
+	// A file replaced between what contribute describes and what it
+	// contributes to leaves nothing to publish.
+	swapped, next := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "next")
+	if err := os.WriteFile(swapped, readFile(t, filepath.Join(dir, "state-1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	contributeByHand = func(in, out string) (ceremony.Receipt, error) {
+		if err := os.WriteFile(in, readFile(t, filepath.Join(dir, "state-0")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return ceremony.Contribute(in, out)
+	}
+	code, stdout, stderr = runCommand("contribute", "-in", swapped, "-out", next, "-srs-sha256", srs)
+	contributeByHand = ceremony.Contribute
+	if code == 0 || !strings.Contains(stdout+stderr, "changed while it was contributed to") {
+		t.Errorf("contribute of a file replaced meanwhile: exit %d\n%s%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("contribute of a file replaced meanwhile left %s: %v", next, err)
+	}
+
+	// By hand, contribute shows what it contributes to first, and holds to
+	// the SRS given.
+	for _, c := range []struct {
+		pin  string
+		want string
+		ok   bool
+	}{{other, "not a Phase 2 on the SRS of sha256", false}, {srs, "test Phase 2 (Committed, Cubic), after 1 contributions; compare with the announcement", true}} {
+		code, stdout, stderr := runCommand("contribute", "-in", filepath.Join(dir, "state-1"), "-out", filepath.Join(t.TempDir(), "next"), "-srs-sha256", c.pin)
+		if (code == 0) != c.ok || !strings.Contains(stdout+stderr, c.want) || !c.ok && strings.Contains(stdout, "Contributing.") {
+			t.Errorf("contribute -srs-sha256 %s: exit %d\n%s%s", c.pin, code, stdout, stderr)
+		}
+	}
+
+	// The acceptance, checked in full from a copy the coordinator does not
+	// serve, under the announced head.
+	copied := t.TempDir()
+	for _, f := range []string{"state-0", "state-1", "state-1.json"} {
+		if err := os.WriteFile(filepath.Join(copied, f), readFile(t, filepath.Join(dir, f)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := httptest.NewServer(http.FileServer(http.Dir(copied)))
+	defer host.Close()
+	code, stdout, stderr = runCommand("verify", "-static", host.URL, "-dir", t.TempDir(), "-head", mine, "-ceremony", "test",
+		"-srs", p("srs"), "-srs-sha256", srs, "-rehearsal", "-r1cs", r1cs, "-circuits", circuits,
+		"-key", pub, "-drand", fmt.Sprint(round), "-accepted", accepted, "-mine", mine)
+	if code != 0 || !strings.Contains(stdout, "OK: test's Phase 2") || !strings.Contains(stdout, "accepted and signed") {
+		t.Fatalf("verify of the signed Phase 2, with the acceptance: exit %d\n%s%s", code, stdout, stderr)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -903,5 +904,70 @@ func wantReadableByAll(t *testing.T, path string) {
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
 		t.Fatalf("%s is %v, want -rw-r--r--", path, info.Mode())
+	}
+}
+
+// TestDescribe: Describe says of a state in memory what Inspect says of its
+// file, a Phase 2's protocol, circuits and SRS included, reading of a Phase 1
+// only what names it; it refuses a state cut short or run on, a Phase 1 of a
+// domain no Phase 1 has, and an SRS, which takes no contribution.
+func TestDescribe(t *testing.T) {
+	f := newFixture(t)
+	for _, path := range []string{f.p1[0], f.p1[2], f.p2[0], f.p2[3]} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := Inspect(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Describe(bytes.NewReader(data), int64(len(data)))
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("Describe(%s) = %+v, %v; Inspect says %+v", filepath.Base(path), got, err, want)
+		}
+		for _, c := range []struct {
+			what string
+			data []byte
+			size int64
+		}{
+			{"cut short", data[:len(data)-1], int64(len(data))},
+			{"run on", append(slices.Clone(data), 0), int64(len(data))},
+		} {
+			if _, err := Describe(bytes.NewReader(c.data), c.size); err == nil {
+				t.Errorf("Describe(%s, %s): taken", filepath.Base(path), c.what)
+			}
+		}
+	}
+	bad := f.rewritePhase1(t, f.p1[1], "p1-domain-3", func(s *phase1State) {})
+	data, err := os.ReadFile(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(magic)+1+7] = 3 // the domain size, big-endian after the header: 64 becomes 3
+	if _, err := Describe(bytes.NewReader(data), int64(len(data))); err == nil {
+		t.Error("Describe of a Phase 1 of domain 3: taken")
+	}
+	srs, err := os.ReadFile(f.srs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Describe(bytes.NewReader(srs), int64(len(srs))); !errors.Is(err, ErrKind) {
+		t.Errorf("Describe of an SRS: %v, want ErrKind", err)
+	}
+	p2, err := os.ReadFile(f.p2[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2[len(magic)+1] = 0 // a Phase 2 of no ceremony name, its size the same
+	if _, err := Describe(bytes.NewReader(p2), int64(len(p2))); err == nil {
+		t.Error("Describe of a Phase 2 that does not decode: taken")
+	}
+	many := Info{Kind: KindPhase2, Circuits: make([]string, 67), R1CS: make([][32]byte, 67)}
+	if lines := strings.Count(Circuits(many, 64), "\n"); lines != 65 || !strings.Contains(Circuits(many, 64), "and 3 more circuits") {
+		t.Errorf("Circuits of 67 circuits, at most 64: %d lines\n%s", lines, Circuits(many, 64))
+	}
+	if lines := strings.Count(Circuits(many, 0), "\n"); lines != 67 {
+		t.Errorf("Circuits of 67 circuits, all: %d lines", lines)
 	}
 }

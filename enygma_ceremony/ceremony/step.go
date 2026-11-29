@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -84,6 +85,84 @@ func Inspect(path string) (Info, error) {
 		return s.info(h), err
 	}
 	return Info{}, fmt.Errorf("%s: %w: unknown %s", path, ErrFormat, kind)
+}
+
+// Describe describes the Phase 1 or Phase 2 state read from r, size bytes
+// long, as Inspect describes a file, for whoever is about to contribute to it
+// to compare what names its phase with the announcement (audit H1; the
+// review of the remediation, §1). Of a Phase 1 it decodes only what names it,
+// its domain size and index, leaving the rest to the contribution, which
+// decodes it whole; a Phase 2, small, it decodes whole. Info.Hash is the
+// sha256 of all size bytes.
+func Describe(r io.Reader, size int64) (Info, error) {
+	h := sha256.New()
+	counted := &countingReader{r: r}
+	br := bufio.NewReaderSize(io.TeeReader(counted, h), 1<<20)
+	head, err := br.Peek(len(magic) + 1)
+	if err != nil || string(head[:len(magic)]) != magic {
+		return Info{}, ErrFormat
+	}
+	var info Info
+	switch kind := Kind(head[len(magic)]); kind {
+	case KindPhase1:
+		b := &body{r: br, left: size}
+		s := new(phase1State)
+		if _, err := readHeader(b); err != nil {
+			return Info{}, err
+		}
+		if err := get(b, &s.n, &s.index); err != nil {
+			return Info{}, err
+		}
+		if err := checkDomain(s.n); err != nil {
+			return Info{}, err
+		}
+		info = s.info([32]byte{})
+	case KindPhase2:
+		s := new(phase2State)
+		if err := read(br, size, kind, s); err != nil {
+			return Info{}, err
+		}
+		info = s.info([32]byte{})
+	default:
+		return Info{}, fmt.Errorf("%w: a %s takes no contribution", ErrKind, kind)
+	}
+	if _, err := io.Copy(io.Discard, br); err != nil { // the rest, hashed
+		return Info{}, err
+	}
+	if counted.n != size {
+		return Info{}, fmt.Errorf("%w: %d bytes, announced as %d", ErrFormat, counted.n, size)
+	}
+	copy(info.Hash[:], h.Sum(nil))
+	return info, nil
+}
+
+// Circuits lists a Phase 2's circuits, a line each, with their constraint
+// systems' sha256s, indented, for comparing with the announcement: at most
+// most of them, then how many more (every one when most is 0; a protocol has
+// a few, and a state a coordinator hands over could claim tens of
+// thousands). Nothing for anything else.
+func Circuits(i Info, most int) string {
+	var b strings.Builder
+	for j, name := range i.Circuits {
+		if j == most && most > 0 {
+			fmt.Fprintf(&b, "  and %d more circuits\n", len(i.Circuits)-j)
+			break
+		}
+		fmt.Fprintf(&b, "  circuit %s: constraint system sha256 %x\n", name, i.R1CS[j])
+	}
+	return b.String()
+}
+
+// countingReader counts what is read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // Contribute reads the Phase 1 or Phase 2 state at in, adds this machine's

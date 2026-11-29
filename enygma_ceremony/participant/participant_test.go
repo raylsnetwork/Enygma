@@ -340,7 +340,7 @@ func TestStopsAfterSoManyTurns(t *testing.T) {
 	var out syncBuffer
 	c := p.client(t, "alice")
 	c.Out = &out
-	c.made = append(c.made, ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xab}}}) // uploaded in a turn whose answer was lost
+	c.made = append(c.made, made{Receipt: ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xab}}}}) // uploaded in a turn whose answer was lost
 	c.pause = func(_ context.Context, d time.Duration) error {
 		mu.Lock()
 		waited = append(waited, d)
@@ -393,8 +393,8 @@ func TestRetriesOneTurnSoOften(t *testing.T) {
 	var out syncBuffer
 	c := p.client(t, "alice")
 	c.Out = &out
-	c.made = append(c.made, ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xcd}}}) // uploaded in a turn whose answer was lost
-	c.made = append(c.made, ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xef}}}) // refused outright
+	c.made = append(c.made, made{Receipt: ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xcd}}}}) // uploaded in a turn whose answer was lost
+	c.made = append(c.made, made{Receipt: ceremony.Receipt{Info: ceremony.Info{Hash: [32]byte{0xef}}}}) // refused outright
 	c.refused = append(c.refused, [32]byte{0xef})
 	c.pause = func(context.Context, time.Duration) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1073,4 +1073,25 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// TestContributionIsOnTheStateHandedOver: a contribution the child made on
+// other bytes than those the program read, and showed its participant, is
+// not uploaded (the remediation review, §1).
+func TestContributionIsOnTheStateHandedOver(t *testing.T) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	c := p.client(t, "alice")
+	var out syncBuffer
+	c.Out = &out
+	c.Contribute = func(in io.Reader, size int64, w io.Writer, report func(ceremony.Progress)) (ceremony.Receipt, error) {
+		r, err := ceremony.ContributeWithProgress(in, size, w, report)
+		r.In[0] ^= 1 // as if it had contributed to another state
+		return r, err
+	}
+	if _, err := c.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "not the state of sha256") {
+		t.Fatalf("a contribution on other bytes than those handed over: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "Uploading") {
+		t.Fatalf("uploaded a contribution on other bytes than those handed over:\n%s", out.String())
+	}
 }

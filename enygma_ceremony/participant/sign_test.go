@@ -37,8 +37,9 @@ func TestSignedAcceptance(t *testing.T) {
 	var startHash, mineHash [32]byte
 	copy(startHash[:], bytes.Repeat([]byte{0}, 32))
 	copy(mineHash[:], bytes.Repeat([]byte{0x11}, 32))
-	madeOn := func(in byte) []ceremony.Receipt { // this run's contribution, made on the state in, to a Phase 1 at 8
-		return []ceremony.Receipt{{Info: ceremony.Info{Kind: ceremony.KindPhase1, N: 8, Index: 1, Hash: mineHash}, In: [32]byte{in}}}
+	madeOn := func(in byte) []made { // this run's contribution, made on the state in, to a Phase 1 at 8
+		return []made{{Receipt: ceremony.Receipt{Info: ceremony.Info{Kind: ceremony.KindPhase1, N: 8, Index: 1, Hash: mineHash}, In: [32]byte{in}},
+			phase: transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8})}}
 	}
 	phase, otherPhase := transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8}), transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 16})
 	entry := transcript.Entry{Index: 1, Participant: "alice", Identity: "open:a", SHA256: mine, Prev: start, At: time.Unix(1, 0).UTC(), Round: 7}
@@ -46,9 +47,9 @@ func TestSignedAcceptance(t *testing.T) {
 		what      string
 		configKey string
 		entry     *transcript.Entry
-		want      string             // in the error; "" for none
-		made      []ceremony.Receipt // this run's contributions; none, and Mine, when nil
-		phase     string             // the phase the coordinator names; phase when empty
+		want      string // in the error; "" for none
+		made      []made // this run's contributions; none, and Mine, when nil
+		phase     string // the phase the coordinator names; phase when empty
 	}{
 		{"signed with the key announced", hex.EncodeToString(pub), ptr(transcript.Sign(key, phase, entry)), "", nil, ""},
 		{"signed with another key", hex.EncodeToString(pub), ptr(transcript.Sign(otherKey, phase, entry)), "is not signed with the key", nil, ""},

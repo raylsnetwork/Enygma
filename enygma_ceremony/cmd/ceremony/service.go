@@ -38,6 +38,7 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
 	signKey := keyFlag(fs, "sign-key", "the key the coordinator signs its acceptances with, as announced: a coordinator naming another, or an acceptance not signed with it, is refused")
+	srsPin := fs.String("srs-sha256", "", "a Phase 2: the sha256 of the SRS announced for it; a state handed over that is not a Phase 2 on that SRS is refused before any randomness is drawn")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
@@ -49,7 +50,14 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
+		pin, err := sha256List(*srsPin)
+		if err != nil || len(pin) > 1 {
+			return fmt.Errorf("%w: -srs-sha256 is one sha256", errUsage)
+		}
 		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key}
+		if len(pin) == 1 {
+			c.SRS = &pin[0]
+		}
 		if isTerminal(os.Stdin) {
 			c.AskName = askName(bufio.NewReader(os.Stdin), w)
 		}
@@ -130,7 +138,7 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 		fmt.Fprintf(w, "  to Phase 1 for circuits of up to %d constraints\n", r.Of.N)
 	case ceremony.KindPhase2:
 		// Whose keys depends on the SRS it builds on (audit H1).
-		fmt.Fprintf(w, "  to a Phase 2 on the SRS of sha256 %x: check it is the one announced\n", r.Of.SRS)
+		fmt.Fprintf(w, "  to %s's Phase 2 on the SRS of sha256 %x: check it is the one announced\n", r.Of.Ceremony, r.Of.SRS)
 	}
 	fmt.Fprintf(w, "  on top of sha256 %x\n", r.Prev)
 	fmt.Fprintf(w, "  your contribution sha256 %x  <- publish this yourself, where the coordinator has no say\n", r.SHA256)
