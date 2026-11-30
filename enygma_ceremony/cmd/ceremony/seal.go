@@ -76,6 +76,11 @@ type chain struct {
 	closes  time.Time  // when the phase closed, as its closed marker says; zero when none
 	round   uint64     // the drand round the phase closed with, as its closed marker says; zero when none
 	signed  uint64     // the drand round its contributions are signed for (ADR 0009); zero when they are not
+	// scheduled and scheduledRound are the close and the round the phase was
+	// run to, as its schedule says (coordinator.ScheduleFile); zero when it
+	// has none: a phase stopped before its close has no marker.
+	scheduled      time.Time
+	scheduledRound uint64
 }
 
 // sealed is c as the library seals it: up to its head, with its receipts.
@@ -160,7 +165,7 @@ func (cc *chainChoice) read(args []string, w io.Writer) (chain, error) {
 	}
 	var c chain
 	if *cc.dir != "" {
-		c, err = loadChain(*cc.dir, h, w, key)
+		c, err = loadChain(*cc.dir, h, w, key, *cc.rehearsal, "-key")
 	} else {
 		c, err = checkChain(chain{paths: args, head: h}, w)
 	}
@@ -217,11 +222,16 @@ func sha256List(s string) ([][32]byte, error) {
 }
 
 // loadChain lists the contributions of the transcript in dir, which must end
-// at head, each signed with key when key is not nil (ADR 0009).
-func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey) (chain, error) {
+// at head, each signed with key when key is not nil (ADR 0009). A signed
+// transcript takes a key, but in a rehearsal: sealed unchecked, a signature
+// damaged after verify would go unseen (the second review, 12).
+func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, rehearsal bool, keyFlag string) (chain, error) {
 	t, err := transcript.Load(dir)
 	if err != nil {
 		return chain{}, err
+	}
+	if key == nil && !rehearsal && slices.ContainsFunc(t.Contributions, func(e transcript.Entry) bool { return e.Sig != "" }) {
+		return chain{}, fmt.Errorf("%w: %s is signed: give the key announced (%s), to check each signature as it is sealed", errUsage, dir, keyFlag)
 	}
 	if key != nil {
 		start, err := ceremony.Inspect(transcript.Path(dir, 0))
@@ -229,17 +239,25 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey) (chain, err
 			return chain{}, err
 		}
 		if _, err := transcript.CheckSigned(t, key, transcript.Phase(start)); err != nil {
-			return chain{}, fmt.Errorf("NOT SIGNED: %w (a rehearsal that signs nothing: -key '')", err)
+			return chain{}, fmt.Errorf("NOT SIGNED: %w (a phase that signs nothing: %s '')", err, keyFlag)
 		}
 	}
 	closes, round, err := coordinator.ClosedWith(dir)
 	if err != nil {
 		return chain{}, err
 	}
+	scheduled, scheduledRound, err := coordinator.ScheduledWith(dir)
+	if err != nil {
+		return chain{}, err
+	}
+	if scheduled.Nanosecond() != 0 {
+		return chain{}, fmt.Errorf("%s's schedule names a close finer than a second, %s, which an earlier build took and no closed marker "+
+			"or SRS can record: no seal of it holds; run the phase again, with a close in whole seconds", dir, scheduled.UTC().Format(time.RFC3339Nano))
+	}
 	if err := entryTimes(t); err != nil {
 		return chain{}, err
 	}
-	c := chain{head: head, closes: closes, round: round}
+	c := chain{head: head, closes: closes, round: round, scheduled: scheduled, scheduledRound: scheduledRound}
 	for _, e := range t.Contributions {
 		c.paths = append(c.paths, transcript.Path(dir, e.Index))
 		c.last = e.At
@@ -329,6 +347,11 @@ func (b *beaconChoice) usage() error {
 	case *b.unverified != "" && !*b.rehearsal:
 		return fmt.Errorf("%w: -unverified-beacon is a rehearsal's beacon, which nothing checks: give -rehearsal, or the announced -drand and -close-at", errUsage)
 	}
+	if *b.closeAt != "" {
+		if _, err := parseClose(*b.closeAt); err != nil {
+			return fmt.Errorf("%w: -close-at: %v", errUsage, err)
+		}
+	}
 	return nil
 }
 
@@ -342,7 +365,7 @@ func (b *beaconChoice) read(w io.Writer, c chain) (ceremony.Beacon, beaconRecord
 	var closes time.Time
 	if *b.round != 0 {
 		var err error
-		if closes, err = time.Parse(time.RFC3339, *b.closeAt); err != nil {
+		if closes, err = parseClose(*b.closeAt); err != nil {
 			return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("%w: -close-at: %v", errUsage, err)
 		}
 	}
@@ -362,19 +385,35 @@ func (b *beaconChoice) read(w io.Writer, c chain) (ceremony.Beacon, beaconRecord
 
 // holdsTo checks that a seal of c with drand round (zero for a beacon not
 // from drand) and the close closes (zero with it) holds to what c's
-// directory records: the round and close of its closed marker, and the round
-// its contributions are signed for. how says what to do instead.
+// directory records: the round and close of its closed marker, of its
+// schedule, and the round its contributions are signed for. how says what
+// to do instead.
 func (c chain) holdsTo(round uint64, closes time.Time, how string) error {
 	switch {
 	case c.round != 0 && round != c.round:
 		return fmt.Errorf("the phase closed with drand round %d as its beacon (its closed marker says so): %s -drand %d", c.round, how, c.round)
 	case c.signed != 0 && round != c.signed:
 		return fmt.Errorf("the phase's contributions are signed for drand round %d, the round it was run with: %s -drand %d", c.signed, how, c.signed)
+	case c.scheduledRound != 0 && round != c.scheduledRound:
+		return fmt.Errorf("the phase was run to drand round %d as its beacon (its schedule says so): %s -drand %d", c.scheduledRound, how, c.scheduledRound)
 	case round != 0 && !c.closes.IsZero() && !closes.Equal(c.closes):
 		return fmt.Errorf("the phase closed at %s (its closed marker says so), not %s: %s -close-at %s",
 			c.closes.UTC().Format(time.RFC3339), closes.UTC().Format(time.RFC3339), how, c.closes.UTC().Format(time.RFC3339))
+	case round != 0 && !c.scheduled.IsZero() && !closes.Equal(c.scheduled):
+		return fmt.Errorf("the phase was run to close at %s (its schedule says so), not %s: %s -close-at %s",
+			c.scheduled.UTC().Format(time.RFC3339), closes.UTC().Format(time.RFC3339), how, c.scheduled.UTC().Format(time.RFC3339))
 	}
 	return nil
+}
+
+// parseClose reads a close as announced: RFC 3339, in whole seconds, as
+// the closed marker and an SRS record it (the second review, 6).
+func parseClose(s string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err == nil && t.Nanosecond() != 0 {
+		err = fmt.Errorf("%s is finer than a second: a close is in whole seconds", s)
+	}
+	return t, err
 }
 
 // unverifiedBeacon is beacon, which nothing checks, said loudly.
@@ -403,7 +442,7 @@ func drandBeacon(w io.Writer, round uint64, closes, last time.Time) (ceremony.Be
 		return ceremony.Beacon{}, beaconRecord{}, fmt.Errorf("drand round %d came out at %s, not after the last contribution, accepted at %s",
 			round, out.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339))
 	}
-	beacon, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays(), round)
+	beacon, err := fetchBeacon(round)
 	if err != nil {
 		return ceremony.Beacon{}, beaconRecord{}, err
 	}
@@ -413,11 +452,39 @@ func drandBeacon(w io.Writer, round uint64, closes, last time.Time) (ceremony.Be
 	}, nil
 }
 
+// fetchBeacon fetches drand quicknet's round, checked against its key: a
+// test of a seal that takes a round sets it.
+var fetchBeacon = func(round uint64) ([32]byte, error) {
+	return drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays(), round)
+}
+
+// emptyGiven refuses a flag of names given with nothing in it, such as an
+// unset shell variable: taken as left out, it would check nothing (the
+// second review, 10 and 21).
+func emptyGiven(fs *flag.FlagSet, names ...string) error {
+	var empty []string
+	fs.Visit(func(f *flag.Flag) {
+		if slices.Contains(names, f.Name) && strings.Trim(f.Value.String(), ", \t") == "" {
+			empty = append(empty, "-"+f.Name)
+		}
+	})
+	if len(empty) > 0 {
+		return fmt.Errorf("%w: %s given with nothing in it (an unset shell variable?): give it its value, or leave it out", errUsage, strings.Join(empty, ", "))
+	}
+	return nil
+}
+
 // srsChoice is a Phase 2 command's SRS flags.
 type srsChoice struct {
 	path, sha256, phase1, phase1Head, phase1CloseAt *string
 	phase1Drand                                     *uint64
 	rehearsal                                       *bool
+	// keyIn is the key a -phase1 reseal checks Phase 1's signatures with,
+	// unless -phase1-key gives another (phase1Key): the command's -key (the
+	// second review, 12).
+	keyIn     func() (ed25519.PublicKey, error)
+	phase1Key *string
+	fs        *flag.FlagSet
 }
 
 // srsFlags declares a Phase 2 command's SRS flags (audit H1): -srs, the SRS
@@ -447,6 +514,8 @@ func srsFlags(fs *flag.FlagSet, reseal bool) *srsChoice {
 		c.phase1Head = fs.String("phase1-head", "", "with -phase1: Phase 1's head as announced, which the SRS must have been sealed up to")
 		c.phase1Drand = fs.Uint64("phase1-drand", 0, "with -phase1: Phase 1's drand round as announced, which the SRS must have been sealed with")
 		c.phase1CloseAt = fs.String("phase1-close-at", "", "with -phase1: Phase 1's close as announced, RFC 3339, which the SRS must have been sealed with")
+		c.phase1Key = fs.String("phase1-key", "", "with -phase1: the key Phase 1 was signed with, as announced, when not -key's ('' for none); every contribution resealed must be signed with it")
+		c.fs = fs
 	}
 	return c
 }
@@ -477,8 +546,12 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 	fmt.Fprintf(w, "SRS %s: sha256 %x\n  %s\n", *c.path, info.Hash, sealedFrom(*info.Phase1))
 	srs := ceremony.SRS{Path: *c.path, Rehearsal: *c.rehearsal}
 	if phase1 == "" {
-		if c.phase1 != nil && (*c.phase1Drand != 0 || *c.phase1CloseAt != "") {
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-drand and -phase1-close-at go with -phase1", errUsage)
+		phase1KeyGiven := false
+		if c.fs != nil {
+			c.fs.Visit(func(f *flag.Flag) { phase1KeyGiven = phase1KeyGiven || f.Name == "phase1-key" })
+		}
+		if c.phase1 != nil && (*c.phase1Drand != 0 || *c.phase1CloseAt != "" || phase1KeyGiven) {
+			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-drand, -phase1-close-at and -phase1-key go with -phase1", errUsage)
 		}
 		b, err := hex.DecodeString(*c.sha256)
 		if err != nil || len(b) != len(srs.SHA256) {
@@ -497,7 +570,7 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 	// The round and close it says it was sealed with must be the announced
 	// ones: a transcript reseals as well with another genuine round.
 	if beacon := info.Phase1.Beacon; beacon.DrandRound != 0 {
-		closes, err := time.Parse(time.RFC3339, *c.phase1CloseAt)
+		closes, err := parseClose(*c.phase1CloseAt)
 		switch {
 		case *c.phase1Drand == 0 || *c.phase1CloseAt == "":
 			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: with -phase1, give Phase 1's drand round and close as announced (-phase1-drand, -phase1-close-at)", errUsage)
@@ -513,7 +586,25 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 	} else if *c.phase1Drand != 0 || *c.phase1CloseAt != "" {
 		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: the SRS was sealed with a beacon not from drand, a rehearsal's: it names no round or close for -phase1-drand or -phase1-close-at to be", ceremony.ErrSRS)
 	}
-	resealed, err := resealPhase1(w, phase1, *info.Phase1)
+	var key ed25519.PublicKey
+	if c.keyIn != nil {
+		if key, err = c.keyIn(); err != nil {
+			return ceremony.SRS{}, ceremony.Info{}, err
+		}
+	}
+	phase1KeyGiven := false
+	if c.fs != nil {
+		c.fs.Visit(func(f *flag.Flag) { phase1KeyGiven = phase1KeyGiven || f.Name == "phase1-key" })
+	}
+	if phase1KeyGiven {
+		key = nil
+		if *c.phase1Key != "" {
+			if key, err = transcript.ParseKey(*c.phase1Key); err != nil {
+				return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-key: %v", errUsage, err)
+			}
+		}
+	}
+	resealed, err := resealPhase1(w, phase1, *info.Phase1, key, *c.rehearsal)
 	if err != nil {
 		return ceremony.SRS{}, ceremony.Info{}, err
 	}
@@ -536,16 +627,17 @@ func sealedFrom(p ceremony.Provenance) string {
 }
 
 // resealPhase1 reseals the Phase 1 transcript in dir as p says an SRS was
-// sealed: up to its head, with its beacon (drand's round, fetched and
-// checked again, or a rehearsal's, which the Phase 2 then refuses unless
-// told), and returns the sha256 of the SRS it gets.
-func resealPhase1(w io.Writer, dir string, p ceremony.Provenance) ([32]byte, error) {
-	c, err := loadChain(dir, hex.EncodeToString(p.Head[:]), w, nil)
+// sealed: up to its head, each signature checked with key, as a seal of it
+// checks them, with its beacon (drand's round, fetched and checked again,
+// or a rehearsal's, which the Phase 2 then refuses unless told), and
+// returns the sha256 of the SRS it gets.
+func resealPhase1(w io.Writer, dir string, p ceremony.Provenance, key ed25519.PublicKey, rehearsal bool) ([32]byte, error) {
+	c, err := loadChain(dir, hex.EncodeToString(p.Head[:]), w, key, rehearsal, "-phase1-key")
 	if err != nil {
 		return [32]byte{}, err
 	}
 	// As a seal of the directory would (beaconChoice.read): its closed
-	// marker, and the round its contributions are signed for.
+	// marker, the round its contributions are signed for, and its schedule.
 	if err := c.holdsTo(p.Beacon.DrandRound, p.Beacon.CloseAt, "the SRS was not sealed from it with"); err != nil {
 		return [32]byte{}, fmt.Errorf("%w: %v", ceremony.ErrSRS, err)
 	}

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -190,6 +191,9 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *in == "" || *out == "" || len(args) != 0 {
 			return fmt.Errorf("%w: contribute takes -in and -out", errUsage)
 		}
+		if err := emptyGiven(fs, "prev", "srs-sha256"); err != nil {
+			return err
+		}
 		want, err := sha256List(*prev)
 		if err != nil || len(want) > 1 {
 			return fmt.Errorf("%w: -prev is one sha256", errUsage)
@@ -198,8 +202,12 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(wantSRS) > 1 {
 			return fmt.Errorf("%w: -srs-sha256 is one sha256", errUsage)
 		}
+		if err := mustBeNew(*out); err != nil {
+			return err
+		}
 		// What the state is, before the minutes a contribution takes, to
-		// compare with the announcement (audit H1).
+		// compare with the announcement (audit H1), and refused on its pins
+		// at once, before anything is copied.
 		f, err := os.Open(*in)
 		if err != nil {
 			return err
@@ -219,26 +227,72 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("%s is %s, not a Phase 2 on the SRS of sha256 %x given (-srs-sha256): not contributing", *in, describe(info), wantSRS[0])
 		}
 		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
-		// Before the minutes a contribution takes; the bytes contributed to
-		// are checked again below.
 		if len(want) == 1 && info.Hash != want[0] {
 			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): not contributing", *in, info.Hash, want[0])
 		}
+		// Then copied where only this program writes, beside -out, and
+		// contributed to there, the copy holding the sha256 described: a
+		// file replaced meanwhile changes nothing. The contribution, made
+		// there too, appears at -out only once every check has passed (the
+		// second review, 10).
+		work, err := os.MkdirTemp(filepath.Dir(*out), ".contribute-")
+		if err != nil {
+			return err
+		}
+		keep := false // a contribution checked that could not be put at -out: kept, and said where
+		defer func() {
+			if !keep {
+				_ = os.RemoveAll(work) // the copy, and a contribution not published
+			}
+		}()
+		state, made := filepath.Join(work, "in"), filepath.Join(work, "out")
+		copied, err := copyFile(*in, state, 0o600)
+		if err != nil {
+			return fmt.Errorf("%s: %w", *in, err)
+		}
+		if copied != info.Hash {
+			return fmt.Errorf("%s changed after it was described: it had sha256 %x as described, and %x copied: not contributing", *in, info.Hash, copied)
+		}
 		fmt.Fprintln(w, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
-		r, err := contributeByHand(*in, *out)
+		r, err := contributeByHand(state, made)
 		if err != nil {
 			return err
 		}
 		// The input's sha256 is that of the bytes contributed to (audit M3):
 		// a decoy handed over by hand is found here, not after the fact.
 		if len(want) == 1 && r.In != want[0] {
-			return errors.Join(fmt.Errorf("%s has sha256 %x, not the %x given (-prev): nothing to publish", *in, r.In, want[0]), os.Remove(*out))
+			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): nothing to publish", *in, r.In, want[0])
 		}
 		// And they are the bytes described above, and checked against
-		// -srs-sha256: a file replaced meanwhile is found here.
+		// -srs-sha256: the copy changed meanwhile is found here.
 		if r.In != info.Hash {
-			return errors.Join(fmt.Errorf("%s changed while it was contributed to: it had sha256 %x as described, and %x contributed to: nothing to publish",
-				*in, info.Hash, r.In), os.Remove(*out))
+			return fmt.Errorf("%s changed while it was contributed to: it had sha256 %x as described, and %x contributed to: nothing to publish",
+				*in, info.Hash, r.In)
+		}
+		// Published at -out, which must still be new, only now: linked, or,
+		// on a filesystem with no links (exFAT, FAT, many shares), copied
+		// to a new file there. One that cannot be put there is kept, and
+		// said where (the second review, 10).
+		kept := func(why error) error {
+			keep = true
+			return fmt.Errorf("%w: your contribution, checked, is %s, sha256 %x: put it at -out yourself, then remove %s", why, made, r.Hash, work)
+		}
+		if err := link(made, *out); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return kept(fmt.Errorf("writing %s: %w", *out, err))
+			}
+			copied, cerr := copyFile(made, *out, 0o644)
+			if cerr == nil && copied != r.Hash {
+				cerr = errors.Join(fmt.Errorf("the copy has sha256 %x, not the contribution's", copied), os.Remove(*out))
+			}
+			if cerr != nil {
+				return kept(fmt.Errorf("writing %s: %v, %w", *out, err, cerr))
+			}
+		}
+		// In place: a directory that will not sync (some shares) is said,
+		// and the receipt printed all the same.
+		if err := syncOut(filepath.Dir(*out)); err != nil {
+			fmt.Fprintf(w, "WARNING: %s is written, but its directory could not be synced (%v): it may not last a crash; check it is there before handing it over.\n", *out, err)
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n", describe(r.Info), *out)
 		fmt.Fprint(w, provenance(r.Info))
@@ -247,6 +301,42 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		fmt.Fprint(w, checkAdvice(r.Hash, r.Kind))
 		return nil
 	}
+}
+
+// link is os.Link, and syncOut durable.SyncDir: a test of a filesystem
+// with no links, or whose directories do not sync, sets them.
+var (
+	link    = os.Link
+	syncOut = durable.SyncDir
+)
+
+// copyFile copies the file at from to a new file at to, of mode perm,
+// synced, and returns the sha256 of what it copied. A copy that fails is
+// removed: no part of it is left at to.
+func copyFile(from, to string, perm os.FileMode) ([32]byte, error) {
+	src, err := os.Open(from)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(dst, h), src)
+	if err == nil && perm&0o044 == 0o044 {
+		err = durable.Readable(dst) // perm, whatever the umask (audit I19)
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	if err = errors.Join(err, dst.Close()); err != nil {
+		return [32]byte{}, errors.Join(err, os.Remove(to))
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
 }
 
 // phase1New writes the start of Phase 1.
@@ -301,6 +391,9 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *out == "" {
 			return fmt.Errorf("%w: phase1-seal takes -transcript, -head, -include, the beacon (-drand with -close-at) and -out "+
 				"(a rehearsal, -rehearsal: the contributions as files, no -include, -unverified-beacon)", errUsage)
+		}
+		if err := emptyGiven(fs, "head", "include", "close-at"); err != nil {
+			return err
 		}
 		if err := beacon.usage(); err != nil {
 			return err
@@ -385,6 +478,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	chain := chainFlags(fs, srsIn.rehearsal)
+	srsIn.keyIn = chain.keyIn // -phase1's reseal checks Phase 1's signatures with -key, as the seal does Phase 2's
 	beacon := beaconFlags(fs, srsIn.rehearsal)
 	keys := fs.String("keys", "", "a new directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key, "+
 		"with their record: they appear in it together")
@@ -393,6 +487,9 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 (or -phase1 with -phase1-head, -phase1-drand and -phase1-close-at), -r1cs, "+
 				"-transcript, -head, -include, the beacon (-drand with -close-at) and -keys (a rehearsal, -rehearsal: the contributions as files, no -include, "+
 				"-unverified-beacon)", errUsage)
+		}
+		if err := emptyGiven(fs, "head", "include", "srs-sha256", "phase1-head", "close-at", "phase1-close-at"); err != nil {
+			return err
 		}
 		if err := beacon.usage(); err != nil {
 			return err

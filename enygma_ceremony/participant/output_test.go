@@ -322,7 +322,7 @@ func TestReceiptWhenTheAnswerIsLost(t *testing.T) {
 		// Restarted closed, the coordinator forgets the session, and answers
 		// the program joining again that the phase is closed.
 		out, _, err := run(t, func(p *phase) {
-			p.cfg.CloseAt = time.Now().Add(-time.Second)
+			p.cfg.CloseAt = time.Now().Add(-time.Second).Truncate(time.Second) // a close is in whole seconds
 			p.restart(t)
 		}, false)
 		if !errors.Is(err, ErrClosed) || !strings.Contains(out.String(), "was uploaded, but the coordinator's answer was lost") {

@@ -166,11 +166,18 @@ with a new round.
    (a Phase 2: `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
    Either replays every step (about 45 s each at 2^18). Never seal from a directory others can
    write to. The coordinator's own directory holds its `closed` file, if it has one (a phase
-   closed at C does; one ended by a stop does not); copy it into a fetched copy, which holds the
-   states and entries only. With `closed` the seal checks your `-drand` and `-close-at` against the
-   round and close the coordinator recorded.
+   closed at C does; one ended by a stop does not), and its `schedule` (a phase started with
+   `-close-at` and `-drand` does); copy both into a fetched copy, which holds the states and
+   entries only. With either, the seal checks your `-drand` and `-close-at` against the round and
+   close the coordinator recorded; with neither, against the values you give, the announced ones.
+   `verify -drand R` also refuses a chain whose last contribution was accepted at or after R came
+   out, as the seal does. A pin, a head or a receipt given with nothing in it (an unset shell
+   variable) is refused, not taken as left out.
 2. Phase 1: `ceremony phase1-seal -transcript <the phase dir, or your copy> -head <the head> -include <lined-up receipts>
-   -drand R -close-at C -out phase1.srs`. Announce the SRS's sha256 beside the head and round.
+   -drand R -close-at C -key <the key> -out phase1.srs` (`-key`, the key announced, checks each
+   signature as it seals: a signed transcript is sealed with no key only in a rehearsal; a Phase
+   2's seal with `-phase1` checks Phase 1's with it too, or with `-phase1-key` should Phase 1
+   have been signed with another). Announce the SRS's sha256 beside the head and round.
 3. **Before any Phase 2 opens**, at least one party independent of the operator reseals Phase 1 from
    the static copy with the announced head, round and close, and the published receipts of
    contributors they trust (`-include`), and publishes the sha256 they got. It

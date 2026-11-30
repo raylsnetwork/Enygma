@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -46,6 +47,9 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	return func(args []string, w io.Writer) error {
 		if *url == "" || len(args) != 0 || *maxState < 1 {
 			return fmt.Errorf("%w: join takes -url, and a positive -max-state", errUsage)
+		}
+		if err := emptyGiven(fs, "srs-sha256", "mine"); err != nil {
+			return err
 		}
 		key, err := signKey()
 		if err != nil {
@@ -196,6 +200,11 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	head := fs.String("head", "", "the sha256 of the phase's last contribution, as announced at the close: the chain checked must end there")
 	var mine []string
 	fs.Func("mine", "a contribution's sha256 to find in the chain, as its contributor published it (yours, or one you trust); repeat it, or separate them with commas", func(v string) error {
+		// Given with nothing in it (an unset shell variable), it would look
+		// for nobody (the second review, 21).
+		if strings.Trim(v, ", \t") == "" {
+			return errors.New("given with nothing in it (an unset shell variable?): give the receipts, or leave it out")
+		}
 		mine = append(mine, strings.Split(v, ",")...)
 		return nil
 	})
@@ -217,6 +226,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	entries := fs.Bool("entries", false, "DIR as it is: check its entries make a chain to -head and each state has the sha256 its entry gives, replaying no contribution: "+
 		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
 	evidence := fs.String("evidence", "", "with -key: on EQUIVOCATION or LEFT OUT, write the evidence, whole, to this new file too (it is printed whole, as one line of JSON, either way)")
+	srsIn.keyIn = keyIn // -phase1's reseal checks Phase 1's signatures with -key
 	verifyChain := func(args []string, w io.Writer) error {
 		// withEvidence is the proof of a signed pair among the entries read,
 		// whatever else is wrong with them: a step that is not one, an
@@ -243,15 +253,18 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			var other []string
 			fs.Visit(func(f *flag.Flag) {
 				switch f.Name {
-				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "accepted", "drand", "evidence":
+				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "accepted", "drand", "evidence", "rehearsal":
 				default:
 					other = append(other, "-"+f.Name)
 				}
 			})
 			if len(other) > 0 {
-				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, -key, -accepted, -drand, and -size or -ceremony, not %s",
+				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, -key, -accepted, -drand, -rehearsal, and -size or -ceremony, not %s",
 					errUsage, strings.Join(other, ", "))
 			}
+		}
+		if err := emptyGiven(fs, "head", "srs-sha256", "phase1-head", "phase1-close-at", "url", "static"); err != nil {
+			return err
 		}
 		key, err := keyIn()
 		if err != nil {
@@ -340,6 +353,12 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// in the chain this host served, which may not be the one announced:
 		// no verdict on them (the remediation review, other table).
 		unheaded := len(announced) == 0 && (len(receipts) > 0 || len(acceptances) > 0)
+		// A signed chain checked with no key (an empty -key, or a program
+		// built for none) is checked for nothing it signs: refused but in a
+		// rehearsal, as a seal refuses it (the second review, other table).
+		if key == nil && !*srsIn.rehearsal && slices.ContainsFunc(t.Contributions, func(e transcript.Entry) bool { return e.Sig != "" }) {
+			return errors.New("NOT VERIFIED: the chain is signed: give -key <the key announced>, to check each signature (a rehearsal: -rehearsal)")
+		}
 		signed := ""
 		if key != nil {
 			phase := transcript.Phase(start)
@@ -393,6 +412,19 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// from its reader by one entry's time.
 		if terr := entryTimes(t); terr != nil {
 			return fmt.Errorf("NOT VERIFIED: no seal takes this chain: %w", terr)
+		}
+		// Nor with the round announced, out at or before the last
+		// contribution's time: the seal's own check, offline (the second
+		// review, 7).
+		if n := len(t.Contributions); *announcedRound != 0 && n > 0 {
+			out, terr := drand.Time(*announcedRound)
+			if terr != nil {
+				return fmt.Errorf("NOT VERIFIED: -drand: %w", terr)
+			}
+			if last := t.Contributions[n-1].At; !out.After(last) {
+				return fmt.Errorf("NOT VERIFIED: no seal takes this chain with drand round %d: it came out at %s, not after the last contribution, "+
+					"accepted at %s", *announcedRound, out.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339Nano))
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("NOT VERIFIED: %d contributions, each a valid step on top of the one before it, but %w", len(t.Contributions), err)
@@ -826,6 +858,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err := supported(); err != nil { // before a Phase 2's start is checked, which takes minutes
 			return err
 		}
+		if err := emptyGiven(fs, "close-at", "srs-sha256"); err != nil {
+			return err
+		}
 		// SIGHUP re-reads -deny-file, so an operator denies a network that
 		// holds the queue without a restart, which would empty the queue
 		// (audit H3). It never stops the coordinator, from the first moment:
@@ -917,7 +952,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		var closes time.Time
 		if *closeAt != "" {
 			var err error
-			if closes, err = time.Parse(time.RFC3339, *closeAt); err != nil {
+			if closes, err = parseClose(*closeAt); err != nil {
 				return fmt.Errorf("%w: -close-at: %v", errUsage, err)
 			}
 		}
@@ -1158,9 +1193,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if out {
 				check = "If it was announced in time, check it all the same"
 			}
-			signFlags := ""
+			signFlags, sealKey := "", ""
 			if signKey != nil {
 				signFlags = fmt.Sprintf(" -key %x -drand %d", []byte(signKey.Public().(ed25519.PublicKey)), c.SignRound())
+				sealKey = fmt.Sprintf(" -key %x", []byte(signKey.Public().(ed25519.PublicKey)))
 			}
 			fmt.Fprintf(w, "  head sha256 %s (contribution %d)\n"+
 				"%s: find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
@@ -1170,9 +1206,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
 				"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 				"and seal, with the round you announced and their receipts:\n"+
-				"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
+				"  ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
 				head, contributions, check, *dir, head, quickFlags(start), signFlags, *dir, head, phaseFlags(start, announcedSRS), signFlags,
-				sealCommand(start, announcedSRS), *dir, head)
+				sealCommand(start, announcedSRS), sealKey, *dir, head)
 			return nil
 		}
 		busy, hurried, reported, printed := c.Busy(), false, false, false
@@ -1354,6 +1390,9 @@ func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 	round := fs.Uint64("round", 0, "a drand round: fetch it, check its signature, and print its randomness as the beacon")
 	when := fs.Uint64("when", 0, "a drand round: print when it comes out (or came out), fetching nothing; a head announced after it binds nothing")
 	return func(args []string, w io.Writer) error {
+		if err := emptyGiven(fs, "close-at"); err != nil {
+			return err
+		}
 		// A zero -turn is coordinate's default of 60 minutes, not none: a
 		// round for no turn at all would come out during the last (audit I13).
 		given := 0
@@ -1380,7 +1419,7 @@ func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return nil
 		}
 		if *closeAt != "" {
-			t, err := time.Parse(time.RFC3339, *closeAt)
+			t, err := parseClose(*closeAt)
 			if err != nil {
 				return fmt.Errorf("%w: -close-at: %v", errUsage, err)
 			}

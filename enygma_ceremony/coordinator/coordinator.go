@@ -451,6 +451,12 @@ func New(cfg Config) (_ *Server, err error) {
 	if err := cfg.syncDir(cfg.Dir); err != nil {
 		return nil, fmt.Errorf("coordinator: syncing %s: %w", cfg.Dir, err)
 	}
+	// The closed marker and an SRS record the close in whole seconds: a
+	// close given finer would match neither (the second review, 6).
+	if cfg.CloseAt.Nanosecond() != 0 {
+		return nil, fmt.Errorf("coordinator: CloseAt is %s: a close is in whole seconds, as the closed marker and the SRS record it",
+			cfg.CloseAt.UTC().Format(time.RFC3339Nano))
+	}
 	// A phase run to a schedule keeps it (ScheduleFile): started again, or
 	// opened by append, it takes the close, round and turn it was started
 	// with where none is given (the remediation review, §3).
@@ -458,7 +464,18 @@ func New(cfg Config) (_ *Server, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// A schedule an earlier build kept with a close finer than a second is
+	// carried on by no run: no closed marker or SRS can record it. Given
+	// another, a phase with no contribution yet replaces it (below).
+	fineSchedule := func(do string) error {
+		return fmt.Errorf("coordinator: the phase's schedule (%s) names a close finer than a second, %s, which an earlier build took and "+
+			"no closed marker or SRS can record, so no seal of it would hold: %s", ScheduleFile, sched.closes.UTC().Format(time.RFC3339Nano), do)
+	}
 	if sched.round != 0 && cfg.DrandRound == 0 && cfg.CloseAt.IsZero() {
+		if sched.closes.Nanosecond() != 0 {
+			return nil, fineSchedule("start it with a schedule of your own, a close in whole seconds and its drand round (-close-at, -drand), " +
+				"which replaces it, the phase having no contribution yet; or, had it one, run the phase again, from a new start")
+		}
 		cfg.CloseAt, cfg.DrandRound = sched.closes, sched.round
 	}
 	// Its turn goes with it: taken only when the schedule is (as given, or
@@ -561,6 +578,7 @@ func New(cfg Config) (_ *Server, err error) {
 	if cfg.DrandRound != 0 && cfg.CloseAt.IsZero() {
 		return nil, errors.New("coordinator: DrandRound, the beacon's round, takes CloseAt, the close it is announced for")
 	}
+
 	if cfg.ReleaseURL != "" {
 		// The page makes it a link: an https address, nothing else.
 		if u, err := url.Parse(cfg.ReleaseURL); err != nil || u.Scheme != "https" || u.Host == "" {
@@ -651,6 +669,9 @@ func New(cfg Config) (_ *Server, err error) {
 	// before, one given otherwise replaces it, as a schedule corrected
 	// before anyone took part.
 	bound := len(t.Contributions) > 0 || s.closed
+	if sched.round != 0 && bound && sched.closes.Nanosecond() != 0 {
+		return nil, fineSchedule("run the phase again, from a new start, with a close in whole seconds")
+	}
 	given := schedule{closes: cfg.CloseAt, round: cfg.DrandRound, turn: cfg.Turn}
 	if sched.round != 0 && bound && !sched.same(given) {
 		return nil, fmt.Errorf("coordinator: the phase was started to close at %s with drand round %d and turns of %s (%s), not at %s with %d "+
@@ -879,6 +900,15 @@ func readSchedule(dir string) (schedule, error) {
 		return schedule{}, fmt.Errorf("%s names no drand round, or no turn", path)
 	}
 	return sc, nil
+}
+
+// ScheduledWith returns the close and the drand round of the schedule the
+// phase in dir was run to (ScheduleFile); zero when it has none. A seal
+// holds a phase stopped before its close to them, as it holds a closed one
+// to its marker (the second review, 5).
+func ScheduledWith(dir string) (time.Time, uint64, error) {
+	sc, err := readSchedule(dir)
+	return sc.closes, sc.round, err
 }
 
 // writeSchedule writes dir's ScheduleFile, whole (durable.WriteFile).
