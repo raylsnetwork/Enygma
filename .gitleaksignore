@@ -12,3 +12,9 @@ bd4e52023a276874093a21d41510b9d1aaa54005:enygma_payments/contracts/test:generic-
 # adjacent "phase1-key" and "phase1-unsigned" arguments to flagGiven.
 e12d736271a4e8afc458fe6ddce226fd23d32445:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:547
 e12d736271a4e8afc458fe6ddce226fd23d32445:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:550
+
+# The same two lines as they landed on main when #534 was rebase-merged:
+# rebasing gave the commit a new hash, so the fingerprints above, which name
+# the PR branch's commit, no longer match main's history.
+26ed95461f661bbc08fdafc6b448459bbe19d50f:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:547
+26ed95461f661bbc08fdafc6b448459bbe19d50f:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:550
