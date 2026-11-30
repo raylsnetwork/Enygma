@@ -157,7 +157,7 @@ func TestVerifyEntries(t *testing.T) {
 	needsCoordinator(t)
 	dir, _, _ := phase1Transcript(t)
 	r1, r2 := sha256Hex(t, filepath.Join(dir, "state-1")), sha256Hex(t, filepath.Join(dir, "state-2"))
-	code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", r2, "-size", "8", "-mine", r1+","+r2)
+	code, stdout, stderr := runCommand("verify", "-unsigned", "-dir", dir, "-entries", "-head", r2, "-size", "8", "-mine", r1+","+r2)
 	if code != 0 || !strings.Contains(stdout, "ENTRIES OK") {
 		t.Fatalf("verify -entries of a sound phase: exit %d\n%s%s", code, stdout, stderr)
 	}
@@ -168,18 +168,18 @@ func TestVerifyEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state-3.json"), []byte(entry), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", r2, "-mine", left); code == 0 || !strings.Contains(stdout+stderr, "not in the chain checked") {
+	if code, stdout, stderr := runCommand("verify", "-unsigned", "-dir", dir, "-entries", "-head", r2, "-mine", left); code == 0 || !strings.Contains(stdout+stderr, "not in the chain checked") {
 		t.Fatalf("verify -entries -mine of an entry with no state: exit %d\n%s%s", code, stdout, stderr)
 	}
 	// A state changed since its entry was written.
 	if err := os.WriteFile(filepath.Join(dir, "state-2"), append(readFile(t, filepath.Join(dir, "state-2")), 0), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", r2); code == 0 || !strings.Contains(stdout+stderr, "but its entry says") {
+	if code, stdout, stderr := runCommand("verify", "-unsigned", "-dir", dir, "-entries", "-head", r2); code == 0 || !strings.Contains(stdout+stderr, "but its entry says") {
 		t.Fatalf("verify -entries of a state changed since: exit %d\n%s%s", code, stdout, stderr)
 	}
 	for _, flags := range [][]string{{"-url", "https://example.org"}, {"-sync"}, {"-max-state", "9"}, {"-srs-sha256", r1}} {
-		if code, _, _ := runCommand(append([]string{"verify", "-dir", dir, "-entries"}, flags...)...); code != 2 {
+		if code, _, _ := runCommand(append([]string{"verify", "-unsigned", "-dir", dir, "-entries"}, flags...)...); code != 2 {
 			t.Fatalf("verify -entries %s: exit %d, want 2: -entries checks DIR as it is", flags, code)
 		}
 	}

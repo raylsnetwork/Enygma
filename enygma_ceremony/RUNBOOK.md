@@ -24,8 +24,9 @@ its notice or its status: those come from the party the announcement is there to
    ([2. How participants join](README.md#2-how-participants-join--auth)). For GitHub, create the
    OAuth app and set the `CEREMONY_GITHUB_APP` repository variable to its client ID before tagging:
    the release's programs then refuse a coordinator naming another app.
-2. **Make the signing key:** `ceremony signing-key -out sign.key`, on a machine of your own, with
-   the program built from the commit to release (`go build`; the release does not exist yet). It
+2. **Make the signing key** in a private directory on the Unix coordinator host. From the
+   announced checkout, build the program with `go -C enygma_ceremony build -o /path/to/ceremony
+   ./cmd/ceremony`. In the private directory, run `/path/to/ceremony signing-key -out sign.key`. It
    prints the key's public half: set the `CEREMONY_SIGN_KEY` repository variable to it before
    tagging, and announce it. The release's programs then take no acceptance not signed with it, and
    `verify` checks every entry with it ([ADR 0009](../docs/adr/0009-each-acceptance-is-signed-with-an-announced-key.md)).
@@ -34,7 +35,7 @@ its notice or its status: those come from the party the announcement is there to
    reads it can sign as the coordinator.
 3. **Protect the release** (organizers with admin rights on the repository):
    - two rulesets on `ceremony-v*` tags: one restricting their creation, its bypass list the
-     organizer account that pushes the tag alone (GitHub lets only a bypass actor create a tag a
+     non-secret team containing only the release organizer or the designated release GitHub App (GitHub lets only a bypass actor create a tag a
      creation rule covers, so with no bypass no tag can be pushed; the workflow runs on the push
      and creates none); and one forbidding updates and deletions, with no
      bypass. The script finds a tag moved during publication only once the release is public:
@@ -101,8 +102,8 @@ its notice or its status: those come from the party the announcement is there to
 
 ## During a phase
 
-- Avoid restarts. One is safe (the directory is the transcript, and the programs join again by
-  themselves), but the queue starts afresh.
+- Avoid restarts. After a clean restart participants rejoin and the queue starts afresh. An interrupted
+  publication follows the recovery procedure below.
 - Watch the log and the page: an average turn close to `-turn`, many turns without a contribution,
   a queue one network keeps full, or a lined-up contributor who has not had a turn. The log names
   the address each registration, queueing, turn and contribution came from, and logs refused
@@ -110,29 +111,17 @@ its notice or its status: those come from the party the announcement is there to
   (write the new file in the same directory and `mv` it over the old, so the coordinator never
   reads half of one), then `systemctl reload` (no restart).
 - Lined-up contributors report when they got their turn, and publish their receipt at once.
-- Should the log say a contribution is in place but not synced (the page then says the phase is
-  paused), the disk failed after its state and its entry were written: the coordinator did not take it, sent its
-  contributor no acceptance, and told them to publish its sha256; it hands out no turn. Announce
-  nothing. See to the disk (the kernel's log), and remount the filesystem, or reboot: a sync that
-  failed once can succeed later without the first write having reached the disk, and only after a
-  remount do the restart's sync, and the check below, read the disk rather than what the kernel
-  holds of it. Then restart the coordinator: it syncs the directory before anything else (and refuses to start while
-  it cannot), takes the state if it is there with its entry (a state the disk kept without its
-  entry it sets aside, in `uncommitted`), and hands out turns again (on a closed phase,
-  interrupt it for the head). The log names the state, its sha256 and its contributor (whose
-  program printed the sha256 and stopped, unless its answer was lost on the way). Check the state
-  is there before you tell them anything: `ceremony verify -dir <phase dir> -entries -head <the
-  latest sha256, the page's "Latest state fingerprint"> -mine <that sha256>`, which says
-  "Contribution N is sha256 …" if it is. If it is, tell them their contribution is in under it; in
-  a GitHub phase, `ceremony join -mine <that sha256>` then gets them the signed acceptance (an open
-  phase registers anew, and one added by hand has no program to ask: for those, the receipt, found
-  in the chain after the close, is what counts). If it is not, the write was lost: tell them their
-  receipt is void, and to join again. Either way, the head is still announced before the beacon round: should the
-  restart come too late for that, the close failed, and the phase is run again.
-- A state the coordinator put in place but did not add (saved only past the cut-off, its
-  directory not synced, or the coordinator stopped while saving it) is kept in the phase
-  directory's `uncommitted`, with no entry: it is in no transcript. Should the log say the
-  directory could not be synced, see to the disk as for a state not synced, below.
+- If publication fails, keep the entire phase directory and signing key. Announce nothing.
+  Inspect the disk and kernel logs. After an I/O error, repair the storage and remount or reboot
+  before restarting so recovery reads what survived. Restart with the same signing key. Recovery
+  checks the durable state against the recorded decision and restores the exact entry. A state
+  without a decision or public entry can be moved to `uncommitted`. Never remove
+  `publication-pending.json` to resume a phase. If recovery cannot establish timely publication for a scheduled
+  phase, retain the directory for inspection and start a fresh phase with a new round.
+- A participant receiving an uncertain or missed-cutoff result should retain the digest shown.
+  An operator can check a recovered contribution with `ceremony verify -dir <phase dir> -entries
+  -head <head> -key <announced key> -drand <R> -mine <digest>`. Finding the bytes documents
+  what survived. A missed publication cutoff still disqualifies the phase.
 - The release's notes can be edited after publishing, and hold nothing participants run or
   check against: `COMMANDS.txt`, the programs and the tag cannot change. Watch the release's
   page for an edit all the same (`gh release view <tag> --json body` against the notes the
@@ -142,13 +131,12 @@ its notice or its status: those come from the party the announcement is there to
 
 ## At the close: before announcing the head
 
-No contribution is committed less than 5 minutes before round R is out (one checked, or saved
-by the disk, later is refused, and not added), and `coordinate` prints the head within a minute of the last turn's end,
-or of the close, and at the latest at that cut-off, should a turn still be under way then (it
-cannot add its contribution), with the time R comes out and the time left; to leave more time, choose a later round (Timing, above). A
-head not announced before R binds nothing: should R be out first (`coordinate` says so), the
-close failed: announce nothing, and run the phase again, in a new directory from a new start,
-with a new round.
+The publication cutoff is five minutes before round R. A slow upload verification or state
+sync can miss that cutoff, in which case the coordinator declines the contribution. If it has
+already recorded the acceptance decision and cannot confirm publication in time, the phase
+fails. A stalled disk can delay the close report. On a missed-cutoff notice, or if the head has
+yet to be independently announced when R is released, start a fresh phase in a new directory
+with a new round. Choose a later round in advance when the checks below need more time.
 
 1. `coordinate` closes at C, and prints "Closed after N contributions", the head, and the commands
    for this and the seal, with the values it knows filled in (the receipts, the round and the
@@ -157,7 +145,7 @@ with a new round.
    head as for a close; then `systemctl disable` the unit too, so no reboot starts it again.
 2. Find every lined-up contributor in the chain: `ceremony verify -dir <phase dir> -entries -head
    <the head> -size <n> -key <the key> -drand <R> -mine <their receipts>` (a Phase 2: `-ceremony
-   <protocol>`; a rehearsal that signs nothing: neither `-key` nor `-drand`). It checks the
+   <protocol>`; for a phase announced as unsigned use `-unsigned` in place of `-key` and `-drand`). It checks the
    entries make a chain to the head, each state has its entry's sha256, and each receipt is a
    contribution's, replaying nothing (every contribution was checked as it came in): as long as
    reading every state once takes, at the disk's speed (a Phase 1 state at 2^18 is about 50 MB, so
@@ -166,8 +154,9 @@ with a new round.
    any is missing, announce nothing and seal nothing: find out why, and if need be run the phase
    again.
 3. Announce the head and the number of contributions **before round R is out**. Publish the
-   phase's directory itself (not its parent) somewhere static, as it stands, but for its
-   `incoming` and `uncommitted` directories, which hold nothing in the transcript.
+   completed transcript on static storage. Publish the canonical `state-N` files and
+   `state-N.json` entries from the stopped phase. Keep the full coordinator directory as the
+   private recovery backup. Publish only a head confirmed and announced before R.
 
 ## Sealing
 
@@ -177,27 +166,31 @@ with a new round.
    chain: `ceremony verify -static <published copy> -dir <copy> -head <the head> -size <n> -key <the
    key> -drand <R> -mine <lined-up receipts>`
    (a Phase 2: `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
-   Either replays every step (about 45 s each at 2^18). Never seal from a directory others can
-   write to. The coordinator's own directory holds its `closed` file, if it has one (a phase
+   Either replays every step (about 45 s each at 2^18). Use a stopped, healthy coordinator directory or an immutable checked copy before sealing. The coordinator's own directory holds its `closed` file, if it has one (a phase
    closed at C does; one ended by a stop does not), and its `schedule` (a phase started with
    `-close-at` and `-drand` does); copy both into a fetched copy, which holds the states and
-   entries only. With either, the seal checks your `-drand` and `-close-at` against the round and
-   close the coordinator recorded; with neither, against the values you give, the announced ones.
+   entries only. The static copy also omits the coordinator's pending-publication marker.
+   Before using a copy, establish that the source phase closed successfully and that the
+   independently timestamped head preceded its beacon. Copying states from a disqualified
+   phase cannot repair it. With the schedule or closed marker, the seal compares your round and
+   close with the coordinator's record. An archive without either relies on your announced values.
    `verify -drand R` also refuses a chain whose last contribution was accepted at or after R came
    out, as the seal does. A pin, a head or a receipt given with nothing in it (an unset shell
    variable) is refused, not taken as left out.
 2. Phase 1: `ceremony phase1-seal -transcript <the phase dir, or your copy> -head <the head> -include <lined-up receipts>
    -drand R -close-at C -key <the key> -out phase1.srs` (`-key`, the key announced, checks each
-   signature as it seals: a signed transcript is sealed with no key only in a rehearsal; a Phase
-   2's seal with `-phase1` checks Phase 1's with it too, or with `-phase1-key` should Phase 1
-   have been signed with another). Announce the SRS's sha256 beside the head and round.
+   signature as it seals. Supply the announced key when using a source build. Use `-unsigned`
+   only for a phase independently announced as unsigned. A nested Phase 1 reseal inherits that
+   choice, with `-phase1-key` or `-phase1-unsigned` available when its announcement differs). Announce the SRS's sha256 beside the head and round.
 3. **Before any Phase 2 opens**, at least one party independent of the operator reseals Phase 1 from
    the static copy with the announced head, round and close, and the published receipts of
    contributors they trust (`-include`), and publishes the sha256 they got. It
    must be the announced one. A Phase 2 is only as sound as the SRS it starts from.
 4. Each Phase 2 starts from that SRS (`phase2-new … -srs phase1.srs -srs-sha256 <announced>`), is
-   served with it (`coordinate -srs … -srs-sha256 … -r1cs …`), closes as above, and is sealed with
-   `ceremony phase2-seal … -srs-sha256 <announced> -include <lined-up receipts> -keys <a new dir>`. Its
+   served with it (`coordinate -srs … -srs-sha256 … -r1cs …`) and closes as above. Seal with
+   `ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <announced digest>
+   -r1cs <circuit directory> -transcript <phase directory> -head <announced head>
+   -include <lined-up receipts> -key <announced key> -drand <R> -close-at <C> -keys <new directory>`. Its
    `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
    `"unverified": true`.
 5. Approve the keys as the README says
@@ -228,13 +221,12 @@ users look for them there, not on the coordinator's page.
    with the key announced, for the round announced (a program built for the key takes it as
    `-key`'s default). Contributors do the same
    for their own, adding `-accepted <the acceptance their program printed>`: if their contribution
-   is not there, it prints the coordinator's signed proof of what it did, whole, as one line of
-   JSON (`-evidence FILE` saves it too). Publish it as it is; anyone checks it with
-   `ceremony check-evidence -key <the announced key> FILE`, and a LEFT OUT's head against the
-   announcement. Should `verify` say check-evidence cannot prove it alone (a contribution after
-   the first, left out of a chain announced with none), publish it with the head announced:
-   others check the chain at that head themselves, with the `verify` command check-evidence
-   prints.
+   is missing, publish the evidence JSON (`-evidence FILE`) with the public announcement.
+   `ceremony check-evidence -key <the announced key> FILE` can prove equivocation from the two
+   signatures. For LEFT OUT it authenticates the signed statements and exits 1. A third party
+   must replay the actual announced chain with the phase parameters, key, round, head and
+   acceptance, including when the reported chain is empty. Check whether the contribution
+   appears under another index.
 5. Check that each phase's head was announced, publicly and with a timestamp you can check (the
    announcement channel's: a signed tag or commit in a mirror you trust, a post's time), before its
    beacon round came out (`ceremony beacon -when <the round>` says when it comes out). A head

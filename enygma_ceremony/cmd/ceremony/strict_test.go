@@ -32,7 +32,7 @@ func TestSealsTakeTheAnnounced(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"contributions given as files", []string{"-head", head, "-include", head, "-drand", "1", "-close-at", "2026-01-01T00:00:00Z",
+		{"contributions given as files", []string{"-unsigned", "-head", head, "-include", head, "-drand", "1", "-close-at", "2026-01-01T00:00:00Z",
 			filepath.Join(dir, "state-1"), filepath.Join(dir, "state-2")}, "carry no round, close or signature"},
 		{"a beacon nothing checks", []string{"-transcript", dir, "-head", head, "-include", head, "-unverified-beacon", beacon}, "-unverified-beacon is a rehearsal's beacon"},
 		{"files, with a key to check them with", []string{"-rehearsal", "-head", head, "-unverified-beacon", beacon, "-key", strings.Repeat("ab", 32),
@@ -56,7 +56,7 @@ func TestSealsTakeTheAnnounced(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, coordinator.ClosedFile), []byte("2026-12-08T15:00:00Z\ndrand 34444611\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-include", head, "-drand", "34444611",
+	if code, stdout, stderr := runCommand("phase1-seal", "-unsigned", "-transcript", dir, "-head", head, "-include", head, "-drand", "34444611",
 		"-close-at", "2026-12-08T16:00:00Z", "-out", out()); code == 0 || !strings.Contains(stdout+stderr, "the phase closed at 2026-12-08T15:00:00Z") {
 		t.Errorf("phase1-seal with another close than the closed marker's: exit %d\n%s%s", code, stdout, stderr)
 	}
@@ -152,7 +152,7 @@ func TestResealHoldsToTheAnnounced(t *testing.T) {
 		t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
 	}
 	verify := func(srs string, extra ...string) (int, string, string) {
-		return runCommand(append([]string{"verify", "-dir", p2, "-ceremony", "test", "-srs", srs, "-phase1", p1, "-phase1-head", head,
+		return runCommand(append([]string{"verify", "-unsigned", "-dir", p2, "-ceremony", "test", "-srs", srs, "-phase1", p1, "-phase1-head", head,
 			"-r1cs", r1cs, "-circuits", "Cubic"}, extra...)...)
 	}
 	// A rehearsal's SRS, resealed as a rehearsal: then not if p1 says it
@@ -198,7 +198,7 @@ func TestResealHoldsToTheAnnounced(t *testing.T) {
 	}
 	// phase2-seal says what its flags lack before it reseals Phase 1, which
 	// can take hours: nothing of the SRS is read.
-	code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", drandSRS, "-phase1", p1, "-phase1-head", head,
+	code, stdout, stderr := runCommand("phase2-seal", "-unsigned", "-ceremony", "test", "-srs", drandSRS, "-phase1", p1, "-phase1-head", head,
 		"-phase1-drand", "34444611", "-phase1-close-at", "2026-12-08T15:00:00Z", "-r1cs", r1cs, "-circuits", "Cubic",
 		"-transcript", p2, "-head", sha256Hex(t, filepath.Join(p2, "state-0")), "-drand", "34444700", "-close-at", "2026-12-08T15:00:00Z",
 		"-keys", filepath.Join(t.TempDir(), "keys"))
@@ -292,7 +292,7 @@ func TestSealHoldsToTheEntriesTimes(t *testing.T) {
 			t.Errorf("a seal of a chain whose last entry has %s: exit %d\n%s", c.what, code, out)
 		}
 		// verify says so first, before the head is announced.
-		if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", head, "-size", "8", "-key", ""); code == 0 ||
+		if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-head", head, "-size", "8", "-unsigned"); code == 0 ||
 			!strings.Contains(stdout+stderr, "no seal takes this chain") {
 			t.Errorf("verify -entries of a chain whose last entry has %s: exit %d\n%s%s", c.what, code, stdout, stderr)
 		}

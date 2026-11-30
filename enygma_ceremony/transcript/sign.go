@@ -246,7 +246,7 @@ const (
 
 // Proof is evidence against a coordinator that signs its acceptances (ADR
 // 0009), whole, as one JSON document: what verify finds, for anyone to
-// check with the key, and a LEFT OUT's head against the announcement
+// check with the key, and a LEFT OUT against an independently replayed chain
 // (Check; ceremony check-evidence). An error line
 // is cut short on a terminal; a Proof is printed and saved whole (the
 // remediation review, §4).
@@ -254,8 +254,8 @@ type Proof struct {
 	// Verdict is VerdictEquivocation, Records holding two contributions
 	// the coordinator signed as one; or VerdictLeftOut, Records holding a
 	// contribution it signed as accepted, which the chain ending at Head
-	// ends before: HeadEntry, its signed entry of the same run, says the
-	// chain ending at Head holds Length contributions.
+	// ends before. HeadEntry records what index the coordinator signed for
+	// the head hash. Only replay establishes its actual position.
 	Verdict string `json:"verdict"`
 	Key     string `json:"key"` // the coordinator's key, in hex
 	Phase   string `json:"phase"`
@@ -329,8 +329,9 @@ func LeftOut(key ed25519.PublicKey, a Acceptance, head string, length int, last 
 
 // Check checks p with key, the key announced: p made for it, each record
 // signed with it as contribution p.Index of p.Phase for drand round
-// p.Round, and the records what p.Verdict takes. It returns what they
-// prove, to print.
+// p.Round. For a well-formed omission claim it returns the authenticated
+// statements and a non-nil error: only an independent replay can establish
+// that the accepted bytes were left out.
 func (p Proof) Check(key ed25519.PublicKey) (string, error) {
 	if p.Key != hex.EncodeToString(key) {
 		return "", fmt.Errorf("the evidence is of the key %q, not %x", p.Key, []byte(key))
@@ -365,61 +366,50 @@ func (p Proof) Check(key ed25519.PublicKey) (string, error) {
 			return "", errors.New("LEFT OUT takes one record, and the head of a chain that ends before its contribution")
 		}
 		a := p.Records[0].Entry
-		accepted := fmt.Sprintf("PROVEN: the coordinator holding the key %x signed its acceptance of contribution %d, sha256 %s by %q at %s, "+
-			"of the run of the phase %q with drand round %d", []byte(key), p.Index, a.SHA256, a.Participant, a.At.UTC().Format(time.RFC3339Nano),
-			p.Phase, p.Round)
-		h := p.HeadEntry
-		switch {
-		case p.Length > 0:
-			// The coordinator's own signature says the chain ending at the
-			// head holds Length contributions, in this run: no one else
-			// can say it for them (the remediation review, R4).
+		if !isSHA256(p.Head) {
+			return "", errors.New("LEFT OUT takes the sha256 of the announced head")
+		}
+		statement := fmt.Sprintf("SIGNATURE VERIFIED: the coordinator signed acceptance of contribution %d, sha256 %s, on top of %s, for phase %q and drand round %d.",
+			a.Index, a.SHA256, a.Prev, p.Phase, p.Round)
+		if p.Length == 0 {
+			if p.HeadEntry != nil {
+				return "", errors.New("a chain of length zero has no head entry")
+			}
+			if a.Index == 1 && a.Prev != p.Head {
+				return "", errors.New("the acceptance of contribution 1 names a different predecessor from the claimed start")
+			}
+		} else {
+			h := p.HeadEntry
 			if h == nil || h.Index != uint32(p.Length) || h.SHA256 != p.Head || h.Round != p.Round {
-				return "", errors.New("LEFT OUT of a chain of contributions takes the coordinator's signed entry of its last, at the head, of the same run")
+				return "", errors.New("LEFT OUT takes a signed entry matching the claimed head, index and round")
 			}
 			if err := h.CheckSig(key, p.Phase); err != nil {
 				return "", fmt.Errorf("the head's entry: %w", err)
 			}
 			if a.SHA256 == h.SHA256 {
-				// Its bytes are the head's: in the chain, under another
-				// number (the second review, 3).
-				return "", fmt.Errorf("the record's contribution, sha256 %s, is the head's, contribution %d: it is in the chain ending at the "+
-					"head, under another number. This is no LEFT OUT: the coordinator signed two numbers for one contribution", a.SHA256, p.Length)
+				return "", fmt.Errorf("the accepted sha256 is the head's: both records name %s", a.SHA256)
 			}
-			// Signed, the two records say the chain ending at the head has no
-			// contribution numbered Index; whether it holds these bytes
-			// under another number only the chain itself shows.
-			return accepted + fmt.Sprintf(", and signed contribution %d of the same run as sha256 %s. If that is the head announced for this "+
-				"run, the chain announced ends at contribution %d: it holds no contribution %d, though the coordinator accepted one. "+
-				"Whether it holds sha256 %s under another number, this evidence does not show. %s. Compare the head with the announcement.",
-				p.Length, p.Head, p.Length, p.Index, a.SHA256, checkAtHead), nil
-		case a.Index != 1:
-			// Nothing signed says the head is the start: a stated length of
-			// none beside a genuine acceptance and the true head would pass.
-			return "", fmt.Errorf("LEFT OUT of a chain of no contribution is proven only by an acceptance of contribution 1, "+
-				"which names the start it is on top of; this is of contribution %d. %s", a.Index, checkAtHead)
-		case a.Prev != p.Head:
-			return "", fmt.Errorf("the acceptance of contribution 1 is on top of sha256 %s, not the head %s: it says nothing of a "+
-				"chain of no contribution ending there. %s", a.Prev, p.Head, checkAtHead)
+			statement += fmt.Sprintf(" The coordinator also signed sha256 %s as contribution %d of this run.", h.SHA256, h.Index)
 		}
-		return accepted + fmt.Sprintf(", on top of sha256 %s, the start of the run. If that is the head announced for this run, the "+
-			"chain announced holds no contribution: the coordinator accepted this one and left it out. Compare the head with the "+
-			"announcement.", p.Head), nil
+		// The signer can assign any index to a hash, including index 1 to
+		// a state built on a later contribution. Only replay establishes
+		// the length, membership and true start of the announced chain.
+		return statement, errUnverifiedOmission
 	}
 	return "", fmt.Errorf("a verdict %q, which evidence never has", p.Verdict)
 }
 
-// checkAtHead says how to check, oneself, a LEFT OUT that the evidence does
-// not prove alone: the chain at the head, from the host.
-const checkAtHead = "To check the chain at the head yourself, save the evidence's record (records[0]) alone, as an acceptance, " +
-	"and run: ceremony verify (-url URL | -static URL) -dir <a new directory> -head <the head> -key <the key announced> " +
-	"-drand <the round announced> (-size N | -ceremony NAME, as announced) -accepted <that file>"
+var errUnverifiedOmission = errors.New("the signed records alone cannot establish an omission. " + checkAtHead)
+
+const checkAtHead = "Save records[0] as an acceptance file. Replay an independent copy with ceremony verify -dir DIR -head HEAD -key KEY -drand ROUND -accepted FILE, using the announced head, key and round. " +
+	"For Phase 1 add -size N. For Phase 2 add -ceremony NAME -srs SRS -srs-sha256 DIGEST -r1cs DIR, with the independently resealed Phase 1 digest and the announced circuits. Add -circuits NAMES if the circuit directory has no keys.json."
 
 // MaxProof is the most of a Proof's JSON ReadProof reads.
 const MaxProof = 1 << 20
 
 // ReadProof reads evidence as verify writes it: one JSON document, of at
-// most MaxProof bytes, holding nothing a Proof does not.
+// most MaxProof bytes. Older files may have an unsigned source address,
+// which is discarded before any proof can be printed again.
 func ReadProof(r io.Reader) (Proof, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxProof+1))
 	if err != nil {
@@ -435,12 +425,15 @@ func ReadProof(r io.Reader) (Proof, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
 	d.DisallowUnknownFields()
-	var p Proof
-	if err := d.Decode(&p); err != nil {
+	var saved struct {
+		Proof
+		Source string `json:"source"`
+	}
+	if err := d.Decode(&saved); err != nil {
 		return Proof{}, fmt.Errorf("not evidence as verify writes it: %w", err)
 	}
-	if d.More() {
+	if _, err := d.Token(); err != io.EOF {
 		return Proof{}, errors.New("more than one JSON document: give each piece of evidence alone")
 	}
-	return p, nil
+	return saved.Proof, nil
 }

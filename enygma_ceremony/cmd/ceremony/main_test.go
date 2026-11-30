@@ -166,17 +166,17 @@ func TestVerify(t *testing.T) {
 		}
 	}
 	mine := fmt.Sprintf("%x", sha256.Sum256(readFile(t, filepath.Join(dir, "state-2"))))
-	code, stdout, stderr := runCommand("verify", "-url", url, "-dir", t.TempDir(), "-head", mine, "-mine", mine)
+	code, stdout, stderr := runCommand("verify", "-unsigned", "-url", url, "-dir", t.TempDir(), "-head", mine, "-mine", mine)
 	if code != 0 || !strings.Contains(stdout, "OK: Phase 1 for circuits of up to 8 constraints: the start, and 2 contributions") || !strings.Contains(stdout, "Contribution 2 is sha256 "+mine) {
 		t.Fatalf("verify: exit %d\n%s%s", code, stdout, stderr)
 	}
 	// Found in a chain no head names, a receipt is found in the chain this
 	// host served: no verdict (the remediation review, other table).
-	code, stdout, stderr = runCommand("verify", "-url", url, "-dir", t.TempDir(), "-mine", mine)
+	code, stdout, stderr = runCommand("verify", "-unsigned", "-url", url, "-dir", t.TempDir(), "-mine", mine)
 	if code != 1 || !strings.Contains(stdout, "Contribution 2 is sha256 "+mine) || !strings.Contains(stdout+stderr, "NOT VERIFIED: without -head") {
 		t.Fatalf("verify -mine without -head: exit %d, want 1\n%s%s", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand("verify", "-url", url, "-dir", t.TempDir(), "-head", mine, "-mine", strings.Repeat("0", 64)); code != 1 {
+	if code, stdout, stderr := runCommand("verify", "-unsigned", "-url", url, "-dir", t.TempDir(), "-head", mine, "-mine", strings.Repeat("0", 64)); code != 1 {
 		t.Fatalf("verify of a contribution nobody made: exit %d, want 1\n%s%s", code, stdout, stderr)
 	}
 }

@@ -50,7 +50,7 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 		{"two heads", []string{"-static", published.URL, "-head", head + "," + alice}, 2, "-head is the sha256"},
 		{"a -mine that is no sha256", []string{"-static", published.URL, "-mine", "mine"}, 2, "-mine"},
 	} {
-		code, stdout, stderr := runCommand(append([]string{"verify", "-dir", t.TempDir()}, c.args...)...)
+		code, stdout, stderr := runCommand(append([]string{"verify", "-unsigned", "-dir", t.TempDir()}, c.args...)...)
 		if code != c.code || !strings.Contains(stdout+stderr, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q\n%s%s", c.name, code, c.code, c.want, stdout, stderr)
 		}
@@ -83,7 +83,7 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 		}
 		// Outside a rehearsal, a seal names the receipts lined up (the
 		// remediation review, §2).
-		code, stdout, stderr = runCommand("phase1-seal", "-transcript", announced, "-head", head,
+		code, stdout, stderr = runCommand("phase1-seal", "-unsigned", "-transcript", announced, "-head", head,
 			"-drand", "1", "-close-at", "2026-01-01T00:00:00Z", "-out", filepath.Join(t.TempDir(), "srs"))
 		if code != 2 || !strings.Contains(stderr, "-include: give the published receipts") {
 			t.Fatalf("no -include, not a rehearsal: exit %d, want 2\n%s%s", code, stdout, stderr)
@@ -163,7 +163,7 @@ func TestCheckAdvice(t *testing.T) {
 		ceremony.KindPhase2: {true, false},
 		0:                   {false, true},
 	} {
-		got := checkAdvice(h, kind)
+		got := checkAdvice(h, kind, nil)
 		command := got[strings.Index(got, "ceremony verify"):]
 		command = command[:strings.Index(command, "\n")]
 		if strings.Contains(command, "-srs-sha256") != want[0] || strings.Contains(got, "(for a Phase 2") != want[1] || !strings.Contains(command, "-head <the announced head>") {

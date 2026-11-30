@@ -402,9 +402,11 @@ func NewPhase2(out, ceremony string, srs SRS, circuits []Circuit) (Receipt, erro
 // step as Check does; applies the beacon as a last, public contribution; and
 // writes each circuit's proving and verifying key into keysDir at its PK
 // and VK paths, in the form gnark's ReadFrom loads, never over an existing
-// file. The keys appear all together or not at all: each is written in
-// full, and synced, before any is put in place, and the directories they
-// are put in are synced after (audit I8). It returns what it sealed.
+// file. It writes and syncs every key before linking their names one at a
+// time. A caller publishing all keys together must give it a private
+// directory and rename that directory once its seal record is complete,
+// as phase2-seal does. It returns the keys it sealed, including when a
+// directory sync or cleanup fails after the keys were installed.
 func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []byte, chain Chain) (Sealed, error) {
 	if err := checkBeacon(beacon); err != nil {
 		return Sealed{}, err

@@ -236,8 +236,8 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 			t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
 		}
-		coordinate, joinArgs, phaseFlags := []string{"coordinate", "-dir", dir, "-insecure-http", "-turn", "2s"}, []string(nil), " -size 8"
-		sealKey := ""
+		coordinate, joinArgs, phaseFlags := []string{"coordinate", "-dir", dir, "-insecure-http", "-turn", "2s"}, []string(nil), " -size 8 -unsigned"
+		sealKey := " -unsigned"
 		if c.signed { // signing each acceptance, for a round an hour away (ADR 0009)
 			keyFile := filepath.Join(t.TempDir(), "sign.key")
 			code, stdout, stderr := runCommand("signing-key", "-out", keyFile)

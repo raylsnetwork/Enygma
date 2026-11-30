@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -91,6 +92,17 @@ func TestFetchKeepsTheAddressPrivate(t *testing.T) {
 			t.Fatalf("%s: fetched", c.what)
 		}
 		names(c.what, err.Error())
+	}
+}
+
+// TestPrivateRequestError keeps cancellation available to callers while a
+// URL in either layer of the transport error stays private.
+func TestPrivateRequestError(t *testing.T) {
+	urlErr := &neturl.Error{Op: "Get", URL: "https://example.test/private", Err: fmt.Errorf("redirect to /private: %w", context.Canceled)}
+	err := plain(urlErr)
+	var original *neturl.Error
+	if !errors.Is(err, context.Canceled) || !errors.As(err, &original) || original != urlErr || err.Error() != context.Canceled.Error() {
+		t.Errorf("private request error: got %q, want cancellation and the original cause", err)
 	}
 }
 
@@ -315,9 +327,9 @@ func TestVerdictsArePrecise(t *testing.T) {
 		!strings.Contains(err.Error(), "is the head's") {
 		t.Errorf("LEFT OUT of the head's own bytes: %q, %v; want it refused", got, err)
 	}
-	if got, err := LeftOut(pub, Acceptance{Phase: phase, Entry: signed(2, "alice", y, x)}, x, 1, &head).Proof.Check(pub); err != nil ||
-		!strings.Contains(got, "this evidence does not show") {
-		t.Errorf("LEFT OUT of other bytes: %q, %v; want it proven, saying what it does not show", got, err)
+	if got, err := LeftOut(pub, Acceptance{Phase: phase, Entry: signed(2, "alice", y, x)}, x, 1, &head).Proof.Check(pub); err == nil ||
+		!strings.Contains(got, "also signed") || !strings.Contains(err.Error(), "Replay an independent copy") {
+		t.Errorf("LEFT OUT of other bytes: %q, %v; want the signed statements and a requirement to replay", got, err)
 	}
 }
 

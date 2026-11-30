@@ -280,10 +280,8 @@ function renderHow(s) {
 function renderStatus(s) {
   renderPhases(s);
   let notice = s.notice || "";
-  if (s.paused) notice = (s.closed
-    ? "The last contribution is not yet confirmed saved: the head is announced once it is."
-    : "This phase is paused: the coordinator could not make sure the last contribution was saved, and hands out no turn until " +
-      "it is started again.") + (notice ? " " + notice : "");
+  if (s.paused) notice = "Publication of the last contribution is unconfirmed. The coordinator has paused turns for recovery. " +
+    "Organizers will report whether the phase can continue." + (notice ? " " + notice : "");
   if (s.closed) notice = "This phase is closed: it takes no more contributions." + (notice ? " " + notice : "");
   text("notice", notice);
   text("count", s.contributions.toLocaleString());

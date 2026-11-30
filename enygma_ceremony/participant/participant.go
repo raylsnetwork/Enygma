@@ -295,6 +295,9 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		switch r.Status {
 		case coordinator.Done:
 			return c.done(ctx, r)
+		case coordinator.MissedCutoff:
+			c.unheard()
+			return Result{}, ErrMissedCutoff
 		case coordinator.Closed:
 			c.unheard()
 			if r.Notice != "" {
@@ -807,12 +810,16 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	if err != nil {
 		return Result{}, err
 	}
+	if r.Status == coordinator.MissedCutoff {
+		fmt.Fprintf(c.Out, "Keep your contribution sha256 %x as a record of this attempt. Publication missed the announcement cutoff. The phase must be run again.\n", receipt.Hash)
+		return Result{}, ErrMissedCutoff
+	}
 	if r.Status == coordinator.Unconfirmed {
 		// In place, the coordinator says, but not confirmed to last: no
 		// acceptance. The receipt, in this program's words, at once (the
 		// remediation review, §6).
-		fmt.Fprintf(c.Out, "Your contribution sha256 %x is in place as number %d, but the coordinator could not make sure it survives a "+
-			"crash, so it signed no acceptance. Publish this sha256 now, as your receipt, and check after the close that it is in the "+
+		fmt.Fprintf(c.Out, "Your contribution sha256 %x is in place as number %d, but the coordinator could not confirm publication completed "+
+			"and returned no acceptance. Publish this sha256 now, as your receipt, and check after the close that it is in the "+
 			"chain announced.\n", receipt.Hash, receipt.Index)
 		return Result{}, ErrUnconfirmed
 	}
@@ -1200,10 +1207,13 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 	return req, nil
 }
 
+// ErrMissedCutoff ends participation in a phase that cannot be sealed.
+var ErrMissedCutoff = errors.New("the coordinator could not confirm publication before the beacon cutoff. This phase must be run again")
+
 // ErrUnconfirmed is a contribution the coordinator put in place but could not
 // confirm survives a crash (coordinator.Unconfirmed): the phase is paused
 // until it is started again, and the run ends, its receipt shown.
-var ErrUnconfirmed = errors.New("the coordinator could not confirm your contribution survives a crash, and paused the phase: publish the sha256 shown")
+var ErrUnconfirmed = errors.New("the coordinator could not confirm publication of your contribution, and paused the phase: publish the sha256 shown")
 
 // httpError is an error status from the coordinator.
 type httpError struct {

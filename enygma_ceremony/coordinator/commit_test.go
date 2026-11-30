@@ -7,9 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,8 +110,12 @@ func TestInterruptedCommit(t *testing.T) {
 	var snaps []string
 	var h *harness
 	cfg.syncDir = func(dir string) error {
-		if armed.Load() { // a crash before this sync, or as it runs
-			snaps = append(snaps, snapshot(t, h.dir))
+		if armed.Load() && len(snaps) < 2 { // snapshot state-only or public entry, ignoring journal housekeeping
+			_, pending := os.Stat(pendingPath(dir))
+			_, entry := os.Stat(transcript.Path(dir, 1) + ".json")
+			if pending != nil || entry == nil {
+				snaps = append(snaps, snapshot(t, h.dir))
+			}
 		}
 		return durable.SyncDir(dir)
 	}
@@ -124,11 +128,14 @@ func TestInterruptedCommit(t *testing.T) {
 	h.mustContribute("alice")
 	armed.Store(false)
 	if len(snaps) != 2 {
-		t.Fatalf("a commit synced its directory %d times, want twice: its state, then its entry", len(snaps))
+		t.Fatalf("captured %d snapshots; want the state and the published entry", len(snaps))
 	}
 	// The second, its entry beside it: the contribution is in.
 	head := h.transcript().Latest()
 	orphan := snapshot(t, snaps[1])
+	if err := os.Remove(pendingPath(orphan)); err != nil { // an earlier coordinator, without a journal
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(orphan, "state-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +148,6 @@ func TestInterruptedCommit(t *testing.T) {
 		{"a signed entry with no state", orphan, start, "state-1.json"},
 	} {
 		if c.what == "its state in place, its entry staged" {
-			// The signed entry is where only the coordinator reads.
-			if staged, _ := filepath.Glob(filepath.Join(c.dir, "incoming", "entry-*")); len(staged) != 1 {
-				t.Errorf("%s: %d entries staged, want one", c.what, len(staged))
-			}
 			if _, err := os.Stat(filepath.Join(c.dir, "state-1.json")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("%s: state-1.json is in place: %v", c.what, err)
 			}
@@ -317,28 +320,18 @@ func (s *Server) sealableNow() error {
 	return s.sealable(s.cfg.now())
 }
 
-// TestEntrySyncedPastTheCutOff (the second review, 4): a contribution
-// decided in time whose entry is synced only past the cut-off is in the
-// chain, and the operator is told to announce its head at once; synced
-// only after the round, that a head announced binds nothing.
+// A participant, its next poll, the operator and an offline sealer must all
+// see that a late publication disqualifies the phase. Rolling the clock back
+// and restarting cannot rehabilitate it.
 func TestEntrySyncedPastTheCutOff(t *testing.T) {
 	cfg, out := scheduled(t)
-	for _, c := range []struct {
-		synced time.Time
-		want   string
-	}{
-		{out.Add(-AnnounceMargin), "its entry was synced only past it"},
-		{out, "a head announced now binds nothing"},
-	} {
-		var logged bytes.Buffer
-		var mu sync.Mutex
-		cfg.Log = log.New(lockedWriter{&mu, &logged}, "", 0)
+	for _, when := range []time.Time{out.Add(-AnnounceMargin), out} {
 		var h *harness
 		var syncs atomic.Int32
 		var armed atomic.Bool
 		cfg.syncDir = func(dir string) error {
-			if armed.Load() && syncs.Add(1) == 2 { // its entry's
-				h.clock.Store(c.synced.UnixNano())
+			if armed.Load() && syncs.Add(1) == 3 {
+				h.clock.Store(when.UnixNano())
 			}
 			return durable.SyncDir(dir)
 		}
@@ -347,29 +340,279 @@ func TestEntrySyncedPastTheCutOff(t *testing.T) {
 		h.register("alice", Registration{Name: "alice"})
 		wantStatus(t, "alice", h.ask("alice"), Go, 0)
 		armed.Store(true)
-		h.mustContribute("alice")
-		if n := len(h.transcript().Contributions); n != 1 {
-			t.Fatalf("decided in time, its entry synced at %s: %d contributions, want it in", c.synced, n)
+		code, body, _ := h.contribute("alice")
+		var r Reply
+		if code != http.StatusOK || json.Unmarshal(body, &r) != nil || r.Status != MissedCutoff || r.Index != 1 || r.SHA256 == "" || r.Entry != nil {
+			t.Fatalf("late publication returned %d %s, want missed-cutoff without an acceptance", code, body)
 		}
-		mu.Lock()
-		said := logged.String()
-		mu.Unlock()
-		if !strings.Contains(said, c.want) {
-			t.Fatalf("decided in time, its entry synced at %s: the log says\n%s\nwant %q", c.synced, said, c.want)
+		h.clock.Store(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).UnixNano()) // the original registration is live
+		if poll := h.ask("alice"); poll.Status != MissedCutoff || poll.Entry != nil {
+			t.Fatalf("late publication poll returned %+v", poll)
+		}
+		for attempt := 0; attempt < 2; attempt++ {
+			if h.srv.MissedPublication() != 1 || CheckPublication(h.dir) == nil {
+				t.Fatal("late publication allowed an announcement or seal")
+			}
+			if st := h.status(); !st.Closed || !strings.Contains(st.Notice, "do not announce or seal") {
+				t.Fatalf("late publication status: %+v", st)
+			}
+			armed.Store(false)
+			h.clock.Store(out.Add(-24 * time.Hour).UnixNano())
+			h.restart()
 		}
 	}
 }
 
-// lockedWriter writes to w under mu.
-type lockedWriter struct {
-	mu *sync.Mutex
-	w  io.Writer
+// By-hand append uses the same deadline and journal as an online upload.
+func TestLateAppendReturnsNoAcceptance(t *testing.T) {
+	cfg, out := scheduled(t)
+	var h *harness
+	var syncs atomic.Int32
+	var armed atomic.Bool
+	cfg.syncDir = func(dir string) error {
+		if armed.Load() && syncs.Add(1) == 3 {
+			h.clock.Store(out.UnixNano())
+		}
+		return durable.SyncDir(dir)
+	}
+	h = newHarness(t, cfg)
+	h.http.Close()
+	h.srv.Release()
+	c, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	in := filepath.Join(t.TempDir(), "contribution")
+	if err := os.WriteFile(in, h.contribution(readState(t, h.dir, 0)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	if e, err := c.Append(in, "alice"); !errors.Is(err, errMissedCutoff) || e.Sig != "" || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("late append returned %+v, %v", e, err)
+	}
+	armed.Store(false)
+	c.Release()
+	h.clock.Store(out.Add(-24 * time.Hour).UnixNano())
+	again, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Release()
+	if e, err := again.Append(in, "bob"); !errors.Is(err, errMissedCutoff) || e.Sig != "" {
+		t.Fatalf("append to a disqualified recovered phase returned %+v, %v", e, err)
+	}
 }
 
-func (l lockedWriter) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(p)
+// A directory reader can retain the public JSON even if power loss rolls
+// back its rename. Model that rollback explicitly after several good
+// contributions; the durable decision must recover the reader's exact bytes.
+func TestReaderRetainsAcceptance(t *testing.T) {
+	cfg, _ := scheduled(t)
+	var h *harness
+	var armed atomic.Bool
+	var crash string
+	var observed []byte
+	var decisionDurable bool
+	cfg.syncDir = func(dir string) error {
+		path := transcript.Path(dir, 3) + ".json"
+		if b, err := os.ReadFile(path); armed.Load() && err == nil {
+			observed = b
+			crash = snapshot(t, dir)
+			if err := os.Remove(transcript.Path(crash, 3) + ".json"); err != nil {
+				t.Fatal(err)
+			}
+			if !decisionDurable {
+				if err := os.Remove(pendingPath(crash)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			}
+			return errors.New("injected: final directory sync failed")
+		}
+		err := durable.SyncDir(dir)
+		if data, readErr := os.ReadFile(pendingPath(dir)); armed.Load() && err == nil && readErr == nil {
+			var p publication
+			if json.Unmarshal(data, &p) != nil || p.Entry.Sig != "" {
+				t.Error("a recoverable decision must contain no usable signature before its name is synced")
+			}
+			decisionDurable = true
+		}
+		return err
+	}
+	h = newHarness(t, cfg)
+	for i, name := range []string{"alice", "bob", "carol"} {
+		h.addrs[name] = fmt.Sprintf("192.0.2.%d", i+1)
+		h.register(name, Registration{Name: name})
+		wantStatus(t, name, h.ask(name), Go, 0)
+		if i == 2 {
+			armed.Store(true)
+			code, body, _ := h.contribute(name)
+			var r Reply
+			if code != http.StatusOK || json.Unmarshal(body, &r) != nil || r.Status != Unconfirmed || r.Entry != nil {
+				t.Fatalf("failed publication returned %d %s", code, body)
+			}
+		} else {
+			h.mustContribute(name)
+			if err := CheckPublication(h.dir); err != nil {
+				t.Fatalf("healthy completed publication: %v", err)
+			}
+		}
+	}
+	if len(observed) == 0 || crash == "" {
+		t.Fatal("reader did not observe a signed record before the failed sync")
+	}
+	if !decisionDurable {
+		t.Fatal("public acceptance appeared before its recovery decision was durable")
+	}
+	var signed transcript.Entry
+	if err := json.Unmarshal(observed, &signed); err != nil || signed.CheckSig(cfg.SignKey.Public().(ed25519.PublicKey), h.srv.phase) != nil {
+		t.Fatal("the retained record was not a valid acceptance")
+	}
+	again := h.cfg
+	again.Dir, again.syncDir = crash, nil
+	for _, fault := range []string{"wrong key", "missing key", "invalid key", "different state", "conflicting record", "missing predecessor"} {
+		bad := again
+		bad.Dir = snapshot(t, crash)
+		var want string
+		switch fault {
+		case "wrong key":
+			_, other, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad.SignKey = other
+			want = "saved digest"
+		case "missing key":
+			bad.SignKey = nil
+			want = "saved digest"
+		case "invalid key":
+			bad.SignKey = ed25519.PrivateKey{1}
+			want = "signing key length"
+		case "different state":
+			if err := os.WriteFile(transcript.Path(bad.Dir, 3), []byte("changed"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want = "does not match the saved state"
+		case "conflicting record":
+			other := signed
+			other.Participant = "different signer statement"
+			record, err := entryBytes(transcript.Sign(cfg.SignKey, h.srv.phase, other))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(transcript.Path(bad.Dir, 3)+".json", record, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want = "conflicts with the pending decision"
+		case "missing predecessor":
+			if err := os.Remove(transcript.Path(bad.Dir, 2)); err != nil {
+				t.Fatal(err)
+			}
+			want = "does not extend the saved chain"
+		}
+		if c, err := New(bad); err == nil || !strings.Contains(err.Error(), want) {
+			if c != nil {
+				c.Release()
+			}
+			t.Fatalf("recovery with %s: %v, want %q", fault, err, want)
+		}
+		if fault != "conflicting record" {
+			if _, err := os.Stat(transcript.Path(bad.Dir, 3) + ".json"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("recovery with %s exposed a replacement record: %v", fault, err)
+			}
+		}
+		if err := CheckPublication(bad.Dir); err == nil {
+			t.Fatalf("recovery with %s lost the pending decision", fault)
+		}
+	}
+	c, err := New(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	got, err := os.ReadFile(transcript.Path(crash, 3) + ".json")
+	if err != nil || !bytes.Equal(got, observed) {
+		t.Fatalf("recovered public entry differs from reader's signed acceptance: %v", err)
+	}
+	if _, n := c.Freeze(); n != 3 {
+		t.Fatalf("recovered %d contributions, want 3", n)
+	}
+}
+
+// Once the head is durable and known to be in time, readers can announce
+// it even if removing the journal stalls. No poll or upload can obtain
+// Done, or another process open the directory, until cleanup is durable.
+func TestHeadAvailableDuringJournalCleanup(t *testing.T) {
+	cfg, out := scheduled(t)
+	var armed atomic.Bool
+	var syncs atomic.Int32
+	var once sync.Once
+	blocked, resume := make(chan struct{}), make(chan struct{})
+	unblock := func() { once.Do(func() { close(resume) }) }
+	cfg.syncDir = func(dir string) error {
+		if armed.Load() && syncs.Add(1) == 4 {
+			close(blocked)
+			<-resume
+		}
+		return durable.SyncDir(dir)
+	}
+	h := newHarness(t, cfg)
+	defer unblock()
+	h.addrs["alice"] = "192.0.2.1"
+	h.register("alice", Registration{Name: "alice"})
+	wantStatus(t, "alice", h.ask("alice"), Go, 0)
+	armed.Store(true)
+	answer := make(chan Reply, 1)
+	go func() {
+		code, body, _ := h.contribute("alice")
+		var r Reply
+		if code != http.StatusOK || json.Unmarshal(body, &r) != nil {
+			t.Errorf("contribute: %d %s", code, body)
+		}
+		answer <- r
+	}()
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload finished without making journal removal durable")
+	}
+	observed := make(chan string, 1)
+	go func() {
+		head, n := h.srv.Freeze()
+		if n == 1 && head == h.transcript().Latest() && h.ask("alice").Status == Queued {
+			observed <- head
+		} else {
+			observed <- ""
+		}
+	}()
+	var announced string
+	select {
+	case announced = <-observed:
+		if announced == "" {
+			t.Fatal("while cleanup is blocked, the head must be readable and the acceptance withheld")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("journal cleanup held up the head announcement")
+	}
+	released := make(chan struct{})
+	go func() { h.srv.Release(); close(released) }()
+	select {
+	case r := <-answer:
+		t.Fatalf("before durable cleanup, upload answered %+v", r)
+	case <-released:
+		t.Fatal("phase lock released during journal cleanup")
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.clock.Store(out.UnixNano()) // the head was already read and available to announce
+	unblock()
+	if r := <-answer; r.Status != Done || r.SHA256 != announced || r.Entry == nil {
+		t.Fatalf("ordinary successful upload after confirmed cleanup: %+v", r)
+	}
+	<-released
+	h.restart()
+	if h.srv.MissedPublication() != 0 || CheckPublication(h.dir) != nil || h.transcript().Latest() != announced {
+		t.Fatal("restart after Done lost the timely, independently announced head")
+	}
 }
 
 // TestFrozenHeadIsFinal (the second review, 2): the head coordinate prints

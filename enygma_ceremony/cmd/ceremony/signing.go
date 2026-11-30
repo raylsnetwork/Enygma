@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"enygma_ceremony/transcript"
@@ -49,6 +50,41 @@ func keyFlag(fs *flag.FlagSet, name, usage string) func() (ed25519.PublicKey, er
 		}
 		return key, nil
 	}
+}
+
+// verificationKey reads the operator's choice before reading the transcript.
+// Removing signatures from an archive must never select unsigned verification.
+func verificationKey(fs *flag.FlagSet, rehearsal *bool) (func() (ed25519.PublicKey, error), *bool) {
+	read := keyFlag(fs, "key", "the announced public key: every contribution must be signed with it")
+	unsigned := fs.Bool("unsigned", false, "the phase was explicitly announced as unsigned: refuse entries bearing a signature or signing round")
+	return func() (ed25519.PublicKey, error) {
+		if *unsigned {
+			if flagGiven(fs, "key") {
+				return nil, fmt.Errorf("%w: choose either -key or -unsigned", errUsage)
+			}
+			return nil, nil
+		}
+		key, err := read()
+		if err == nil && key == nil && !*rehearsal {
+			return nil, fmt.Errorf("%w: give -key <the announced public key>, or -unsigned for a phase announced as unsigned", errUsage)
+		}
+		return key, err
+	}, unsigned
+}
+
+func flagGiven(fs *flag.FlagSet, names ...string) bool {
+	var given bool
+	fs.Visit(func(f *flag.Flag) { given = given || slices.Contains(names, f.Name) })
+	return given
+}
+
+func checkUnsigned(t transcript.Transcript) error {
+	for _, e := range t.Contributions {
+		if e.Sig != "" || e.Round != 0 {
+			return fmt.Errorf("contribution %d carries a signature or signing round: check it with the announced key", e.Index)
+		}
+	}
+	return nil
 }
 
 // seedPrefix opens a signing key's file, before its seed in hex: the seed is

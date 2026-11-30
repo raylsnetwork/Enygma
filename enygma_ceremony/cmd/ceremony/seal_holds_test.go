@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestSealHoldsToTheSchedule(t *testing.T) {
 	defer func(f func(uint64) ([32]byte, error)) { fetchBeacon = f }(fetchBeacon)
 	fetchBeacon = func(uint64) ([32]byte, error) { return [32]byte{0xa5}, nil }
 	seal := func(round uint64, closes time.Time) (int, string) {
-		code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-include", head,
+		code, stdout, stderr := runCommand("phase1-seal", "-unsigned", "-transcript", dir, "-head", head, "-include", head,
 			"-drand", fmt.Sprint(round), "-close-at", closes.Format(time.RFC3339), "-out", filepath.Join(t.TempDir(), "srs"))
 		return code, stdout + stderr
 	}
@@ -156,7 +157,7 @@ func TestEmptyGivenIsRefused(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"contribute", "-in", state, "-out", filepath.Join(dir, "a"), "-srs-sha256", ""},
-		{"contribute", "-in", state, "-out", filepath.Join(dir, "b"), "-prev", " , "},
+		{"contribute", "-in", state, "-out", filepath.Join(dir, "b"), "-prev", " \t "},
 		{"join", "-url", "ftp://127.0.0.1:1", "-srs-sha256", ""},
 		{"verify", "-dir", dir, "-entries", "-size", "8", "-key", "", "-mine", ""},
 		{"verify", "-dir", dir, "-entries", "-size", "8", "-key", "", "-head", ""},
@@ -194,7 +195,7 @@ func TestVerifyOfASignedChainTakesTheKey(t *testing.T) {
 		code  int
 		want  string
 	}{
-		{nil, 1, "the chain is signed: give -key"},
+		{nil, 2, "give -key <the announced public key>"},
 		{[]string{"-rehearsal"}, 0, "ENTRIES OK"},
 		{[]string{"-url", ""}, 2, "nothing in it"},
 		{[]string{"-static", " "}, 2, "nothing in it"},
@@ -225,15 +226,15 @@ func TestSealOfASignedChainTakesTheKey(t *testing.T) {
 				"-drand", "1000", "-close-at", "2023-01-01T00:00:00Z", "-out", filepath.Join(t.TempDir(), "srs")}
 		}
 		code, stdout, stderr := runCommand(args...)
-		if refused := strings.Contains(stdout+stderr, "is signed: give the key announced"); refused != c.want || (c.want && code == 0) {
+		if refused := strings.Contains(stdout+stderr, "give -key <the announced public key>"); refused != c.want || (c.want && code == 0) {
 			t.Errorf("%v: exit %d, refused for the key %v, want %v\n%s%s", c.extra, code, refused, c.want, stdout, stderr)
 		}
 	}
 }
 
 // TestContributeWithNoLinks (the second review, 12): on a filesystem with
-// no links, contribute copies its contribution to -out; one it cannot put
-// there is kept, and said where.
+// no links, a complete, checked copy is renamed exclusively to -out. If
+// it cannot be published, the original is retained and identified.
 func TestContributeWithNoLinks(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state-0")
@@ -243,13 +244,24 @@ func TestContributeWithNoLinks(t *testing.T) {
 	defer func(f func(string, string) error) { link = f }(link)
 	link = func(string, string) error { return &os.LinkError{Op: "link", Err: errors.ErrUnsupported} }
 	out := filepath.Join(dir, "next")
-	if code, stdout, stderr := runCommand("contribute", "-in", state, "-out", out); code != 0 {
-		t.Fatalf("contribute with no links: exit %d\n%s%s", code, stdout, stderr)
+	code, stdout, stderr := runCommand("contribute", "-in", state, "-out", out)
+	switch runtime.GOOS {
+	case "linux", "android", "darwin", "ios", "windows":
+		if code != 0 {
+			t.Fatalf("contribute with no links: exit %d\n%s%s", code, stdout, stderr)
+		}
+	default:
+		paths, _ := filepath.Glob(filepath.Join(dir, ".contribute-*", "out"))
+		if _, err := os.Lstat(out); code == 0 || len(paths) != 1 || !errors.Is(err, os.ErrNotExist) ||
+			!strings.Contains(stderr, paths[0]) || !strings.Contains(stderr, sha256Hex(t, paths[0])) {
+			t.Fatalf("unsupported exclusive rename must retain original and no -out: exit %d, %v\n%s%s", code, err, stdout, stderr)
+		}
+		return
 	}
-	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o644 {
+	if fi, err := os.Stat(out); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
 		t.Fatalf("contribute with no links: %s %v, %v; want it written, readable by all", out, fi, err)
 	}
-	// Nor can it be copied there: the contribution is kept.
+	// A competing writer between the initial check and publication wins.
 	link = func(_, to string) error {
 		if err := os.WriteFile(to, []byte("in the way"), 0o644); err != nil {
 			t.Fatal(err)
@@ -257,10 +269,13 @@ func TestContributeWithNoLinks(t *testing.T) {
 		return &os.LinkError{Op: "link", Err: errors.ErrUnsupported}
 	}
 	again := filepath.Join(dir, "again")
-	code, stdout, stderr := runCommand("contribute", "-in", state, "-out", again)
+	code, stdout, stderr = runCommand("contribute", "-in", state, "-out", again)
 	kept, _ := filepath.Glob(filepath.Join(dir, ".contribute-*", "out"))
 	if code == 0 || len(kept) != 1 || !strings.Contains(stdout+stderr, kept[0]) {
 		t.Fatalf("contribute that cannot write -out: exit %d, kept %v\n%s%s", code, kept, stdout, stderr)
+	}
+	if got := string(readFile(t, again)); got != "in the way" {
+		t.Fatalf("exclusive publication replaced the competing output with %q", got)
 	}
 	// -out made meanwhile: kept too.
 	link = func(string, string) error { return &os.LinkError{Op: "link", Err: os.ErrExist} }
@@ -289,6 +304,31 @@ func TestContributeWithNoLinks(t *testing.T) {
 		t.Fatalf("contribute whose copy to -out differs: exit %d, %s: %v\n%s%s", code, fifth, err, stdout, stderr)
 	}
 	link = os.Link
+	// A filesystem that offers neither operation leaves the private,
+	// verified result for recovery, and never creates the public name.
+	link = func(string, string) error { return errors.ErrUnsupported }
+	rename := renameContribution
+	defer func() { renameContribution = rename }()
+	unsupported := filepath.Join(dir, "unsupported")
+	var staged string
+	renameContribution = func(from, to string) error {
+		if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("before exclusive rename, -out is already visible: %v", err)
+		}
+		staged = sha256Hex(t, from)
+		return errors.ErrUnsupported
+	}
+	code, stdout, stderr = runCommand("contribute", "-in", state, "-out", unsupported)
+	paths, _ := filepath.Glob(filepath.Join(dir, ".contribute-*", "out"))
+	found := false
+	for _, path := range paths {
+		if staged != "" && sha256Hex(t, path) == staged && strings.Contains(stderr, path) && strings.Contains(stderr, staged) {
+			found = true
+		}
+	}
+	if _, err := os.Stat(unsupported); code == 0 || !found || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected retained checked original and absent final output on unsupported rename: %v; exit %d\n%s%s", err, code, stdout, stderr)
+	}
 	// A copy that fails leaves nothing.
 	to := filepath.Join(dir, "copy")
 	if _, err := copyFile(dir, to, 0o644); err == nil {
@@ -319,7 +359,7 @@ func TestResealTakesPhase1sKey(t *testing.T) {
 	r1cs := cubic(t)
 	// -phase1-key goes with -phase1 alone.
 	if code, stdout, stderr := runCommand("verify", "-dir", t.TempDir(), "-ceremony", "x", "-srs", srs, "-srs-sha256", sha256Hex(t, srs), "-r1cs", r1cs,
-		"-circuits", "Cubic", "-phase1-key", pub); code != 2 || !strings.Contains(stdout+stderr, "go with -phase1") {
+		"-circuits", "Cubic", "-unsigned", "-phase1-key", pub); code != 2 || !strings.Contains(stdout+stderr, "go with -phase1") {
 		t.Errorf("verify -srs-sha256 -phase1-key: exit %d, want it refused\n%s%s", code, stdout, stderr)
 	}
 	for _, c := range []struct {
@@ -327,14 +367,129 @@ func TestResealTakesPhase1sKey(t *testing.T) {
 		want string
 	}{
 		{[]string{"-key", pub}, "Resealed Phase 1"},
-		{[]string{"-key", "", "-phase1-key", pub}, "Resealed Phase 1"},
-		{[]string{"-key", ""}, "is signed: give the key announced (-phase1-key)"},
-		{[]string{"-key", pub, "-phase1-key", ""}, "is signed: give the key announced (-phase1-key)"},
+		{[]string{"-unsigned", "-phase1-key", pub}, "Resealed Phase 1"},
+		{[]string{"-unsigned"}, "carries a signature or signing round"},
+		{[]string{"-key", pub, "-phase1-unsigned"}, "carries a signature or signing round"},
+		{[]string{"-key", pub, "-phase1-key", ""}, "-phase1-key:"},
 	} {
 		args := append([]string{"verify", "-dir", t.TempDir(), "-ceremony", "x", "-srs", srs, "-phase1", dir, "-phase1-head", head,
 			"-phase1-drand", fmt.Sprint(round), "-phase1-close-at", closes.Format(time.RFC3339), "-r1cs", r1cs, "-circuits", "Cubic"}, c.keys...)
 		if _, stdout, stderr := runCommand(args...); !strings.Contains(stdout+stderr, c.want) {
 			t.Errorf("verify -phase1, %v: want %q\n%s%s", c.keys, c.want, stdout, stderr)
+		}
+	}
+}
+
+// A source build cannot learn the expected signature policy from an archive.
+// Both a partial metadata loss and the loss of every signature and round must
+// leave the signed default intact. A deliberately unsigned archive is usable.
+func TestArchiveCannotSelectSignaturePolicy(t *testing.T) {
+	dir, head, _, pub, _ := twoJoined(t)
+	for _, keepRound := range []bool{true, false} {
+		strip := func(b []byte) []byte {
+			var e transcript.Entry
+			if err := json.Unmarshal(b, &e); err != nil {
+				t.Fatal(err)
+			}
+			e.Sig = ""
+			if !keepRound {
+				e.Round = 0
+			}
+			data, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		archive := copyPhase(t, dir, 2, map[string]func([]byte) []byte{"state-1.json": strip, "state-2.json": strip})
+		full := []string{"verify", "-dir", archive, "-size", "8", "-head", head}
+		seal := []string{"phase1-seal", "-transcript", archive, "-head", head, "-include", head, "-drand", "1000", "-close-at", "2023-01-01T00:00:00Z", "-out", filepath.Join(t.TempDir(), "srs")}
+		for _, cmd := range [][]string{full, append(append([]string{}, full...), "-entries"), seal} {
+			for _, c := range []struct {
+				opts []string
+				want string
+			}{{nil, "give -key"}, {[]string{"-key", ""}, "give -key"}, {[]string{"-key", pub}, "NOT SIGNED"}, {[]string{"-unsigned", "-key", pub}, "either -key or -unsigned"}} {
+				if code, out, errs := runCommand(append(cmd, c.opts...)...); code == 0 || !strings.Contains(out+errs, c.want) {
+					t.Errorf("%s %v keepRound=%v: exit %d, want %q\n%s%s", cmd[0], c.opts, keepRound, code, c.want, out, errs)
+				}
+			}
+			if keepRound {
+				if code, out, errs := runCommand(append(cmd, "-unsigned")...); code == 0 || !strings.Contains(out+errs, "signing round") {
+					t.Errorf("%s -unsigned accepted signing-round metadata: %d\n%s%s", cmd[0], code, out, errs)
+				}
+			}
+		}
+		if !keepRound {
+			if code, out, errs := runCommand(append(full, "-unsigned")...); code != 0 {
+				t.Errorf("explicit unsigned verification: %d\n%s%s", code, out, errs)
+			}
+		}
+	}
+}
+
+func TestDigestFlagsRefuseBlankMembers(t *testing.T) {
+	d := t.TempDir()
+	h := strings.Repeat("12", 32)
+	for _, cmds := range [][]string{
+		{"verify", "-unsigned", "-dir", d, "-mine", h, "-mine"},
+		{"verify", "-unsigned", "-dir", d, "-head"},
+		{"phase1-seal", "-rehearsal", "-head", h, "-transcript", d, "-out", filepath.Join(d, "srs"), "-unverified-beacon", h, "-include"},
+		{"join", "-url", "ftp://127.0.0.1:1", "-srs-sha256"},
+		{"join", "-url", "ftp://127.0.0.1:1", "-mine"},
+		{"contribute", "-in", d, "-out", filepath.Join(d, "next"), "-prev"},
+		{"contribute", "-in", d, "-out", filepath.Join(d, "next"), "-srs-sha256"},
+	} {
+		for _, value := range []string{"\r", "\r\n", "\u00a0", "," + h, h + ",", h + ",\t," + h} {
+			if code, out, errs := runCommand(append(cmds, value)...); code != 2 {
+				t.Errorf("%v %q: exit %d, want usage error\n%s%s", cmds, value, code, out, errs)
+			}
+		}
+	}
+}
+
+// onHeadRead simulates a coordinator starting publication between the sealer's
+// initial directory check and its validation of the announced head.
+type onHeadRead func()
+
+func (f onHeadRead) Write(p []byte) (int, error) {
+	f()
+	return len(p), nil
+}
+
+func TestPendingPublicationRefusesDirectAndNestedSeals(t *testing.T) {
+	dir, srs, _ := phase1Transcript(t)
+	head := sha256Hex(t, filepath.Join(dir, "state-2"))
+	mark := func() {
+		if err := os.WriteFile(filepath.Join(dir, "publication-pending.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := loadChain(dir, head, onHeadRead(mark), nil, true); err == nil || !strings.Contains(err.Error(), "unresolved contribution publication") {
+		t.Fatalf("publication started while reading the head: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "blocked")
+	for _, args := range [][]string{
+		{"phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-include", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", out},
+		{"verify", "-rehearsal", "-dir", t.TempDir(), "-srs", srs, "-phase1", dir, "-phase1-head", head, "-r1cs", cubic(t), "-circuits", "Cubic"},
+	} {
+		if code, stdout, stderr := runCommand(args...); code == 0 || !strings.Contains(stdout+stderr, "unresolved contribution publication") {
+			t.Errorf("%s pending publication: exit %d\n%s%s", args[0], code, stdout, stderr)
+		}
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("blocked seal produced an SRS: %v", err)
+	}
+}
+
+func TestVerifyRefusesUnusedSRSFlags(t *testing.T) {
+	dir := t.TempDir()
+	if code, out, errs := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
+		t.Fatalf("creating phase: %s%s", out, errs)
+	}
+	for _, opts := range [][]string{{"-srs-sha256", strings.Repeat("12", 32)}, {"-phase1-key", strings.Repeat("12", 32)}, {"-phase1-unsigned"}} {
+		args := append([]string{"verify", "-unsigned", "-dir", dir}, opts...)
+		if code, out, errs := runCommand(args...); code != 2 || !strings.Contains(errs, "require -srs") {
+			t.Errorf("%v: exit %d\n%s%s", opts, code, out, errs)
 		}
 	}
 }

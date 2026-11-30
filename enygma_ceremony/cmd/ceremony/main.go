@@ -6,13 +6,13 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,7 +236,7 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// file replaced meanwhile changes nothing. The contribution, made
 		// there too, appears at -out only once every check has passed (the
 		// second review, 10).
-		work, err := os.MkdirTemp(filepath.Dir(*out), ".contribute-")
+		work, err := contributionWork(filepath.Dir(*out))
 		if err != nil {
 			return err
 		}
@@ -270,73 +270,69 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("%s changed while it was contributed to: it had sha256 %x as described, and %x contributed to: nothing to publish",
 				*in, info.Hash, r.In)
 		}
-		// Published at -out, which must still be new, only now: linked, or,
-		// on a filesystem with no links (exFAT, FAT, many shares), copied
-		// to a new file there. One that cannot be put there is kept, and
-		// said where (the second review, 10).
-		kept := func(why error) error {
-			keep = true
-			return fmt.Errorf("%w: your contribution, checked, is %s, sha256 %x: put it at -out yourself, then remove %s", why, made, r.Hash, work)
-		}
+		// If hard links are unavailable, copy beside -out, verify and sync
+		// the copy, then rename it only if -out is still unused. A crash
+		// during copying leaves the checked original and no partial -out.
 		if err := link(made, *out); err != nil {
-			if errors.Is(err, os.ErrExist) {
-				return kept(fmt.Errorf("writing %s: %w", *out, err))
+			// The original is the recovery copy if the destination volume
+			// cannot publish, or power is lost during the copy.
+			if syncErr := errors.Join(durable.SyncDir(work), durable.SyncDir(filepath.Dir(work))); syncErr != nil {
+				fmt.Fprintf(w, "WARNING: the private work directory %s could not be synced (%v); a crash may lose the recovery copy.\n", work, syncErr)
 			}
-			copied, cerr := copyFile(made, *out, 0o644)
-			if cerr == nil && copied != r.Hash {
-				cerr = errors.Join(fmt.Errorf("the copy has sha256 %x, not the contribution's", copied), os.Remove(*out))
+			if !errors.Is(err, os.ErrExist) {
+				err = publishCopy(made, *out, r.Hash)
 			}
-			if cerr != nil {
-				return kept(fmt.Errorf("writing %s: %v, %w", *out, err, cerr))
+			if err != nil {
+				keep = true
+				return fmt.Errorf("writing %s: %w: work file %s, expected contribution sha256 %x: verify it before handing it over; keep %s until the handoff is verified", *out, err, made, r.Hash, work)
 			}
 		}
 		// In place: a directory that will not sync (some shares) is said,
 		// and the receipt printed all the same.
 		if err := syncOut(filepath.Dir(*out)); err != nil {
-			fmt.Fprintf(w, "WARNING: %s is written, but its directory could not be synced (%v): it may not last a crash; check it is there before handing it over.\n", *out, err)
+			keep = true
+			fmt.Fprintf(w, "WARNING: %s is written, but its directory could not be synced (%v): it may not last a crash. The checked original is kept at %s; verify the handoff before removing %s.\n", *out, err, made, work)
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n", describe(r.Info), *out)
 		fmt.Fprint(w, provenance(r.Info))
 		fmt.Fprintf(w, "  on top of sha256 %x\n", r.In)
 		fmt.Fprintf(w, "  your contribution sha256 %x  <- publish this yourself, where the coordinator has no say\n", r.Hash)
-		fmt.Fprint(w, checkAdvice(r.Hash, r.Kind))
+		fmt.Fprint(w, checkAdvice(r.Hash, r.Kind, nil))
 		return nil
 	}
 }
 
-// publishTree makes the directory dir, and every directory and file
-// under it, readable by all: directories 0755, files 0644, each synced, so
-// a crash after the rename that publishes it leaves no mode undone. A link
-// in it is refused, not followed: a seal writes none, and a chmod through
-// one would reach outside the tree.
-func publishTree(dir string) error {
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%s is a link, which no seal writes", path)
-		}
-		mode := os.FileMode(0o644)
-		if d.IsDir() {
-			mode = 0o755
-		}
-		if err := os.Chmod(path, mode); err != nil {
-			return err
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		return errors.Join(f.Sync(), f.Close())
-	})
+// contributionWork keeps the checked original beside the output when the
+// volume supports private directories, otherwise in local temporary storage.
+func contributionWork(parent string) (string, error) {
+	dir, err := privateTemp(parent, ".contribute-")
+	if errors.Is(err, errors.ErrUnsupported) {
+		return privateTemp(os.TempDir(), ".contribute-")
+	}
+	return dir, err
 }
 
-// link is os.Link, and syncOut durable.SyncDir: a test of a filesystem
-// with no links, or whose directories do not sync, sets them.
+// publishCopy makes a complete copy beside out. Only a no-replace rename
+// can make it visible at out, even on a volume that has no hard links.
+func publishCopy(from, out string, want [32]byte) error {
+	temp := filepath.Join(filepath.Dir(out), ".contribute-publish-"+rand.Text())
+	got, err := copyFile(from, temp, 0o644)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		err = fmt.Errorf("the copy has sha256 %x, not the contribution's", got)
+	} else if err = renameContribution(temp, out); err == nil {
+		return nil
+	}
+	return errors.Join(err, os.Remove(temp))
+}
+
+// These operations are replaced by tests of failures at each publication step.
 var (
-	link    = os.Link
-	syncOut = durable.SyncDir
+	link               = linkContribution
+	renameContribution = durable.RenameNew
+	syncOut            = durable.SyncDir
 )
 
 // copyFile copies the file at from to a new file at to, of mode perm,
@@ -496,9 +492,8 @@ func phase2New(fs *flag.FlagSet) func([]string, io.Writer) error {
 	}
 }
 
-// renameKeys renames phase2-seal's complete seal to -keys: os.Rename, but
-// for a test that makes it fail.
-var renameKeys = os.Rename
+// writeKeyRecord persists the staging bundle's last file before it can be published.
+var writeKeyRecord = writeRecord
 
 // phase2Seal replays a protocol's Phase 2 and writes its keys, and a record
 // of what it sealed (ceremony-seal.json in the keys directory).
@@ -507,6 +502,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	chain := chainFlags(fs, srsIn.rehearsal)
+	srsIn.unsigned = chain.unsigned
 	srsIn.keyIn = chain.keyIn // -phase1's reseal checks Phase 1's signatures with -key, as the seal does Phase 2's
 	beacon := beaconFlags(fs, srsIn.rehearsal)
 	keys := fs.String("keys", "", "a new directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key, "+
@@ -521,6 +517,9 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return err
 		}
 		if err := beacon.usage(); err != nil {
+			return err
+		}
+		if err := srsIn.checkFlags(fs); err != nil {
 			return err
 		}
 		// Before -phase1's reseal of Phase 1, which can take hours.
@@ -557,7 +556,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// -keys once whole: a deployment, or a crash, sees every key with
 		// its record, or none (audit I8, I19; the remediation review, other
 		// table).
-		partial, err := os.MkdirTemp(parent, "."+filepath.Base(keysPath)+".partial-")
+		partial, err := privateTemp(parent, "."+filepath.Base(keysPath)+".partial-")
 		if err != nil {
 			return err
 		}
@@ -617,25 +616,24 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			record.Circuits = append(record.Circuits, circuitRecord{Name: ci.Name, PK: ci.PK, VK: ci.VK,
 				R1CS: hex.EncodeToString(k.R1CS[:]), PKHash: hex.EncodeToString(k.PK[:]), VKHash: hex.EncodeToString(k.VK[:])})
 		}
-		rerr := writeRecord(filepath.Join(partial, phase2SealFile), record)
+		rerr := writeKeyRecord(filepath.Join(partial, phase2SealFile), record)
 		if rerr != nil && !errors.Is(rerr, errRecordInPlace) {
 			return discarded(errors.Join(sealErr, rerr))
 		}
 		// The seal is complete: kept from here on, for the operator to move
 		// into place should anything below fail.
 		kept = true
-		// Readable by all now, whatever the umask made of its directories:
-		// a service account reads the keys through every one of them.
+		// A failed sync can leave a record that is visible now but absent
+		// after restart. Keep the complete working copy private in that case.
+		if err := errors.Join(sealErr, rerr); err != nil {
+			return fmt.Errorf("the seal is complete in %s but remains private: %w: check the retained keys and record, and ensure they are durably stored before making them readable", partial, err)
+		}
+		// The record is durable. A service account may read all keys now.
 		if err := publishTree(partial); err != nil {
-			return fmt.Errorf("the seal is complete in %s, but could not be made readable by all (%w): make its directories 0755 and its "+
-				"files 0644, then move it to -keys whole, with nothing at -keys then", partial, errors.Join(err, sealErr, rerr))
+			return fmt.Errorf("the seal is complete in %s, but could not be made readable by all (%w): grant read and directory traversal as described in the README, then move it to -keys whole, with nothing at -keys then", partial, err)
 		}
 		const move = "check it (and delete any file the error names as left over), then move it to -keys whole, with nothing at -keys then"
-		if err := errors.Join(sealErr, rerr); err != nil {
-			return fmt.Errorf("the seal is complete in %s, but: %w: %s", partial, err, move)
-		}
-		// A rename refuses a directory there with anything in it (one made
-		// meanwhile), and fails on a file held open on Windows.
+		// A failed directory rename leaves the complete bundle for recovery.
 		if err := renameKeys(partial, keysPath); err != nil {
 			return fmt.Errorf("the seal is complete in %s, but could not be renamed to -keys (%w): %s", partial, err, move)
 		}

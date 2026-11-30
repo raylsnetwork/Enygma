@@ -5,8 +5,7 @@
 //	state-<i>        the i-th accepted contribution
 //	state-<i>.json   its Entry: who made it, when, its sha256 and the one it built on
 //
-// A coordinator writes state-<i>.json before state-<i>, so a state file is
-// in the transcript only with its entry beside it.
+// A state file is in the transcript only once its entry is published beside it.
 package transcript
 
 import (
@@ -19,13 +18,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -178,26 +180,47 @@ func Path(dir string, i uint32) string { return filepath.Join(dir, fmt.Sprintf("
 // Load reads the transcript in dir: state-0's sha256 and each contribution's
 // entry, in order, checking that each entry is numbered in turn and builds
 // on the one before it, and that its name is fit to show. It hashes state-0
-// only, not the contributions: LoadHashed and Check do that.
+// only, not the contributions: LoadHashed and Check do that. On a broken
+// link, RecordsRead includes separate records for signature checks.
 func Load(dir string) (Transcript, error) {
 	start, _, err := HashFile(Path(dir, 0))
 	if err != nil {
 		return Transcript{}, err
 	}
-	t := Transcript{Start: hex.EncodeToString(start[:]), Contributions: []Entry{}}
+	reader := entryChain{Transcript: Transcript{Start: hex.EncodeToString(start[:]), Contributions: []Entry{}}}
+	left := int64(MaxJSON)
 	for i := uint32(1); ; i++ {
 		if _, err := os.Stat(Path(dir, i)); errors.Is(err, os.ErrNotExist) {
-			return t, nil
+			return reader.result(nil)
 		}
 		var e Entry
-		data, err := os.ReadFile(Path(dir, i) + ".json")
+		name := Path(dir, i) + ".json"
+		var data []byte
+		if reader.unlinked == nil {
+			data, err = os.ReadFile(name)
+		} else {
+			if i > MaxEntries {
+				return reader.result(errors.New("reached the entry limit while reading unlinked records"))
+			}
+			f, ferr := os.Open(name)
+			err = ferr
+			if err == nil {
+				limit := min(maxEntryJSON, left)
+				data, err = io.ReadAll(io.LimitReader(f, limit+1))
+				_ = f.Close()
+				if int64(len(data)) > limit {
+					return reader.result(errors.New("reached the byte limit while reading unlinked records"))
+				}
+				left -= int64(len(data))
+			}
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			// A state with no entry, last, is a commit cut short: a
 			// coordinator puts the entry beside its state last. No
 			// contribution, as for a static copy's reader, which reads
 			// the entries (the second review, 1).
 			if _, err := os.Stat(Path(dir, i+1)); errors.Is(err, os.ErrNotExist) {
-				return t, nil
+				return reader.result(nil)
 			}
 		}
 		if err == nil {
@@ -206,15 +229,14 @@ func Load(dir string) (Transcript, error) {
 		// On an error, the entries checked before it, for evidence a signed
 		// pair among them gives (the second review, 8).
 		if err != nil {
-			return t, fmt.Errorf("state %d's entry: %w", i, err)
+			return reader.result(fmt.Errorf("state %d's entry: %w", i, err))
 		}
 		// Each entry checked once, on top of the one before it: linear in
 		// the chain, where checking the chain whole at each was quadratic
 		// (the remediation review, other table).
-		if err := checkEntry(int(i), t.Latest(), e); err != nil {
-			return t, fmt.Errorf("%s.json: %w", Path(dir, i), err)
+		if err := reader.add(int(i), e); err != nil {
+			return reader.result(fmt.Errorf("%s: %w", name, err))
 		}
-		t.Contributions = append(t.Contributions, e)
 	}
 }
 
@@ -258,12 +280,76 @@ func (t Transcript) check() error {
 	return nil
 }
 
+// unlinkedEntriesError carries signed records decoded at or after a broken
+// link. These records are never part of the returned chain. A verifier can
+// still check two signatures independently of their file positions.
+type unlinkedEntriesError struct {
+	Records []Entry
+	cause   error
+}
+
+func (e *unlinkedEntriesError) Error() string { return e.cause.Error() }
+func (e *unlinkedEntriesError) Unwrap() error { return e.cause }
+
+// RecordsRead returns the decoded records available for independent
+// signature checks, including records outside the validated prefix if err
+// reports a broken link. It establishes no chain membership.
+func (t Transcript) RecordsRead(err error) []Entry {
+	var unlinked *unlinkedEntriesError
+	if errors.As(err, &unlinked) && len(unlinked.Records) > 0 {
+		return slices.Concat(t.Contributions, unlinked.Records)
+	}
+	return t.Contributions
+}
+
+// entryChain maintains the validated prefix while reading individual entry
+// files. After a link failure only bounded signature candidates are kept.
+type entryChain struct {
+	Transcript
+	unlinked *unlinkedEntriesError
+}
+
+func (r *entryChain) add(i int, e Entry) error {
+	if r.unlinked == nil {
+		err := checkEntry(i, r.Latest(), e)
+		if err == nil {
+			r.Contributions = append(r.Contributions, e)
+			return nil
+		}
+		if e.Index == uint32(i) && e.Prev == r.Latest() {
+			return err // malformed entry, not just a broken link
+		}
+		r.unlinked = &unlinkedEntriesError{cause: err}
+	}
+	if !isSHA256(e.Prev) {
+		return errors.New("an unlinked entry's predecessor is not a sha256")
+	}
+	if err := checkFields(e); err != nil {
+		return err
+	}
+	if len(e.Sig) == 2*ed25519.SignatureSize {
+		r.unlinked.Records = append(r.unlinked.Records, e)
+	}
+	return nil
+}
+
+func (r *entryChain) result(err error) (Transcript, error) {
+	if r.unlinked != nil {
+		err = errors.Join(r.unlinked, err)
+	}
+	return r.Transcript, err
+}
+
 // checkEntry checks that e is contribution i on top of the state of sha256
 // prev, with a sha256 and a name fit to show.
 func checkEntry(i int, prev string, e Entry) error {
 	if e.Index != uint32(i) || e.Prev != prev {
 		return fmt.Errorf("entry %d is not contribution %d on top of %s", i, i, prev)
 	}
+	return checkFields(e)
+}
+
+func checkFields(e Entry) error {
 	if !isSHA256(e.SHA256) {
 		return fmt.Errorf("contribution %d's sha256 is %q", e.Index, e.SHA256)
 	}
@@ -501,6 +587,15 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 		return u.String()
 	}
 	stateURL := func(i int) string { return at(fmt.Sprintf("/v1/states/%d", i)) }
+	// The saved start names the phase for independently comparing signatures.
+	// An empty directory has no signed history to compare.
+	phase := sync.OnceValue(func() string {
+		start, err := ceremony.Inspect(Path(dir, 0))
+		if err != nil {
+			return ""
+		}
+		return Phase(start)
+	})
 	var t Transcript
 	// The transcript's JSON is charged to the budget as it arrives, as the
 	// states are, within MaxJSON in all, live or static (the remediation
@@ -508,12 +603,19 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 	budget := opt.MaxBytes
 	if opt.Static {
 		stateURL = func(i int) string { return at(fmt.Sprintf("/state-%d", i)) }
-		t, err = fetchStatic(ctx, client, at, &budget)
+		t, err = fetchStatic(ctx, client, at, &budget, opt.Key != nil)
 	} else {
 		t, err = fetchTranscript(ctx, client, at("/v1/transcript"), &budget)
 	}
 	if err != nil {
-		return t, fmt.Errorf("the transcript served: %w", err)
+		failed := fmt.Errorf("the transcript served: %w", err)
+		if opt.Key != nil {
+			if proof := savedConflict(dir, opt.Key, phase(), t.RecordsRead(err)); proof != nil {
+				fmt.Fprintf(out, "NOT VERIFIED: %v\n", failed)
+				return t, errors.Join(proof, failed)
+			}
+		}
+		return t, failed
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return t, err
@@ -544,17 +646,6 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 		budget -= n
 		t.Start = start
 	}
-	// The phase the signatures name, from dir's state-0, when an entry is
-	// compared: the start served, as contradicted found it the same before
-	// it compares any entry ("" when it cannot be read, which no signature
-	// names).
-	phase := sync.OnceValue(func() string {
-		start, err := ceremony.Inspect(Path(dir, 0))
-		if err != nil {
-			return ""
-		}
-		return Phase(start)
-	})
 	from, why, repair, err := contradicted(dir, t, opt.Key, phase)
 	if err != nil {
 		return t, err
@@ -563,15 +654,10 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 		// Two signed entries for one place: proof against the host, which no
 		// -sync replaces (ADR 0009). Every place both hold is looked at, not
 		// only the first that differs, before anything is written.
-		for i := from; int(i) <= len(t.Contributions); i++ {
-			saved, err := savedEntry(dir, i)
-			if err != nil {
-				continue // no evidence: -sync moves it aside, as anything from the first difference on
-			}
-			if served := t.Contributions[i-1]; saved != nil && Equivocation(opt.Key, phase(), *saved, served) {
-				pe := Equivocated(opt.Key, phase(), *saved, served, "the one this directory holds and the one now served")
-				pe.Proof.Length = len(t.Contributions)
-				return t, pe
+		if int(from) <= len(t.Contributions) {
+			if proof := savedConflict(dir, opt.Key, phase(), t.Contributions[from-1:]); proof != nil {
+				proof.Proof.Length = len(t.Contributions)
+				return t, proof
 			}
 		}
 	}
@@ -691,6 +777,21 @@ func contradicted(dir string, t Transcript, key ed25519.PublicKey, phase func() 
 	return 0, "", false, nil
 }
 
+// savedConflict compares by the index in the signed statement. A damaged
+// file position is irrelevant to an independently signed conflict.
+func savedConflict(dir string, key ed25519.PublicKey, phase string, records []Entry) *ProofError {
+	if phase == "" {
+		return nil
+	}
+	for _, served := range records {
+		saved, err := savedEntry(dir, served.Index)
+		if err == nil && saved != nil && Equivocation(key, phase, *saved, served) {
+			return Equivocated(key, phase, *saved, served, "the one this directory holds and the one now served")
+		}
+	}
+	return nil
+}
+
 // savedEntry reads state i's entry in dir: nil when there is none, and one
 // that does not parse is taken as contradicted, as an entry of nothing.
 func savedEntry(dir string, i uint32) (*Entry, error) {
@@ -790,9 +891,9 @@ const maxEntryJSON = 1 << 16
 // to follow the one before it before it is kept; and the start's sha256
 // from the first entry ("" when there is none, for Fetch to take from
 // state-0 itself). On an error, the transcript holds the entries checked
-// before it.
-func fetchStatic(ctx context.Context, client *http.Client, at func(string) string, budget *int64) (Transcript, error) {
-	t := Transcript{Contributions: []Entry{}}
+// before it. RecordsRead includes separately decoded signature records.
+func fetchStatic(ctx context.Context, client *http.Client, at func(string) string, budget *int64, signed bool) (Transcript, error) {
+	reader := entryChain{Transcript: Transcript{Contributions: []Entry{}}}
 	left := jsonCap
 	for i := 1; ; i++ {
 		name := fmt.Sprintf("state-%d.json", i)
@@ -801,11 +902,11 @@ func fetchStatic(ctx context.Context, client *http.Client, at func(string) strin
 			break
 		}
 		if err != nil {
-			return t, err
+			return reader.result(err)
 		}
 		if i > entryCap {
 			body.Close()
-			return t, fmt.Errorf("more than %d entries", entryCap)
+			return reader.result(fmt.Errorf("more than %d entries", entryCap))
 		}
 		limit := min(maxEntryJSON, left, *budget)
 		data, err := io.ReadAll(io.LimitReader(body, limit+1))
@@ -813,37 +914,39 @@ func fetchStatic(ctx context.Context, client *http.Client, at func(string) strin
 		n := int64(len(data))
 		switch {
 		case err != nil:
-			return t, fmt.Errorf("%s: %w", name, plain(err))
+			return reader.result(fmt.Errorf("%s: %w", name, err))
 		case n > limit && limit == maxEntryJSON:
-			return t, fmt.Errorf("%s: more than %d bytes, more than an entry may be", name, maxEntryJSON)
+			return reader.result(fmt.Errorf("%s: more than %d bytes, more than an entry may be", name, maxEntryJSON))
 		case n > limit && limit == left:
-			return t, fmt.Errorf("%s: the entries come to more than %d bytes in all, more than a transcript's JSON may be", name, jsonCap)
+			return reader.result(fmt.Errorf("%s: the entries come to more than %d bytes in all, more than a transcript's JSON may be", name, jsonCap))
 		case n > limit:
-			return t, fmt.Errorf("%s: more than is left to download (-max-bytes)", name)
+			return reader.result(fmt.Errorf("%s: more than is left to download (-max-bytes)", name))
 		}
 		*budget -= n
 		left -= n
 		var e Entry
 		d := json.NewDecoder(bytes.NewReader(data))
 		if err := d.Decode(&e); err != nil {
-			return t, fmt.Errorf("%s: %w", name, err)
+			return reader.result(fmt.Errorf("%s: %w", name, err))
 		}
 		if rest := bytes.TrimSpace(data[d.InputOffset():]); len(rest) > 0 {
-			return t, fmt.Errorf("%s: more than one JSON value", name)
+			return reader.result(fmt.Errorf("%s: more than one JSON value", name))
 		}
 		e.At = e.At.UTC()
 		if i == 1 {
 			if !isSHA256(e.Prev) {
-				return t, fmt.Errorf("the start's sha256 is %q", e.Prev)
+				return reader.result(fmt.Errorf("the start's sha256 is %q", e.Prev))
 			}
-			t.Start = e.Prev
+			reader.Start = e.Prev
 		}
-		if err := checkEntry(i, t.Latest(), e); err != nil {
-			return t, err
+		if err := reader.add(i, e); err != nil {
+			return reader.result(err)
 		}
-		t.Contributions = append(t.Contributions, e)
+		if !signed && reader.unlinked != nil {
+			return reader.result(nil)
+		}
 	}
-	return t, nil
+	return reader.result(nil)
 }
 
 // errNotThere is a host answering 404, or 403 as object storage does: it
@@ -864,7 +967,7 @@ func get(ctx context.Context, client *http.Client, url, what string) (io.ReadClo
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return resp.Body, nil
+		return privateBody{resp.Body}, nil
 	case http.StatusNotFound, http.StatusForbidden:
 		resp.Body.Close()
 		return nil, fmt.Errorf("%s: %w", what, errNotThere)
@@ -873,14 +976,47 @@ func get(ctx context.Context, client *http.Client, url, what string) (io.ReadClo
 	return nil, fmt.Errorf("%s: %w", what, statusError(resp.StatusCode))
 }
 
-// plain is err, a request's, without the address it was made to (a
-// url.Error's), which can carry credentials.
-func plain(err error) error {
-	var u *neturl.Error
-	if errors.As(err, &u) {
-		return fmt.Errorf("%s: %w", u.Op, u.Err)
+// These redirect failures contain no addresses and can be printed to an operator.
+var (
+	ErrInsecureRedirect = errors.New("a redirect was refused because its destination is not over HTTPS")
+	ErrTooManyRedirects = errors.New("more than 10 redirects")
+)
+
+// A requestFailure retains the cause for errors.Is/As. Neither a URL
+// error's outer URL nor its cause is safe to display: net/http includes the
+// entire Location in its error when a redirect cannot be parsed.
+type requestFailure struct{ cause error }
+
+func (e requestFailure) Unwrap() error { return e.cause }
+func (e requestFailure) Error() string {
+	for _, reason := range []error{ErrInsecureRedirect, ErrTooManyRedirects, context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF, syscall.ECONNREFUSED} {
+		if errors.Is(e.cause, reason) {
+			return reason.Error()
+		}
 	}
-	return err
+	var n net.Error
+	if errors.As(e.cause, &n) && n.Timeout() {
+		return "the HTTP request timed out"
+	}
+	var dns *net.DNSError
+	if errors.As(e.cause, &dns) {
+		return "the host lookup failed"
+	}
+	return "the HTTP request failed (check the address, TLS connection and redirects)"
+}
+
+func plain(err error) error { return requestFailure{err} }
+
+// privateBody applies the same rule to network errors while reading a
+// response. Local JSON and filesystem errors retain their usual detail.
+type privateBody struct{ io.ReadCloser }
+
+func (b privateBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		return n, plain(err)
+	}
+	return n, err
 }
 
 // existing returns the sha256, in hex, of the state at path, or "" when
@@ -949,6 +1085,7 @@ func getState(ctx context.Context, client *http.Client, url string) (*http.Respo
 			return nil, plain(err)
 		}
 		if resp.StatusCode != http.StatusServiceUnavailable || try == busyTries {
+			resp.Body = privateBody{resp.Body}
 			return resp, nil
 		}
 		resp.Body.Close()

@@ -108,6 +108,30 @@ jobs:
           cache: false
       - run: make page-check
 
+  windows-ceremony:
+    name: ceremony seal and contribution publication (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: enygma_ceremony/go.mod
+          cache-dependency-path: enygma_ceremony/go.sum
+      - name: Seal a rehearsal and check exclusive publication on NTFS
+        shell: pwsh
+        run: |
+          $tests = @("TestWindowsSealPublication", "TestContributeWithNoLinks")
+          $pattern = "^(" + ($tests -join "|") + ")$"
+          $events = go -C enygma_ceremony test -json -count=1 -run $pattern ./cmd/ceremony
+          $status = $LASTEXITCODE
+          $events | ForEach-Object { Write-Host $_ }
+          if ($status -ne 0) { exit $status }
+          $passed = $events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object Action -eq "pass"
+          foreach ($test in $tests) {
+            if ($test -notin $passed.Test) { throw "Missing passing native test: $test" }
+          }
+
   hardhat:
     name: hardhat projects
     runs-on: ubuntu-latest
