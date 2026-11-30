@@ -300,13 +300,20 @@ const registrationsPerHour = 100
 
 // Server coordinates one phase.
 type Server struct {
-	cfg       Config
-	start     ceremony.Info // state-0
-	phase     string        // the phase, as each signature names it (transcript.Phase)
-	round     uint64        // the phase's beacon round: DrandRound, its closed marker's, or its signed entries'; zero when none
-	unsynced  uint32        // a state put in place but not synced (errUncertain), not taken by this run: no turn is handed out after it; zero when none
-	late      int           // contributions refused as too near the round to be sealed (sealable)
-	signRound uint64        // the drand round each signature names (Config.SignKey)
+	cfg      Config
+	start    ceremony.Info // state-0
+	phase    string        // the phase, as each signature names it (transcript.Phase)
+	round    uint64        // the phase's beacon round: DrandRound, its closed marker's, or its signed entries'; zero when none
+	unsynced uint32        // a state put in place but not synced (errUncertain), not taken by this run: no turn is handed out after it; zero when none
+	late     int           // contributions refused as too near the round to be sealed (sealable)
+	// cutAt is when the phase was first seen past its cut-off (sealable);
+	// zero before. Past it once, it stays so: a clock set back after opens
+	// it to no contribution (the second review, 2). s.mu is held.
+	cutAt time.Time
+	// final is the transcript made final in this run (Freeze): nothing more
+	// is committed to it. s.mu is held.
+	final     bool
+	signRound uint64 // the drand round each signature names (Config.SignKey)
 
 	mu         sync.Mutex
 	entries    []transcript.Entry // entries[i] is state-(i+1)
@@ -596,6 +603,23 @@ func New(cfg Config) (_ *Server, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// A commit cut short (add) leaves a state with no entry after the chain,
+	// which no reader takes; a coordinator from before this one, a signed
+	// entry with no state (the second review, 1). Neither is a contribution:
+	// each is set aside, before a commit would put its own in that place.
+	next := s.path(uint32(len(t.Contributions)) + 1)
+	for _, f := range []string{next, next + ".json"} {
+		switch _, err := os.Lstat(f); {
+		case err == nil:
+			to, err := moveAside(cfg.Dir, f)
+			if err != nil {
+				return nil, fmt.Errorf("coordinator: setting %s aside, after the chain: %w", f, err)
+			}
+			cfg.Log.Printf("WARNING: %s, after the chain, is no contribution (a commit cut short): kept aside as %s, in no transcript", f, to)
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
+	}
 	for i, e := range t.Contributions {
 		s.done[identity(e.Identity)] = i
 	}
@@ -643,11 +667,13 @@ func New(cfg Config) (_ *Server, err error) {
 		return nil, err
 	}
 	s.round = cmp.Or(cfg.DrandRound, closedRound, s.signRound)
-	// An upload interrupted by a stop is not part of the phase.
+	// An upload interrupted by a stop is not part of the phase, nor is an
+	// entry staged for it. Uploads and entries are staged where only the
+	// coordinator reads them (add).
 	if err := os.RemoveAll(filepath.Join(cfg.Dir, "incoming")); err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir(filepath.Join(cfg.Dir, "incoming"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(cfg.Dir, "incoming"), 0o700); err != nil {
 		return nil, err
 	}
 	// The schedule, last, as nothing else here can fail: carried on, written
@@ -922,7 +948,7 @@ func (s *Server) advance(now time.Time) {
 	// says. One not asking just now (a laptop asleep, a background tab
 	// throttled) is passed over but keeps their place, as long as Away
 	// allows (audit R-020).
-	if s.turn == nil && !s.closed && !s.stopping && s.unsynced == 0 && len(s.queue) > 0 && !s.full() && s.diskRoom() {
+	if s.turn == nil && !s.closed && !s.stopping && !s.final && s.unsynced == 0 && len(s.queue) > 0 && !s.full() && s.diskRoom() {
 		if i := s.draw(now); i >= 0 {
 			w := s.queue[i]
 			s.queue = slices.Delete(s.queue, i, i+1)
@@ -2175,62 +2201,52 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 		s.endTurn("upload refused: its network is denied")
 		s.fail(w, http.StatusForbidden, "this phase takes no part from your network: its organizers have denied it")
 		return
-	case s.sealable(now) != nil:
-		// Its check ended too near the beacon round: committed, it would
+	}
+	e, err := s.add(tmp, hash, prev, transcript.Entry{Participant: p.name, Identity: string(p.identity)})
+	switch {
+	case errors.Is(err, errLate):
+		// Checked, or saved, too near the beacon round: committed, it would
 		// leave the phase unsealable, or its head unannounced before the
-		// round (the remediation review, §3).
+		// round (the remediation review, §3; the second review, 4).
 		s.late++
-		s.cfg.Log.Printf("%s's contribution refused: %v", p.name, s.sealable(now))
+		s.cfg.Log.Printf("%s's contribution refused: %v", p.name, err)
 		s.endTurn("upload refused: too near the beacon round")
-		s.fail(w, http.StatusUnprocessableEntity, "contribution refused: it was checked too near the phase's beacon round to be added, "+
-			"and is in no transcript: publish nothing")
+		s.fail(w, http.StatusUnprocessableEntity, "contribution refused: it was checked, or saved, too near the phase's beacon round to be "+
+			"added, and is in no transcript: publish nothing")
 		return
-	}
-	// Accepted contributions' checks only: a refused upload often fails in a
-	// moment, and would make the next honest participant's estimate short.
-	s.checkTimes = append(s.checkTimes, checked)
-	if len(s.checkTimes) > 10 {
-		s.checkTimes = s.checkTimes[1:]
-	}
-	e := s.sign(transcript.Entry{
-		Index:       prev.index + 1,
-		Participant: p.name,
-		Identity:    string(p.identity),
-		SHA256:      hex.EncodeToString(hash[:]),
-		Prev:        hex.EncodeToString(prev.hash[:]),
-		At:          s.entryTime(now),
-	})
-	if err := s.commit(tmp, e); errors.Is(err, errUncertain) {
-		// In place, but perhaps not after a crash: not taken in this run.
-		// Its entry, signed, is on disk, but this run neither counts it, nor
-		// serves it, nor answers its contributor with it; and hands out no
-		// turn, so nothing builds on it, until a run started again has
-		// synced the directory and read it there (New; the remediation
-		// review, §6).
+	case errors.Is(err, errFinal):
+		s.cfg.Log.Printf("%s's contribution refused: %v", p.name, err)
+		s.fail(w, http.StatusServiceUnavailable, "the coordinator is stopping; your contribution was not saved")
+		return
+	case errors.Is(err, errUncertain):
+		// Beside its state, but perhaps not after a crash: not taken in
+		// this run. Its entry, signed, is on disk, but this run neither
+		// counts it, nor serves it, nor answers its contributor with it;
+		// and hands out no turn, so nothing builds on it, until a run
+		// started again has synced the directory and read it there (New;
+		// the remediation review, §6).
 		accepted = true // its turn ends here, not as one that made nothing
-		s.unsynced = e.Index
 		s.turn = nil
 		s.cfg.Log.Printf("WARNING: %s's contribution, state %d, sha256 %s: %v. No acceptance sent, and no turn handed out. Announce "+
 			"nothing: check the filesystem (the kernel's log; remount it), since a sync that failed once can later succeed without the "+
 			"write reaching the disk; then start the coordinator again, which syncs the directory first and takes the state", p.name, e.Index, e.SHA256, err)
 		s.reply(w, Reply{Status: Unconfirmed, Index: e.Index, SHA256: e.SHA256})
 		return
-	} else if err != nil {
+	case err != nil:
 		s.cfg.Log.Printf("saving %s's contribution: %v", p.name, err)
 		s.fail(w, http.StatusInternalServerError, "the coordinator could not save your contribution")
 		return
 	}
 	accepted = true
+	// Accepted contributions' checks only: a refused upload often fails in a
+	// moment, and would make the next honest participant's estimate short.
+	s.checkTimes = append(s.checkTimes, checked)
+	if len(s.checkTimes) > 10 {
+		s.checkTimes = s.checkTimes[1:]
+	}
 	s.contributedFrom[t.p.addr]++
 	if p.addr != t.p.addr {
 		s.contributedFrom[p.addr]++
-	}
-	s.done[p.identity] = len(s.entries)
-	s.entries = append(s.entries, e)
-	s.transcriptJSON = nil
-	s.latest = state{index: e.Index, hash: hash, size: prev.size}
-	if fi, err := os.Stat(s.path(e.Index)); err == nil {
-		s.latest.size = fi.Size()
 	}
 	s.turnTimes = append(s.turnTimes, now.Sub(t.started))
 	if len(s.turnTimes) > 10 {
@@ -2284,7 +2300,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, deadline time.T
 // latest state, as its next state, under name: the rescue for a
 // contributor lined up who got no turn (ADR 0008), while no coordinator
 // serves the directory, whose lock New holds. It checks in as an upload is
-// checked, and commits it as one, entry and then state; in itself is left
+// checked, and commits it as one (add), state and then entry; in itself is left
 // as it is. Its entry's identity is hand:<the first 16 hex digits of its
 // sha256>.
 func (s *Server) Append(in, name string) (transcript.Entry, error) {
@@ -2306,7 +2322,8 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 	// Late already, refused before a copy and a check that can take
 	// minutes; looked at again after the check.
 	if err := s.sealable(s.cfg.now()); err != nil {
-		return transcript.Entry{}, fmt.Errorf("%w: add nothing more to this phase", err)
+		s.late++
+		return transcript.Entry{}, fmt.Errorf("%w: %v: add nothing more to this phase", errLate, err)
 	}
 	prev := s.latest
 	tmp, hash, err := copyIn(in, filepath.Join(s.cfg.Dir, "incoming"))
@@ -2322,38 +2339,23 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 	if err := s.cfg.check(s.path(prev.index), tmp); err != nil {
 		return transcript.Entry{}, fmt.Errorf("%s is no contribution on top of state %d, the latest: %w", in, prev.index, err)
 	}
-	// A contribution committed with less than AnnounceMargin left before the
-	// phase's beacon round would leave it unsealable, or its head unannounced
+	// Committed with less than AnnounceMargin left before the phase's beacon
+	// round, it would leave the phase unsealable, or its head unannounced
 	// before the round (the seal takes only a round out after the last
-	// contribution; audit L12): looked at after the check, which can take
-	// minutes, as an upload's commit is.
-	if err := s.sealable(s.cfg.now()); err != nil {
-		return transcript.Entry{}, fmt.Errorf("%w: add nothing more to this phase", err)
-	}
+	// contribution; audit L12): looked at by add after the check, which can
+	// take minutes, as an upload's commit is, and after the state is saved.
 	sum := hex.EncodeToString(hash[:])
-	e := s.sign(transcript.Entry{
-		Index:       prev.index + 1,
-		Participant: name,
-		Identity:    "hand:" + sum[:16],
-		SHA256:      sum,
-		Prev:        hex.EncodeToString(prev.hash[:]),
-		At:          s.entryTime(s.cfg.now()),
-	})
-	if err := s.commit(tmp, e); err != nil {
-		if errors.Is(err, errUncertain) {
-			s.unsynced = e.Index
-			return transcript.Entry{}, fmt.Errorf("%w: it is state %d, sha256 %s, and no acceptance is printed for it, so its contributor "+
-				"publishes that sha256 as their receipt. Announce nothing: check the filesystem (remount it), then start the coordinator "+
-				"again, which syncs the directory first, and take the head it prints", err, e.Index, e.SHA256)
-		}
+	e, err := s.add(tmp, hash, prev, transcript.Entry{Participant: name, Identity: "hand:" + sum[:16]})
+	switch {
+	case errors.Is(err, errLate):
+		s.late++
+		return transcript.Entry{}, fmt.Errorf("%w: add nothing more to this phase", err)
+	case errors.Is(err, errUncertain):
+		return transcript.Entry{}, fmt.Errorf("%w: it is state %d, sha256 %s, and no acceptance is printed for it, so its contributor "+
+			"publishes that sha256 as their receipt. Announce nothing: check the filesystem (remount it), then start the coordinator "+
+			"again, which syncs the directory first, and take the head it prints", err, e.Index, e.SHA256)
+	case err != nil:
 		return transcript.Entry{}, err
-	}
-	s.done[identity(e.Identity)] = len(s.entries)
-	s.entries = append(s.entries, e)
-	s.transcriptJSON = nil
-	s.latest = state{index: e.Index, hash: hash, size: prev.size}
-	if fi, err := os.Stat(s.path(e.Index)); err == nil {
-		s.latest.size = fi.Size()
 	}
 	s.cfg.Log.Printf("%s's contribution, added by hand, is state %d, sha256 %s", name, e.Index, e.SHA256)
 	return e, nil
@@ -2436,7 +2438,10 @@ func (s *Server) checkSigned(t transcript.Transcript) error {
 // sealable says whether a contribution committed at now could be sealed
 // with the phase's beacon round, its head announced before the round is
 // out: AnnounceMargin left before it (the remediation review, §3). Any
-// contribution is, for a phase with no round.
+// contribution is, for a phase with no round. Once past that cut-off, the
+// phase stays past it (cutAt), whatever the clock says after: set back, it
+// would open to contributions a phase whose head may have been printed as
+// final (the second review, 2). s.mu is held.
 func (s *Server) sealable(now time.Time) error {
 	if s.round == 0 {
 		return nil
@@ -2445,9 +2450,13 @@ func (s *Server) sealable(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if !now.Add(AnnounceMargin).Before(out) {
-		return fmt.Errorf("the phase's beacon is drand round %d, out at %s: a contribution added now could not be sealed with it, "+
-			"its head announced %s before it", s.round, out.UTC().Format(time.RFC3339), AnnounceMargin)
+	if s.cutAt.IsZero() && !now.Add(AnnounceMargin).Before(out) {
+		s.cutAt = now
+	}
+	if !s.cutAt.IsZero() {
+		return fmt.Errorf("the phase's beacon is drand round %d, out at %s: past its cut-off, %s before it (reached at %s), a contribution "+
+			"added now could not be sealed with it, its head announced before it", s.round, out.UTC().Format(time.RFC3339), AnnounceMargin,
+			s.cutAt.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -2463,6 +2472,18 @@ func (s *Server) CutOff() bool {
 	now := s.cfg.now()
 	s.advance(now)
 	return s.turn != nil && s.sealable(now) != nil
+}
+
+// Freeze makes the phase's transcript final in this run: nothing more is
+// committed to it, by an upload or by Append, a check under way refused
+// as it ends. It returns the head and the number of contributions, read
+// under the lock each commit holds, so none lands after they are read:
+// what coordinate prints as the head to announce (the second review, 2).
+func (s *Server) Freeze() (head string, contributions int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.final = true
+	return hex.EncodeToString(s.latest.hash[:]), len(s.entries)
 }
 
 // entryTime is the time an entry is stamped with: now, or the entry
@@ -2514,61 +2535,169 @@ func (s *Server) sign(e transcript.Entry) transcript.Entry {
 	return transcript.Sign(s.cfg.SignKey, s.phase, e)
 }
 
-// commit makes the checked contribution at tmp state e.Index: its entry
-// first, then the state itself, whose arrival is what counts on a restart.
-// Each is on disk, synced with the directory naming it, before the next step,
-// and the state before the participant is told it is in (audit R-014): a
-// crash could otherwise lose a contribution its participant has published.
-// s.mu is held.
-func (s *Server) commit(tmp string, e transcript.Entry) error {
-	data, err := json.MarshalIndent(e, "", "  ")
+// add commits the checked contribution at tmp, of sha256 hash, on top of
+// prev, as its entry e, the rest of which it fills in, and takes it: one
+// path for an upload and Append (the second review, 1 and 4). The entry is
+// signed and saved where no reader looks (incoming); the state is put in
+// place and synced with its directory, before its participant is told it
+// is in (audit R-014); then the cut-off is looked at again, a state saved
+// past it kept aside and nothing added; and only then is the entry put
+// beside the state, and synced. A signed entry is so in the directory only
+// beside a state saved there before the cut-off: a stop part way leaves a
+// state with no entry, which no reader takes (transcript.Load), and New
+// sets aside. s.mu is held.
+func (s *Server) add(tmp string, hash [32]byte, prev state, e transcript.Entry) (transcript.Entry, error) {
+	now := s.cfg.now()
+	if err := s.sealable(now); err != nil {
+		return transcript.Entry{}, fmt.Errorf("%w: %v", errLate, err)
+	}
+	switch {
+	case s.final:
+		return transcript.Entry{}, errFinal
+	case s.unsynced != 0:
+		return transcript.Entry{}, fmt.Errorf("state %d is in place but not synced: nothing is added on top of it until the coordinator is "+
+			"started again", s.unsynced)
+	}
+	e.Index, e.SHA256, e.Prev, e.At = prev.index+1, hex.EncodeToString(hash[:]), hex.EncodeToString(prev.hash[:]), s.entryTime(now)
+	e = s.sign(e)
+	staged, err := s.stage(e)
 	if err != nil {
-		return err
+		return transcript.Entry{}, err
 	}
-	entry, err := durable.CreatePublic(filepath.Join(s.cfg.Dir, "incoming"), "entry-")
-	if err != nil {
-		return err
-	}
-	_, err = entry.Write(append(data, '\n'))
-	if err == nil {
-		err = entry.Sync()
-	}
-	if cerr := entry.Close(); err == nil {
-		err = cerr
-	}
-	renamed := false
-	if err == nil {
-		err = os.Rename(entry.Name(), s.path(e.Index)+".json")
-		renamed = err == nil
-	}
-	if err == nil {
-		err = s.cfg.syncDir(s.cfg.Dir)
-	}
-	if err != nil {
-		// No contribution: its entry, signed, goes too, from where it is.
-		gone := entry.Name()
-		if renamed {
-			gone = s.path(e.Index) + ".json"
+	defer func() {
+		// Gone already when it was put beside its state.
+		if err := os.Remove(staged); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.cfg.Log.Printf("removing %s: %v", staged, err)
 		}
-		return errors.Join(err, os.Remove(gone))
+	}()
+	path := s.path(e.Index)
+	if err := os.Rename(tmp, path); err != nil {
+		return transcript.Entry{}, err
 	}
-	if err := os.Rename(tmp, s.path(e.Index)); err != nil {
-		return err
-	}
-	// The state is in place, and the transcript holds it from here on; but
-	// unsynced, it may not survive a crash, so it is no acceptance's to sign
-	// (the remediation review, §6).
 	if err := s.cfg.syncDir(s.cfg.Dir); err != nil {
-		return fmt.Errorf("%w (%v)", errUncertain, err)
+		s.cfg.Log.Printf("WARNING: the phase's directory could not be synced (%v): check the filesystem (the kernel's log; remount it) "+
+			"before more contributions come in", err)
+		return transcript.Entry{}, s.setAside(e.Index, fmt.Errorf("syncing its state: %w", err))
 	}
-	return nil
+	// Saved, but storage slow to sync can have taken it past the cut-off:
+	// not added then, as were it checked so late (the second review, 4).
+	if err := s.sealable(s.cfg.now()); err != nil {
+		return transcript.Entry{}, s.setAside(e.Index, fmt.Errorf("%w: its state was saved only then: %v", errLate, err))
+	}
+	if err := os.Rename(staged, path+".json"); err != nil {
+		return transcript.Entry{}, s.setAside(e.Index, err)
+	}
+	// Beside its state, but unsynced the entry may not survive a crash, so
+	// it is no acceptance to send (the remediation review, §6).
+	if err := s.cfg.syncDir(s.cfg.Dir); err != nil {
+		s.unsynced = e.Index
+		return e, fmt.Errorf("%w (%v)", errUncertain, err)
+	}
+	s.done[identity(e.Identity)] = len(s.entries)
+	s.entries = append(s.entries, e)
+	s.transcriptJSON = nil
+	s.latest = state{index: e.Index, hash: hash, size: prev.size}
+	if fi, err := os.Stat(path); err == nil {
+		s.latest.size = fi.Size()
+	}
+	// Decided in time, its entry synced only past the cut-off: in the
+	// chain, its head to be announced at once; or, the round out by then,
+	// not at all.
+	if err := s.sealable(s.cfg.now()); err != nil {
+		if out, terr := drand.Time(s.round); terr == nil && !s.cfg.now().Before(out) {
+			s.cfg.Log.Printf("WARNING: contribution %d was added before the cut-off, but its entry was synced only after drand round %d, "+
+				"the phase's beacon, came out: a head announced now binds nothing. Announce nothing and seal nothing: run the phase again",
+				e.Index, s.round)
+		} else {
+			s.cfg.Log.Printf("WARNING: contribution %d was added before the cut-off, but its entry was synced only past it: %v. Announce "+
+				"the head at once, before the round is out", e.Index, err)
+		}
+	}
+	return e, nil
 }
 
-// errUncertain is commit's error for a state it put in place but could not
-// sync: in the transcript, but perhaps not after a crash. Its contributor
-// gets no acceptance; the coordinator hands out no turn after it until it
-// is started again, which syncs the directory first (New).
-var errUncertain = errors.New("the state is in place, but its directory could not be synced: it may not survive a crash")
+// errLate is add's error for a contribution not added as too near the
+// phase's beacon round (sealable): before anything was put in place, or
+// once its state was saved, which is then kept aside (UncommittedDir).
+var errLate = errors.New("too near the phase's beacon round to be added")
+
+// errFinal is add's error once the phase's transcript is final in this run
+// (Freeze).
+var errFinal = errors.New("the phase's transcript is final in this run: its head was printed")
+
+// UncommittedDir, in a phase's directory, keeps the states put in place
+// that no entry followed (add): saved past the cut-off, their directory not
+// synced, or the coordinator stopped while saving them; and a signed entry
+// a coordinator from before left with no state. None is in any transcript:
+// each is kept for the operator to look at.
+const UncommittedDir = "uncommitted"
+
+// stage writes e to a new file in incoming, synced, where no reader looks
+// until add puts it beside its state.
+func (s *Server) stage(e transcript.Entry) (string, error) {
+	data, err := json.MarshalIndent(e, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	f, err := durable.CreatePublic(filepath.Join(s.cfg.Dir, "incoming"), "entry-")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
+}
+
+// setAside moves state i, put in place by add but not added, why, into
+// UncommittedDir, and returns why, saying so. Left in place, it has no
+// entry, so no reader takes it, and New sets it aside. s.mu is held.
+func (s *Server) setAside(i uint32, why error) error {
+	to, err := moveAside(s.cfg.Dir, s.path(i))
+	switch {
+	case to == "":
+		s.cfg.Log.Printf("WARNING: state %d was put in place but not added (%v), and could not be set aside: %v; with no entry, it is in "+
+			"no transcript, and the coordinator started next sets it aside", i, why, err)
+		return why
+	case err != nil:
+		s.cfg.Log.Printf("WARNING: state %d was put in place but not added (%v): kept aside as %s, in no transcript, but %v", i, why, to, err)
+	default:
+		s.cfg.Log.Printf("WARNING: state %d was put in place but not added (%v): kept aside as %s, in no transcript", i, why, to)
+	}
+	return fmt.Errorf("%w; the state is kept aside, in no transcript", why)
+}
+
+// moveAside moves the file at path, in the phase directory dir, into its
+// UncommittedDir, the coordinator's alone (an entry an older coordinator
+// left there is signed), under a name of its own, and syncs both
+// directories. It returns where the file went, "" when it did not move.
+func moveAside(dir, path string) (string, error) {
+	aside := filepath.Join(dir, UncommittedDir)
+	if err := os.MkdirAll(aside, 0o700); err != nil {
+		return "", err
+	}
+	to := filepath.Join(aside, filepath.Base(path)+"."+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.Rename(path, to); err != nil {
+		return "", err
+	}
+	if err := errors.Join(durable.SyncDir(aside), durable.SyncDir(dir)); err != nil {
+		return to, fmt.Errorf("its directories could not be synced: %w", err)
+	}
+	return to, nil
+}
+
+// errUncertain is add's error for an entry it put beside its state but
+// could not sync: in the transcript, but perhaps not after a crash. Its
+// contributor gets no acceptance; the coordinator hands out no turn after
+// it until it is started again, which syncs the directory first (New).
+var errUncertain = errors.New("the state and its entry are in place, but their directory could not be synced: they may not survive a crash")
 
 // refusal is what an uploader is told of why their contribution was refused:
 // ceremony's reason, without the coordinator's file names, and not too long

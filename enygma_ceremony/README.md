@@ -407,9 +407,14 @@ in:
    unsigned phase: a signed one has its `-drand`): its round is chosen after its stop, and
    announced with its head before it comes out, as a round any later binds nothing. A
    contribution whose check ends less than 5 minutes before the round is refused,
-   not added, so the last is committed at least 5 minutes before the beacon, and `coordinate`
+   not added, and so is one whose state the disk saves only past that cut-off (kept aside, in
+   the phase directory's `uncommitted`, in no transcript); so the last is committed at least 5
+   minutes before the beacon, and `coordinate`
    prints the head within a minute of the last turn's end, or of the close, and at the latest at
-   that cut-off. A seal holds the round to be out after the last contribution, by the time its entry
+   that cut-off. Past the cut-off once, a coordinator stays past it, though its clock be set
+   back, and the head it prints is final in that run: nothing is committed after it, an upload
+   whose check is still running when it is printed is refused (a later `append`, or a
+   coordinator started again, reads the clock anew: set it right first). A seal holds the round to be out after the last contribution, by the time its entry
    names; it refuses a chain whose entries name no time, or times out of order, and `verify` says
    so first (the coordinator never stamps an entry before the one before it, though its clock go
    back). The phase's

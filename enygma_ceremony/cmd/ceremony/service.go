@@ -1062,10 +1062,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// (audit R-003, R-004). report prints it, with what to do; cutOff,
 		// printed at the cut-off, a turn still under way.
 		report := func(cutOff bool) error {
-			t, err := transcript.Load(*dir)
-			if err != nil {
-				return err
-			}
+			// Final as read: no commit lands after it (Freeze), a check
+			// under way refused as it ends, though the clock go back or
+			// the server's shutdown time out (the second review, 2).
+			head, contributions := c.Freeze()
 			start, err := ceremony.Inspect(transcript.Path(*dir, 0))
 			if err != nil {
 				return err
@@ -1075,7 +1075,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				if late == 1 {
 					were = "1 contribution was"
 				}
-				fmt.Fprintf(w, "%s checked too near the beacon round to be added, and refused: none is in the transcript. "+
+				fmt.Fprintf(w, "%s checked, or saved, too near the beacon round to be added, and refused: none is in the transcript. "+
 					"A contributor lined up and refused so is in the phase only if it is run again (append is refused too).\n", were)
 			}
 			if n := c.Unsynced(); n != 0 {
@@ -1100,7 +1100,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			// remediation review, §3): say when it comes out, or that it is
 			// out. Whether the head was announced in time, at this close or
 			// at an earlier stop, only the announcement shows.
-			advice, out := closeAdvice(c.Round(), c.Closed(), len(t.Contributions), time.Now())
+			advice, out := closeAdvice(c.Round(), c.Closed(), contributions, now())
 			fmt.Fprint(w, advice)
 			check := "Before you announce it"
 			if out {
@@ -1119,8 +1119,8 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 				"and seal, with the round you announced and their receipts:\n"+
 				"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-				t.Latest(), len(t.Contributions), check, *dir, t.Latest(), quickFlags(start), signFlags, *dir, t.Latest(), phaseFlags(start, announcedSRS), signFlags,
-				sealCommand(start, announcedSRS), *dir, t.Latest())
+				head, contributions, check, *dir, head, quickFlags(start), signFlags, *dir, head, phaseFlags(start, announcedSRS), signFlags,
+				sealCommand(start, announcedSRS), *dir, head)
 			return nil
 		}
 		busy, hurried, reported, printed := c.Busy(), false, false, false
@@ -1191,6 +1191,10 @@ var supported = coordinator.Supported
 // readGrace is how long coordinate answers, read-only, after its last turn,
 // for the program that made it to read the transcript back.
 var readGrace = 30 * time.Second
+
+// now is the time coordinate and append tell the beacon round's by: a test
+// of a round already out sets it.
+var now = time.Now
 
 // sealCommand is the seal command for the phase that start begins, as
 // coordinate prints it at the end, before -transcript and the rest: a

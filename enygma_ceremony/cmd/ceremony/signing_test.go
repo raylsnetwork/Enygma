@@ -406,8 +406,27 @@ func TestAppendSigns(t *testing.T) {
 	if code, stdout, stderr := runCommand("append", "-dir", past, "-in", in, "-name", "carol", "-sign-key", keyFile); code == 0 || !strings.Contains(stdout+stderr, "could not be sealed with it") {
 		t.Fatalf("append to a phase signed for a round already out: exit %d\n%s%s", code, stdout, stderr)
 	}
-	code, stdout, stderr := runCommand("append", "-dir", dir, "-in", in, "-name", "carol", "-sign-key", keyFile)
+	// Added, its saving ended past the round: the head is not to be
+	// announced (the second review, 4).
+	late := t.TempDir()
+	for _, f := range []string{"state-0", "state-1", "state-1.json"} {
+		if err := os.WriteFile(filepath.Join(late, f), readFile(t, filepath.Join(dir, f)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := drand.Time(signed.Contributions[0].Round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = func() time.Time { return out }
+	code, stdout, stderr := runCommand("append", "-dir", late, "-in", in, "-name", "carol", "-sign-key", keyFile)
+	now = time.Now
+	if code == 0 || !strings.Contains(stdout+stderr, "a head announced now binds nothing") || strings.Contains(stdout, "announce this head") {
+		t.Fatalf("append whose saving ended as the round came out: exit %d, want the head not to be announced\n%s%s", code, stdout, stderr)
+	}
+	code, stdout, stderr = runCommand("append", "-dir", dir, "-in", in, "-name", "carol", "-sign-key", keyFile)
 	if code != 0 || strings.Count(stdout, fmt.Sprintf(" -size 8 -key %s -drand %d -mine", pub, signed.Contributions[0].Round)) != 2 ||
+		!strings.Contains(stdout, fmt.Sprintf("then announce this head before drand round %d, the phase's beacon, comes out at", signed.Contributions[0].Round)) ||
 		!strings.Contains(stdout, "Give carol their signed acceptance") {
 		t.Fatalf("append -sign-key: exit %d, want its checks with the round, and carol's acceptance\n%s%s", code, stdout, stderr)
 	}

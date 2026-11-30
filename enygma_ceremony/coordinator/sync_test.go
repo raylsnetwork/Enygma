@@ -15,15 +15,16 @@ import (
 	"enygma_ceremony/internal/durable"
 )
 
-// TestUnsyncedStateHalts (the remediation review, §6): a contribution put
-// in place whose directory then fails to sync may not survive a crash: no
+// TestUnsyncedStateHalts (the remediation review, §6): a contribution whose
+// entry is put beside its state, but whose directory then fails to sync,
+// may not survive a crash: no
 // acceptance is sent for it, its contributor is answered unconfirmed,
 // and no turn is handed out after it; a coordinator started again syncs the
 // directory first, holds it, and hands out turns again. Append prints no
 // acceptance either, and adds nothing on top of it.
 func TestUnsyncedStateHalts(t *testing.T) {
 	var armed atomic.Bool
-	var syncs atomic.Int32 // since armed: commit's second, after the state is in place, fails
+	var syncs atomic.Int32 // since armed: add's second, after the entry is beside its state, fails
 	cfg := Config{Auth: AuthOpen}
 	cfg.syncDir = func(dir string) error {
 		if armed.Load() && syncs.Add(1) == 2 {
@@ -113,11 +114,11 @@ func TestUnsyncedStateHalts(t *testing.T) {
 	}
 }
 
-// TestFailedEntrySyncLeavesNoEntry: a contribution whose entry is put in
-// place but whose directory then fails to sync, before its state is, is no
-// contribution: refused, and its signed entry taken away again, so no
-// acceptance-shaped entry is left in the directory for a state that is not.
-func TestFailedEntrySyncLeavesNoEntry(t *testing.T) {
+// TestFailedStateSyncLeavesNoEntry: a contribution whose state is put in
+// place but whose directory then fails to sync is no contribution: refused,
+// its state kept aside, and no signed entry put in the directory for it
+// (add puts it beside its state last; the second review, 1).
+func TestFailedStateSyncLeavesNoEntry(t *testing.T) {
 	var armed atomic.Bool
 	cfg := Config{Auth: AuthOpen}
 	cfg.syncDir = func(dir string) error {
@@ -140,6 +141,9 @@ func TestFailedEntrySyncLeavesNoEntry(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(h.dir, f)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("after a refused upload, %s is there: %v", f, err)
 		}
+	}
+	if aside, _ := filepath.Glob(filepath.Join(h.dir, UncommittedDir, "state-1.*")); len(aside) != 1 {
+		t.Errorf("after a refused upload: kept aside %v, want its state", aside)
 	}
 }
 

@@ -161,6 +161,15 @@ func Load(dir string) (Transcript, error) {
 		}
 		var e Entry
 		data, err := os.ReadFile(Path(dir, i) + ".json")
+		if errors.Is(err, os.ErrNotExist) {
+			// A state with no entry, last, is a commit cut short: a
+			// coordinator puts the entry beside its state last. No
+			// contribution, as for a static copy's reader, which reads
+			// the entries (the second review, 1).
+			if _, err := os.Stat(Path(dir, i+1)); errors.Is(err, os.ErrNotExist) {
+				return t, nil
+			}
+		}
 		if err == nil {
 			err = json.Unmarshal(data, &e)
 		}
@@ -182,7 +191,8 @@ func Load(dir string) (Transcript, error) {
 // once and replaying none, as Check does: it says nothing of whether each is
 // a valid step, which holds only for a directory whose contributions were
 // each checked as they came in (a coordinator's own). An entry with no state
-// beside it is no contribution, as for Load.
+// beside it is no contribution, nor is a last state with no entry, as for
+// Load.
 func LoadHashed(dir string) (Transcript, error) {
 	t, err := Load(dir)
 	if err != nil {
@@ -522,9 +532,10 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 		if i > 0 {
 			e = t.Contributions[i-1]
 			hash = e.SHA256
-			// The entry first, as a coordinator writes it: a state is in the
-			// transcript only with its entry beside it. An entry already
-			// there is the one served: contradicted said so.
+			// The entry first: an entry with no state is no contribution
+			// (Load), so a copy cut short here is no longer than it was.
+			// An entry already there is the one served: contradicted said
+			// so.
 			if _, err := os.Lstat(Path(dir, e.Index) + ".json"); errors.Is(err, os.ErrNotExist) {
 				if err := saveEntry(dir, e); err != nil {
 					return t, err

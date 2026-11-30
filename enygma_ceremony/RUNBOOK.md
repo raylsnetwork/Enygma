@@ -102,13 +102,14 @@ its notice or its status: those come from the party the announcement is there to
   reads half of one), then `systemctl reload` (no restart).
 - Lined-up contributors report when they got their turn, and publish their receipt at once.
 - Should the log say a contribution is in place but not synced (the page then says the phase is
-  paused), the disk failed after the state was written: the coordinator did not take it, sent its
+  paused), the disk failed after its state and its entry were written: the coordinator did not take it, sent its
   contributor no acceptance, and told them to publish its sha256; it hands out no turn. Announce
   nothing. See to the disk (the kernel's log), and remount the filesystem, or reboot: a sync that
   failed once can succeed later without the first write having reached the disk, and only after a
   remount do the restart's sync, and the check below, read the disk rather than what the kernel
   holds of it. Then restart the coordinator: it syncs the directory before anything else (and refuses to start while
-  it cannot), takes the state if it is there, and hands out turns again (on a closed phase,
+  it cannot), takes the state if it is there with its entry (a state the disk kept without its
+  entry it sets aside, in `uncommitted`), and hands out turns again (on a closed phase,
   interrupt it for the head). The log names the state, its sha256 and its contributor (whose
   program printed the sha256 and stopped, unless its answer was lost on the way). Check the state
   is there before you tell them anything: `ceremony verify -dir <phase dir> -entries -head <the
@@ -119,13 +120,17 @@ its notice or its status: those come from the party the announcement is there to
   in the chain after the close, is what counts). If it is not, the write was lost: tell them their
   receipt is void, and to join again. Either way, the head is still announced before the beacon round: should the
   restart come too late for that, the close failed, and the phase is run again.
+- A state the coordinator put in place but did not add (saved only past the cut-off, its
+  directory not synced, or the coordinator stopped while saving it) is kept in the phase
+  directory's `uncommitted`, with no entry: it is in no transcript. Should the log say the
+  directory could not be synced, see to the disk as for a state not synced, below.
 - Watch the organization's audit log for changes to the repository's `CEREMONY_*` variables, and
   `gh release verify <tag>` the release: neither should change while the ceremony runs.
 
 ## At the close: before announcing the head
 
-No contribution is committed less than 5 minutes before round R is out (one checked later is
-refused, and not added), and `coordinate` prints the head within a minute of the last turn's end,
+No contribution is committed less than 5 minutes before round R is out (one checked, or saved
+by the disk, later is refused, and not added), and `coordinate` prints the head within a minute of the last turn's end,
 or of the close, and at the latest at that cut-off, should a turn still be under way then (it
 cannot add its contribution), with the time R comes out and the time left; to leave more time, choose a later round (Timing, above). A
 head not announced before R binds nothing: should R be out first (`coordinate` says so), the
@@ -148,7 +153,8 @@ with a new round.
    any is missing, announce nothing and seal nothing: find out why, and if need be run the phase
    again.
 3. Announce the head and the number of contributions **before round R is out**. Publish the
-   phase's directory itself (not its parent) somewhere static, as it stands.
+   phase's directory itself (not its parent) somewhere static, as it stands, but for its
+   `incoming` and `uncommitted` directories, which hold nothing in the transcript.
 
 ## Sealing
 
