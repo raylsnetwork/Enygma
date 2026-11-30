@@ -343,7 +343,8 @@ func TestScheduleFile(t *testing.T) {
 	if sc, err := readSchedule(t.TempDir()); err != nil || sc.round != 0 {
 		t.Errorf("no schedule: %+v, %v; want none", sc, err)
 	}
-	// A close to the fraction of a second, as -close-at takes it, is kept so.
+	// The file keeps a close as written, to the fraction of a second, though
+	// New takes none finer than one (TestCloseInWholeSeconds).
 	dir := t.TempDir()
 	closes := time.Date(2026, 12, 1, 14, 0, 0, 500_000_000, time.UTC)
 	if err := writeSchedule(dir, closes, 5, time.Hour); err != nil {
@@ -362,4 +363,34 @@ func readState(t *testing.T, dir string, i uint32) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// TestCloseInWholeSeconds (the second review, 6): a close finer than a
+// second, which the closed marker and an SRS would not record, is refused.
+func TestCloseInWholeSeconds(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ceremony.NewPhase1(filepath.Join(dir, "state-0"), 8); err != nil {
+		t.Fatal(err)
+	}
+	closes := time.Date(2030, 12, 1, 14, 0, 0, 500_000_000, time.UTC)
+	round, err := drand.RoundAt(closes.Add(time.Hour + BeaconMargin + time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := New(Config{Dir: dir, CloseAt: closes, DrandRound: round}); err == nil || !strings.Contains(err.Error(), "in whole seconds") {
+		if err == nil {
+			c.Release()
+		}
+		t.Fatalf("a close at %s: %v, want it refused", closes, err)
+	}
+	// One an earlier build kept in a schedule is refused, saying what to do.
+	if err := writeSchedule(dir, closes, round, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := New(Config{Dir: dir}); err == nil || !strings.Contains(err.Error(), "run the phase again") {
+		if err == nil {
+			c.Release()
+		}
+		t.Fatalf("a schedule closing at %s: %v, want it refused", closes, err)
+	}
 }

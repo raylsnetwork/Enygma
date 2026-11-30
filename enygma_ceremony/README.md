@@ -411,9 +411,13 @@ in:
    so `ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round out after
    the close, a turn and 10 minutes more: 5 to check the last upload, and 5 to announce the head
    (audit L12). `coordinate -close-at` takes its `-drand` (a rehearsal with no round:
-   `-rehearsal`). A phase ended by hand, with no `-close-at`, has no round announced ahead (an
-   unsigned phase: a signed one has its `-drand`): its round is chosen after its stop, and
-   announced with its head before it comes out, as a round any later binds nothing. A
+   `-rehearsal`), and a close in whole seconds, as the closed marker and the SRS record it. A
+   phase ended by hand, with no `-close-at`, has no round announced ahead: an unsigned phase
+   only, as a signed one is started with its `-close-at` and `-drand` (a phase run to a
+   schedule and stopped early keeps them: its seal holds to the schedule, as to a closed
+   marker, a rehearsal's too, which then seals with that round, not `-unverified-beacon`). Its
+   round is chosen after its stop, and announced with its head before it comes out, as a round
+   any later binds nothing. A
    contribution whose check ends less than 5 minutes before the round is refused,
    not added, and so is one whose state the disk saves only past that cut-off (kept aside, in
    the phase directory's `uncommitted`, in no transcript); so the last is committed at least 5
@@ -698,6 +702,10 @@ Other commands:
 - `ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
 - `ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a Phase 2's announced SRS>]`
+  (it copies A beside B first, and describes, checks and contributes to that copy, so A replaced
+  meanwhile changes nothing; B appears only once every check has passed, linked, or copied on a
+  filesystem with no links; it needs twice A's size free beside B, three times with no links, and
+  an interrupted run leaves a `.contribute-*` directory there to delete)
   contributes to a file handed over by hand, saying first what it is; the flags refuse any other.
 - `ceremony append -dir <dir> -in <state> -name <name> -sign-key <the key file>` adds a
   contribution made by hand on a phase's latest state, while no coordinator serves the directory,
@@ -746,7 +754,8 @@ Anyone can check a ceremony without trusting the coordinator:
   query, which still reach the host, can be what reaches it. It prints names exactly as quoted strings, and refuses a transcript whose names hold
   control characters.
 - **Signatures:** a program built for the coordinator's signing key checks with it (`-key`, the
-  key announced, for another build; `-key ''` checks none): every entry must be signed with it, all
+  key announced, for another build; `-key ''` checks none, and is refused for a signed chain but
+  with `-rehearsal`): every entry must be signed with it, all
   for one drand round, the one announced when `-drand` gives it (else a coordinator could sign a
   fork for a round of its own), and the verdict names the key and the round. The signature names
   the phase as every state of it does (a Phase 1's size; a Phase 2's protocol, SRS and circuits),

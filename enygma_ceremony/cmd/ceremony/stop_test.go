@@ -237,6 +237,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 			t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
 		}
 		coordinate, joinArgs, phaseFlags := []string{"coordinate", "-dir", dir, "-insecure-http", "-turn", "2s"}, []string(nil), " -size 8"
+		sealKey := ""
 		if c.signed { // signing each acceptance, for a round an hour away (ADR 0009)
 			keyFile := filepath.Join(t.TempDir(), "sign.key")
 			code, stdout, stderr := runCommand("signing-key", "-out", keyFile)
@@ -251,6 +252,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 			}
 			coordinate = append(coordinate, "-sign-key", keyFile, "-close-at", closeAt.Format(time.RFC3339), "-drand", fmt.Sprint(round))
 			joinArgs, phaseFlags = []string{"-sign-key", pub}, fmt.Sprintf(" -size 8 -key %s -drand %d", pub, round)
+			sealKey = " -key " + pub
 		}
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -319,7 +321,9 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "-entries -head") || !strings.Contains(out.String(), "before sealing, check the whole chain") ||
 			strings.Count(out.String(), phaseFlags+" -mine <their published receipts") != 2 ||
-			!strings.Contains(out.String(), "-include <their receipts>") {
+			!strings.Contains(out.String(), "-include <their receipts>") ||
+			// A signed phase's seal checks its signatures (the second review, 12).
+			!strings.Contains(out.String(), "phase1-seal -out <the SRS to write>"+sealKey+" -transcript") {
 			t.Fatalf("coordinate printed\n%s\nwant the quick look for the contributors lined up, the whole check, each naming the phase, and -include", out.String())
 		}
 	}

@@ -47,7 +47,7 @@ func signedPhase(t *testing.T) (dir, url string, c *coordinator.Server, keyFile,
 	if got := hex.EncodeToString(key.Public().(ed25519.PublicKey)); got != pub {
 		t.Fatalf("signing-key printed %s, but its file holds the key %s", pub, got)
 	}
-	closeAt := time.Now().Add(time.Hour)
+	closeAt := time.Now().Add(time.Hour).Truncate(time.Second)
 	round, err := drand.RoundAt(closeAt.Add(time.Minute + coordinator.BeaconMargin + time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -341,7 +341,7 @@ func TestAppendSigns(t *testing.T) {
 		want string
 	}{
 		{"another key", coordinator.Config{Dir: dir, SignKey: otherKey}, "not signed with the key"},
-		{"another round", coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour), DrandRound: signed.Contributions[0].Round + 1}, "started to close at"},
+		{"another round", coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour).Truncate(time.Second), DrandRound: signed.Contributions[0].Round + 1}, "started to close at"},
 		{"no key", coordinator.Config{Dir: dir}, "is signed"},
 	} {
 		again, err := coordinator.New(c.cfg)
@@ -357,7 +357,7 @@ func TestAppendSigns(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, coordinator.ScheduleFile)); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := coordinator.New(coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour),
+	if again, err := coordinator.New(coordinator.Config{Dir: dir, SignKey: key, Turn: time.Minute, CloseAt: time.Now().Add(time.Hour).Truncate(time.Second),
 		DrandRound: signed.Contributions[0].Round + 1}); err == nil || !strings.Contains(err.Error(), "signed for drand round") {
 		if err == nil {
 			again.Release()
@@ -427,6 +427,7 @@ func TestAppendSigns(t *testing.T) {
 	code, stdout, stderr = runCommand("append", "-dir", dir, "-in", in, "-name", "carol", "-sign-key", keyFile)
 	if code != 0 || strings.Count(stdout, fmt.Sprintf(" -size 8 -key %s -drand %d -mine", pub, signed.Contributions[0].Round)) != 2 ||
 		!strings.Contains(stdout, fmt.Sprintf("then announce this head before drand round %d, the phase's beacon, comes out at", signed.Contributions[0].Round)) ||
+		!strings.Contains(stdout, "phase1-seal -out <the SRS to write> -key "+pub+" -transcript") ||
 		!strings.Contains(stdout, "Give carol their signed acceptance") {
 		t.Fatalf("append -sign-key: exit %d, want its checks with the round, and carol's acceptance\n%s%s", code, stdout, stderr)
 	}
@@ -622,7 +623,7 @@ func TestSignedPhase2Join(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeAt := time.Now().Add(time.Hour)
+	closeAt := time.Now().Add(time.Hour).Truncate(time.Second)
 	round, err := drand.RoundAt(closeAt.Add(time.Minute + coordinator.BeaconMargin + time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -663,8 +664,35 @@ func TestSignedPhase2Join(t *testing.T) {
 	if code, _, _ := runCommand("contribute", "-in", filepath.Join(dir, "state-1"), "-out", filepath.Join(t.TempDir(), "next"), "-srs-sha256", "zz"); code != 2 {
 		t.Errorf("contribute -srs-sha256 zz: exit %d, want 2", code)
 	}
-	// A file replaced between what contribute describes and what it
-	// contributes to leaves nothing to publish.
+	// The file handed over, replaced as the contribution is made, changes
+	// nothing: contribute described, checked and contributes to a copy of
+	// its own, and the contribution appears at -out only once the checks
+	// pass (the second review, 10).
+	handed, made := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "made")
+	if err := os.WriteFile(handed, readFile(t, filepath.Join(dir, "state-1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	visible := false
+	defer func(f func(string, string) (ceremony.Receipt, error)) { contributeByHand = f }(contributeByHand)
+	contributeByHand = func(in, out string) (ceremony.Receipt, error) {
+		if err := os.WriteFile(handed, readFile(t, filepath.Join(dir, "state-0")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r, err := ceremony.Contribute(in, out)
+		_, serr := os.Stat(made)
+		visible = serr == nil
+		return r, err
+	}
+	code, stdout, stderr = runCommand("contribute", "-in", handed, "-out", made, "-srs-sha256", srs)
+	contributeByHand = ceremony.Contribute
+	if code != 0 || visible || !strings.Contains(stdout, "on top of sha256 "+sha256Hex(t, filepath.Join(dir, "state-1"))) {
+		t.Errorf("contribute of a file replaced as it is contributed to: exit %d, visible before its checks %v, want its copy contributed to\n%s%s",
+			code, visible, stdout, stderr)
+	}
+	if _, err := os.Stat(made); err != nil {
+		t.Errorf("contribute: %s not written: %v", made, err)
+	}
+	// Its own copy changed meanwhile leaves nothing to publish.
 	swapped, next := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "next")
 	if err := os.WriteFile(swapped, readFile(t, filepath.Join(dir, "state-1")), 0o644); err != nil {
 		t.Fatal(err)

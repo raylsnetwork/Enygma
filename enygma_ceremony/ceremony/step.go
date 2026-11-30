@@ -71,18 +71,29 @@ func Inspect(path string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
+	// A file that does not read whole is described as nothing: what was
+	// read of it is no state to describe (the second review, 11).
 	switch kind {
 	case KindPhase1:
 		s := new(phase1State)
 		h, err := open(path, kind, s)
-		return s.info(h), err
+		if err != nil {
+			return Info{}, err
+		}
+		return s.info(h), nil
 	case KindPhase2:
 		s := new(phase2State)
 		h, err := open(path, kind, s)
-		return s.info(h), err
+		if err != nil {
+			return Info{}, err
+		}
+		return s.info(h), nil
 	case KindSRS:
 		s, h, err := readSRS(path)
-		return s.info(h), err
+		if err != nil {
+			return Info{}, err
+		}
+		return s.info(h), nil
 	}
 	return Info{}, fmt.Errorf("%s: %w: unknown %s", path, ErrFormat, kind)
 }

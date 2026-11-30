@@ -27,6 +27,16 @@ func signFlags(e transcript.Entry, key ed25519.PrivateKey) string {
 	return fmt.Sprintf(" -key %x -drand %d", []byte(key.Public().(ed25519.PublicKey)), e.Round)
 }
 
+// sealKeyFlag is a seal's -key for a phase signed with key; empty for one
+// not signed. A seal checks each signature with it as it seals (the second
+// review, 12).
+func sealKeyFlag(key ed25519.PrivateKey) string {
+	if key == nil {
+		return ""
+	}
+	return fmt.Sprintf(" -key %x", []byte(key.Public().(ed25519.PublicKey)))
+}
+
 // appendCmd adds a contribution made by hand on top of a phase's latest
 // state as its next state, with its entry: the rescue for a contributor
 // lined up who got no turn (ADR 0008). It takes the phase directory's
@@ -94,8 +104,8 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 			"Before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
 			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal with their receipts:\n"+
-			"  ceremony %s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, announce, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start, ""), signFlags(e, signKey), sealCommand(start, ""), *dir, e.SHA256)
+			"  ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
+			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, announce, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start, ""), signFlags(e, signKey), sealCommand(start, ""), sealKeyFlag(signKey), *dir, e.SHA256)
 		if signKey != nil {
 			line, err := transcript.Acceptance{Phase: transcript.Phase(start), Entry: e}.Line()
 			if err != nil {

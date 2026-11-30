@@ -58,8 +58,12 @@ func TestReceiptCountsUnderTheHead(t *testing.T) {
 
 	t.Run("a seal refuses a chain without the receipts lined up", func(t *testing.T) {
 		seal := func(include string) (int, string, string) {
-			return runCommand("phase1-seal", "-rehearsal", "-transcript", announced, "-head", head, "-include", include,
-				"-unverified-beacon", strings.Repeat("a5", 32), "-out", filepath.Join(t.TempDir(), "srs"))
+			args := []string{"phase1-seal", "-rehearsal", "-transcript", announced, "-head", head,
+				"-unverified-beacon", strings.Repeat("a5", 32), "-out", filepath.Join(t.TempDir(), "srs")}
+			if include != "" { // left out, not given with nothing in it, which is refused (TestEmptyGivenIsRefused)
+				args = append(args, "-include", include)
+			}
+			return runCommand(args...)
 		}
 		if code, stdout, stderr := seal(alice); code != 1 || !strings.Contains(stderr, "must be in the chain") {
 			t.Fatalf("-include alice's receipt: exit %d, want 1\n%s%s", code, stdout, stderr)
