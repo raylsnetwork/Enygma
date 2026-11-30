@@ -43,7 +43,7 @@ func TestVerifyShowsNoServerText(t *testing.T) {
 				_ = buf.Flush() // the client reads what got through
 			}))
 			defer host.Close()
-			code, stdout, stderr := runCommand("verify", "-url", host.URL, "-dir", t.TempDir())
+			code, stdout, stderr := runCommand("verify", "-unsigned", "-url", host.URL, "-dir", t.TempDir())
 			if code != 1 || strings.Contains(stdout+stderr, "\x1b") || strings.Contains(stdout+stderr, "OK:") || !strings.Contains(stderr, "500") {
 				t.Fatalf("exit %d:\n%s%s", code, stdout, stderr)
 			}
@@ -61,7 +61,7 @@ const mainEnv = "ENYGMA_CEREMONY_TEST_MAIN"
 // it is: given one holding an escape, the program prints its text without
 // it.
 func TestMainFiltersItsOutput(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "verify", "-url", "http://127.0.0.1:1", "-dir", filepath.Join(t.TempDir(), "x\x1b[2Jy"))
+	cmd := exec.Command(os.Args[0], "verify", "-unsigned", "-url", "http://127.0.0.1:1", "-dir", filepath.Join(t.TempDir(), "x\x1b[2Jy"))
 	cmd.Env = append(os.Environ(), mainEnv+"=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -78,7 +78,7 @@ func TestMainFiltersItsOutput(t *testing.T) {
 // terminal nor start a line that looks like the program's.
 func TestErrorsAreOneLine(t *testing.T) {
 	// A directory's name is printed in the error that it holds no phase.
-	code, _, stderr := runCommand("verify", "-dir", filepath.Join(t.TempDir(), "\r\n"+forgedOK))
+	code, _, stderr := runCommand("verify", "-unsigned", "-dir", filepath.Join(t.TempDir(), "\r\n"+forgedOK))
 	if code != 1 || strings.Contains(stderr, "\x1b") || strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "ceremony verify: ") {
 		t.Fatalf("exit %d, error printed as %q", code, stderr)
 	}

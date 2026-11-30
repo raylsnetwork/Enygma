@@ -112,21 +112,23 @@ func (c chain) included() []string {
 // rehearsal (-rehearsal) seals files given alone, which carry none of that,
 // or a chain no receipt is required in (the remediation review, §2).
 func chainFlags(fs *flag.FlagSet, rehearsal *bool) *chainChoice {
+	keyIn, unsigned := verificationKey(fs, rehearsal)
 	return &chainChoice{
 		dir:  fs.String("transcript", "", "the phase's transcript directory (as verify downloads it): its contributions, in order"),
 		head: fs.String("head", "", "the sha256 of the phase's last contribution, as announced at the close: what is sealed must end there"),
 		include: fs.String("include", "", "the receipts (sha256s, comma-separated) of contributors lined up for the phase, as they published them: each must be in the chain sealed; "+
 			"at least one, but in a rehearsal"),
-		keyIn:     keyFlag(fs, "key", "the key the coordinator signs its acceptances with, as announced: every contribution in -transcript must be signed with it"),
+		keyIn:     keyIn,
+		unsigned:  unsigned,
 		rehearsal: rehearsal,
 	}
 }
 
 // chainChoice is a seal's chain, as its flags give it.
 type chainChoice struct {
-	dir, head, include *string
-	keyIn              func() (ed25519.PublicKey, error)
-	rehearsal          *bool
+	dir, head, include  *string
+	keyIn               func() (ed25519.PublicKey, error)
+	rehearsal, unsigned *bool
 }
 
 // usage checks the chain's flags, and args, the contributions given as
@@ -165,7 +167,7 @@ func (cc *chainChoice) read(args []string, w io.Writer) (chain, error) {
 	}
 	var c chain
 	if *cc.dir != "" {
-		c, err = loadChain(*cc.dir, h, w, key, *cc.rehearsal, "-key")
+		c, err = loadChain(*cc.dir, h, w, key, *cc.rehearsal && !*cc.unsigned)
 	} else {
 		c, err = checkChain(chain{paths: args, head: h}, w)
 	}
@@ -205,10 +207,14 @@ func earlyIncluded(c chain) error {
 
 // sha256List reads sha256s in hex, comma-separated; "" is none.
 func sha256List(s string) ([][32]byte, error) {
+	if s == "" {
+		return nil, nil
+	}
 	var out [][32]byte
 	for _, f := range strings.Split(s, ",") {
-		if f = strings.TrimSpace(f); f == "" {
-			continue
+		f = strings.TrimSpace(f)
+		if f == "" {
+			return nil, errors.New("empty sha256 in list")
 		}
 		var h [32]byte
 		b, err := hex.DecodeString(f)
@@ -225,13 +231,18 @@ func sha256List(s string) ([][32]byte, error) {
 // at head, each signed with key when key is not nil (ADR 0009). A signed
 // transcript takes a key, but in a rehearsal: sealed unchecked, a signature
 // damaged after verify would go unseen (the second review, 12).
-func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, rehearsal bool, keyFlag string) (chain, error) {
+func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, uncheckedRehearsal bool) (chain, error) {
+	if err := coordinator.CheckPublication(dir); err != nil {
+		return chain{}, err
+	}
 	t, err := transcript.Load(dir)
 	if err != nil {
 		return chain{}, err
 	}
-	if key == nil && !rehearsal && slices.ContainsFunc(t.Contributions, func(e transcript.Entry) bool { return e.Sig != "" }) {
-		return chain{}, fmt.Errorf("%w: %s is signed: give the key announced (%s), to check each signature as it is sealed", errUsage, dir, keyFlag)
+	if key == nil && !uncheckedRehearsal {
+		if err := checkUnsigned(t); err != nil {
+			return chain{}, err
+		}
 	}
 	if key != nil {
 		start, err := ceremony.Inspect(transcript.Path(dir, 0))
@@ -239,7 +250,7 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, rehearsal b
 			return chain{}, err
 		}
 		if _, err := transcript.CheckSigned(t, key, transcript.Phase(start)); err != nil {
-			return chain{}, fmt.Errorf("NOT SIGNED: %w (a phase that signs nothing: %s '')", err, keyFlag)
+			return chain{}, fmt.Errorf("NOT SIGNED: %w", err)
 		}
 	}
 	closes, round, err := coordinator.ClosedWith(dir)
@@ -267,7 +278,13 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, rehearsal b
 			return chain{}, fmt.Errorf("contribution %d is signed for drand round %d, contribution 1 for %d: one run of a phase has one round", e.Index, e.Round, c.signed)
 		}
 	}
-	return checkChain(c, w)
+	c, err = checkChain(c, w)
+	if err == nil {
+		// An entry could have become visible while we read it. An unresolved
+		// decision still guards that entry until publication finishes in time.
+		err = coordinator.CheckPublication(dir)
+	}
+	return c, err
 }
 
 // entryTimes checks each entry of t names the time it was accepted, none
@@ -464,7 +481,7 @@ var fetchBeacon = func(round uint64) ([32]byte, error) {
 func emptyGiven(fs *flag.FlagSet, names ...string) error {
 	var empty []string
 	fs.Visit(func(f *flag.Flag) {
-		if slices.Contains(names, f.Name) && strings.Trim(f.Value.String(), ", \t") == "" {
+		if slices.Contains(names, f.Name) && strings.TrimSpace(f.Value.String()) == "" {
 			empty = append(empty, "-"+f.Name)
 		}
 	})
@@ -482,9 +499,10 @@ type srsChoice struct {
 	// keyIn is the key a -phase1 reseal checks Phase 1's signatures with,
 	// unless -phase1-key gives another (phase1Key): the command's -key (the
 	// second review, 12).
-	keyIn     func() (ed25519.PublicKey, error)
-	phase1Key *string
-	fs        *flag.FlagSet
+	keyIn                    func() (ed25519.PublicKey, error)
+	phase1Key                *string
+	unsigned, phase1Unsigned *bool
+	fs                       *flag.FlagSet
 }
 
 // srsFlags declares a Phase 2 command's SRS flags (audit H1): -srs, the SRS
@@ -514,7 +532,8 @@ func srsFlags(fs *flag.FlagSet, reseal bool) *srsChoice {
 		c.phase1Head = fs.String("phase1-head", "", "with -phase1: Phase 1's head as announced, which the SRS must have been sealed up to")
 		c.phase1Drand = fs.Uint64("phase1-drand", 0, "with -phase1: Phase 1's drand round as announced, which the SRS must have been sealed with")
 		c.phase1CloseAt = fs.String("phase1-close-at", "", "with -phase1: Phase 1's close as announced, RFC 3339, which the SRS must have been sealed with")
-		c.phase1Key = fs.String("phase1-key", "", "with -phase1: the key Phase 1 was signed with, as announced, when not -key's ('' for none); every contribution resealed must be signed with it")
+		c.phase1Key = fs.String("phase1-key", "", "with -phase1: the key Phase 1 was signed with, as announced, when it differs from -key; every contribution resealed must be signed with it")
+		c.phase1Unsigned = fs.Bool("phase1-unsigned", false, "with -phase1: Phase 1 was announced as unsigned, independently of Phase 2")
 		c.fs = fs
 	}
 	return c
@@ -522,6 +541,17 @@ func srsFlags(fs *flag.FlagSet, reseal bool) *srsChoice {
 
 // given reports whether -srs was given.
 func (c *srsChoice) given() bool { return *c.path != "" }
+
+// Without an SRS, a pin or a requested Phase 1 reseal would be silently unused.
+func (c *srsChoice) checkFlags(fs *flag.FlagSet) error {
+	if !c.given() && flagGiven(fs, "srs-sha256", "phase1", "phase1-head", "phase1-drand", "phase1-close-at", "phase1-key", "phase1-unsigned") {
+		return fmt.Errorf("%w: SRS pins and Phase 1 reseal options require -srs", errUsage)
+	}
+	if c.phase1 != nil && *c.phase1 == "" && flagGiven(fs, "phase1-head", "phase1-drand", "phase1-close-at", "phase1-key", "phase1-unsigned") {
+		return fmt.Errorf("%w: Phase 1's key, head, round and close go with -phase1", errUsage)
+	}
+	return nil
+}
 
 // read returns the SRS, pinned to the sha256 announced for it or to the
 // seal of the Phase 1 transcript in -phase1, and describes it to w.
@@ -546,13 +576,6 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 	fmt.Fprintf(w, "SRS %s: sha256 %x\n  %s\n", *c.path, info.Hash, sealedFrom(*info.Phase1))
 	srs := ceremony.SRS{Path: *c.path, Rehearsal: *c.rehearsal}
 	if phase1 == "" {
-		phase1KeyGiven := false
-		if c.fs != nil {
-			c.fs.Visit(func(f *flag.Flag) { phase1KeyGiven = phase1KeyGiven || f.Name == "phase1-key" })
-		}
-		if c.phase1 != nil && (*c.phase1Drand != 0 || *c.phase1CloseAt != "" || phase1KeyGiven) {
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-drand, -phase1-close-at and -phase1-key go with -phase1", errUsage)
-		}
 		b, err := hex.DecodeString(*c.sha256)
 		if err != nil || len(b) != len(srs.SHA256) {
 			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -srs-sha256 is the SRS's sha256, as announced", errUsage)
@@ -587,24 +610,23 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: the SRS was sealed with a beacon not from drand, a rehearsal's: it names no round or close for -phase1-drand or -phase1-close-at to be", ceremony.ErrSRS)
 	}
 	var key ed25519.PublicKey
-	if c.keyIn != nil {
+	unchecked := *c.rehearsal && !*c.unsigned
+	switch {
+	case *c.phase1Unsigned:
+		if flagGiven(c.fs, "phase1-key") {
+			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: choose either -phase1-key or -phase1-unsigned", errUsage)
+		}
+		unchecked = false
+	case flagGiven(c.fs, "phase1-key"):
+		if key, err = transcript.ParseKey(*c.phase1Key); err != nil {
+			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-key: %v", errUsage, err)
+		}
+	default:
 		if key, err = c.keyIn(); err != nil {
 			return ceremony.SRS{}, ceremony.Info{}, err
 		}
 	}
-	phase1KeyGiven := false
-	if c.fs != nil {
-		c.fs.Visit(func(f *flag.Flag) { phase1KeyGiven = phase1KeyGiven || f.Name == "phase1-key" })
-	}
-	if phase1KeyGiven {
-		key = nil
-		if *c.phase1Key != "" {
-			if key, err = transcript.ParseKey(*c.phase1Key); err != nil {
-				return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-key: %v", errUsage, err)
-			}
-		}
-	}
-	resealed, err := resealPhase1(w, phase1, *info.Phase1, key, *c.rehearsal)
+	resealed, err := resealPhase1(w, phase1, *info.Phase1, key, unchecked)
 	if err != nil {
 		return ceremony.SRS{}, ceremony.Info{}, err
 	}
@@ -632,7 +654,7 @@ func sealedFrom(p ceremony.Provenance) string {
 // or a rehearsal's, which the Phase 2 then refuses unless told), and
 // returns the sha256 of the SRS it gets.
 func resealPhase1(w io.Writer, dir string, p ceremony.Provenance, key ed25519.PublicKey, rehearsal bool) ([32]byte, error) {
-	c, err := loadChain(dir, hex.EncodeToString(p.Head[:]), w, key, rehearsal, "-phase1-key")
+	c, err := loadChain(dir, hex.EncodeToString(p.Head[:]), w, key, rehearsal)
 	if err != nil {
 		return [32]byte{}, err
 	}

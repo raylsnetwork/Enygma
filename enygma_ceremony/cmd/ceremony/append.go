@@ -19,20 +19,20 @@ import (
 )
 
 // signFlags are verify's -key and -drand for an entry e signed with key, for
-// its round; empty for an entry not signed.
+// its round, or the explicit unsigned mode.
 func signFlags(e transcript.Entry, key ed25519.PrivateKey) string {
 	if e.Round == 0 {
-		return ""
+		return " -unsigned"
 	}
 	return fmt.Sprintf(" -key %x -drand %d", []byte(key.Public().(ed25519.PublicKey)), e.Round)
 }
 
-// sealKeyFlag is a seal's -key for a phase signed with key; empty for one
+// sealKeyFlag is a seal's -key for a phase signed with key, or -unsigned for one
 // not signed. A seal checks each signature with it as it seals (the second
 // review, 12).
 func sealKeyFlag(key ed25519.PrivateKey) string {
 	if key == nil {
-		return ""
+		return " -unsigned"
 	}
 	return fmt.Sprintf(" -key %x", []byte(key.Public().(ed25519.PublicKey)))
 }
@@ -80,22 +80,22 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		// Its head is announced before the phase's beacon round is out: its
-		// saving ended past the round, no announcement of it can be (the
-		// second review, 4).
+		// The head was durable before the cutoff. Journal cleanup or output
+		// may finish later, after a new announcement can no longer bind it.
 		announce := "then announce this head before the phase's beacon round is out"
 		if round := c.Round(); round != 0 {
 			out, err := drand.Time(round)
 			if err != nil {
 				return err
 			}
-			if !now().Before(out) {
+			reported := now()
+			if !reported.Before(out) {
 				return fmt.Errorf("added %s's contribution as state %d of %s, head sha256 %s, but drand round %d, the phase's beacon, came out "+
-					"at %s, before it was saved: a head announced now binds nothing. Announce nothing and seal nothing: run the phase again, "+
+					"at %s: a head announced now binds nothing. Use this head only if it was independently announced before then. Otherwise run the phase again, "+
 					"in a new directory from a new start, with a new round", e.Participant, e.Index, *dir, e.SHA256, round, out.UTC().Format(time.RFC3339))
 			}
 			announce = fmt.Sprintf("then announce this head before drand round %d, the phase's beacon, comes out at %s (in %s)",
-				round, out.UTC().Format(time.RFC3339), out.Sub(now()).Round(time.Second))
+				round, out.UTC().Format(time.RFC3339), out.Sub(reported).Round(time.Second))
 		}
 		fmt.Fprintf(w, "Added %s's contribution as state %d of %s, on top of %s:\n"+
 			"  head sha256 %s (contribution %d)\n"+

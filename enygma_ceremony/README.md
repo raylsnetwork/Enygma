@@ -125,16 +125,13 @@ nor from the coordinator.
    under another number, it says so: you are in, and the coordinator signed two numbers for
    you. A pair signed with the key is printed as evidence though an entry elsewhere in the chain
    is damaged, or a static copy's later entry malformed (`verify` still fails, naming it).
-   Either is proof against it, printed whole as one line of JSON (and written to a new file with
-   `-evidence FILE`): publish it. Anyone checks it with the key and the announcement, `ceremony
-   check-evidence -key <the announced key> FILE`: an EQUIVOCATION with the key alone; a LEFT OUT
-   holds the coordinator's signed entry at the head too, and rests on that head being the one
-   announced, which they compare, and proves the chain holds no contribution of your number,
-   not that it lacks your bytes under another, which only the chain shows. Against a chain
-   announced with no contribution, only an
-   acceptance of contribution 1, which names the start, proves it alone: for a later one,
-   `verify` says so, and you publish it with the head announced, for others to check the chain at
-   that head themselves (`check-evidence` prints the `verify` command).
+   Publish the evidence JSON from `-evidence FILE` with the independently announced head.
+   Anyone can check the signatures with `ceremony check-evidence -key <the announced key> FILE`.
+   Two conflicting signatures prove equivocation. A signed acceptance and a signed statement
+   about the head establish what the coordinator signed. For LEFT OUT the detached check exits
+   with status 1. To establish omission, replay the public transcript up to the announced head
+   with the phase parameters, key, round and acceptance. The replay checks the actual length
+   and looks for the participant's bytes, including at another index.
 
 The randomness comes from your machine (`crypto/rand`). It is drawn inside gnark's `Contribute`, in
 a separate process that exits as soon as it has written your contribution, with core dumps off
@@ -171,7 +168,7 @@ the release to the deployed keys, the announcements, and what each check does an
 
 ### Quick start
 
-1. Make the coordinator's signing key, with the program built from the commit to release
+1. On the Unix coordinator host, make the signing key with the program built from the commit to release
    (`go build` in `enygma_ceremony/cmd/ceremony`): `./ceremony signing-key -out sign.key` writes the
    key and prints its public half. Set the repository variables
    `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>` (a
@@ -189,9 +186,11 @@ the release to the deployed keys, the announcements, and what each check does an
 3. Announce, before the coordinator takes anyone, somewhere the repository's admins cannot edit
    (and that records when): the release's address, its commit, each program's sha256
    (`SHA256SUMS`), the sha256 of its `COMMANDS.txt` (the release job printed it), the coordinator's
-   address, the signing key's public half, the close (in whole seconds) and its drand round, for a
-   Phase 2 the SRS's sha256 and the circuits, and the people independent of you who reviewed the
-   commit and rebuilt it to those sha256s. That is all a participant needs.
+   address, the signing key's public half, the turn length, the close (in whole seconds) and its
+   drand round. Give the domain size for Phase 1. For each Phase 2 give the protocol, the circuits'
+   commit, each circuit's R1CS sha256, the SRS sha256 independently resealed from Phase 1 and the
+   Phase 2 start's sha256. Name the independent reviewers who rebuilt the commit to the published
+   hashes. Follow the announcement checklist in the [runbook](RUNBOOK.md#before-any-phase-opens).
 4. Start the coordinator. Ports below 1024 need the right to bind them: as an ordinary user, give
    the program it once (`sudo setcap cap_net_bind_service=+ep ./ceremony-linux-amd64`), or run it
    as the systemd service below.
@@ -214,7 +213,7 @@ the release to the deployed keys, the announcements, and what each check does an
   Linux, macOS, FreeBSD and DragonFly BSD, and refuse to run elsewhere (Windows): there they
   could not lock a phase's directory, sync it to disk, or tell its free space. The participant's
   program, `verify` and the seals run everywhere, the seals into a directory whose file system
-  takes hard links (not FAT or exFAT): they check that before their work.
+  supports hard links. On Windows use NTFS with persistent ACLs for a Phase 2 key bundle.
 - **Disk:** 50 MB per Phase 1 contribution: 5 GB for 100 participants.
 - **Slow steps:** auctions' Phase 2 start and seal take about 5 minutes and 550 MB each. They
   need not run on the server; but `coordinate`, given `-srs` and `-r1cs` to check a Phase 2's
@@ -231,9 +230,8 @@ repository's control to check.
 
 1. In the repository's settings, turn on immutable releases (organization-enforced, if you can),
    so a release's files and tag cannot change once published; add two rulesets on
-   `refs/tags/ceremony-v*`: one that restricts their creation, the organizer account that pushes
-   the tag its only bypass (with none, nobody can push it: the workflow runs on the push and
-   creates no tag), and one that blocks updates and deletions, with no bypass; keep write access
+   `refs/tags/ceremony-v*`: one that restricts their creation, with only a non-secret team containing the release organizer
+   or a designated GitHub App on its bypass list (the authorized actor pushes the tag), and one that blocks updates and deletions, with no bypass; keep write access
    to as few accounts as you can for the ceremony's length; and set the variable `CEREMONY_URL`
    to the coordinator's address, a plain `https://host[:port]`, and `CEREMONY_SIGN_KEY` to the
    public half of the coordinator's signing key (Phase 1, below): a release without it is refused,
@@ -437,10 +435,10 @@ in:
    any later binds nothing. A
    contribution whose check ends less than 5 minutes before the round is refused,
    not added, and so is one whose state the disk saves only past that cut-off (kept aside, in
-   the phase directory's `uncommitted`, in no transcript); so the last is committed at least 5
-   minutes before the beacon, and `coordinate`
-   prints the head within a minute of the last turn's end, or of the close, and at the latest at
-   that cut-off. Past the cut-off once, a coordinator stays past it, though its clock be set
+   the phase directory's `uncommitted`, in no transcript); once a decision has been recorded, recovery preserves the exact entry.
+   If the coordinator cannot confirm publication before the cut-off, the phase fails. The
+   participant receives a separate status and the operator must start a fresh phase with a new
+   round. A stalled disk can delay the close report beyond the cut-off. Past the cut-off once, a coordinator stays past it, though its clock be set
    back, and the head it prints is final in that run: nothing is committed after it, an upload
    whose check is still running when it is printed is refused (a later `append`, or a
    coordinator started again, reads the clock anew: set it right first). A seal holds the round to be out after the last contribution, by the time its entry
@@ -470,7 +468,8 @@ in:
    ```
 
    - **Signed acceptances** ([ADR 0009](../docs/adr/0009-each-acceptance-is-signed-with-an-announced-key.md)):
-     make the key once, before the release, with `ceremony signing-key -out sign.key`. It writes
+     make the key once in a private directory on the Unix coordinator host before the release,
+     with `ceremony signing-key -out sign.key`. It writes
      the key to a new file only its owner can read and prints its public half: set that as the
      repository variable `CEREMONY_SIGN_KEY` before tagging, and announce it. The coordinator
      signs each entry it writes, with the phase (as every state of it names it) and its drand round
@@ -563,8 +562,9 @@ in:
      (the last contributor's program reads the transcript back),
      prints the transcript's **head** (the last contribution's sha256) and the seal command, and
      exits. A turn still under way at the cut-off, 5 minutes before the beacon round, adds
-     nothing: the head is printed then, and `coordinate` serves on, with no read-only 30 s, only
-     until the turn ends and its participant is told their contribution was refused. First find
+     nothing if it has yet to reach publication. A publication already in progress can hold up the
+     report. A missed publication cutoff disqualifies the phase, and the close report instructs
+     the operator to run it again. First find
      every contributor you lined up for the phase in this chain: `ceremony verify
      -dir <dir> -entries -head <head> -size <n> -key <the key> -drand <R> -mine <their published
      receipts>` (a Phase 2:
@@ -587,8 +587,8 @@ in:
      refuses a chain that does not end there, so no contribution can be added after the beacon is
      known, nor any left off the end. The phase stays closed: the directory records it
      (`closed`), and a coordinator started on it again serves its transcript, read-only, for
-     anyone to check. Publish the directory somewhere static as well (a release, or object
-     storage): the next phase is served at the same address.
+     anyone to check. Publish the canonical states and entries from the completed phase on static storage. Keep
+     operational files in the private recovery backup.
    - **Interrupting:** Ctrl-C (or a systemd stop) stops handing out turns early and waits for the
      one under way; a second Ctrl-C stops at once. An interrupted phase is not closed: started
      again, it carries on. Queued participants are told to keep waiting meanwhile, so a phase
@@ -596,8 +596,11 @@ in:
      started: a phase with a contribution keeps its schedule). One stopped for good is ended by
      hand: announce its head as the runbook's close says; after an interrupt, its participants'
      programs keep trying to reach the coordinator for 10 minutes before they give up.
-   - **Restarts are safe:** the directory is the transcript, and participants' programs join
-     again by themselves. The queue, sessions, the hourly registration counts, the turns given
+   - **Recovery:** keep the entire phase directory and its original signing key.
+     Before the coordinator exposes a signed entry, it persists the state and the exact
+     acceptance decision. Restart restores that entry even if its public name was lost. If
+     timely publication is uncertain after an interruption in a scheduled phase, start a fresh
+     phase with a new round. See the [runbook](RUNBOOK.md#during-a-phase). The queue, sessions, the hourly registration counts, the turns given
      without a contribution (`-max-turns`) and the contributions counted to each address are in
      memory, and start afresh.
    - **The start is checked** before the phase is served: a Phase 1's `state-0` must be where every
@@ -635,7 +638,7 @@ in:
 
    ```bash
    ceremony phase1-seal -transcript p1 -head <head> -include <lined-up receipts> \
-       -drand <R> -close-at 2026-12-08T15:00:00Z -out phase1.srs
+       -key <the announced public key> -drand <R> -close-at 2026-12-08T15:00:00Z -out phase1.srs
    ```
 
    `-include` refuses a chain without every receipt given, and the record lists them; a seal
@@ -691,7 +694,7 @@ in:
    ```bash
    ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <its announced sha256> \
        -r1cs <r1cs dir> -transcript p2 -head <head> -include <lined-up receipts> \
-       -drand <R> -close-at <the close> -keys <a new keys dir>
+       -key <the announced public key> -drand <R> -close-at <the close> -keys <a new keys dir>
    ```
 
    - It writes each key at its `keys.json` path, so `<keys dir>` has the server's own layout
@@ -699,25 +702,27 @@ in:
      …), and `ceremony-seal.json`: the head, the round, the SRS's sha256 and the Phase 1 it says it
      was sealed from (`phase1`), and each circuit's and key's sha256.
    - The keys appear all together or not at all, with their record: they are written into a new
-     directory beside `-keys`, which must not exist, and it is renamed to it once whole. Output
+     directory beside `-keys`, which must not exist, and it is renamed to it once whole. Use an
+     output parent writable only by the operator, especially on BSD where publication relies
+     on the directory staying unused between its final check and rename. Output
      names that would land on one another (one file where letter case is not told apart, a key
      named `ceremony-seal.json`, a key a directory another is written under), and key paths
      beyond printable ASCII, with a name ending in a dot or a space, or with a name like a Windows
-     short name (`~` and a digit), are refused before the SRS is read or anything replayed. A seal
-     that fails before it is complete is removed; one complete when something after fails (a sync,
-     the last rename) is kept beside `-keys`, and named, to check and move into place whole. A
-     `.<keys>.partial-*` directory beside `-keys` (a seal killed outright leaves one) holding
-     `ceremony-seal.json`, which is written last, is a complete seal, named or not, to check with
-     `verify-keys`, make readable by all should it not be (a seal stopped after its record is
-     its operator's alone: `chmod -R u=rwX,go=rX <it>`), and move into place; one without it is
-     an unfinished seal, to delete. The
-     seal is written in that directory readable by the operator alone, and made readable by all
-     (directories 0755, files 0644, whatever the umask) only once its record is written, just
-     before the rename. Check the directory with `verify-keys` before deploying anything from it,
+     short name (`~` and a digit), are refused before the SRS is read or anything replayed.
+   - After an interrupted seal, inspect the `.<keys>.partial-*` directory. The record
+     `ceremony-seal.json` is written last. If it is missing, the staging tree is incomplete.
+     If the command reported a sync error, keep the tree private, correct the storage problem
+     and verify the keys and record against the approved hashes on durable media. A visible
+     record alone cannot establish that the writes survived. For a completed and verified
+     tree, grant readers access throughout it (Unix: `chmod -R u=rwX,go=rX <it>`; Windows:
+     use the folder's Security settings to grant read and traverse access), then move the
+     whole directory into its unused final location. During a normal seal the CLI grants read
+     access after the record has been saved (Unix directories 0755 and files 0644, or an
+     inheritable Windows ACL). Check the directory with `verify-keys` before deploying anything from it,
      and install it as a whole: copy it beside the running service's key root, check the copy
      with `verify-keys`, then switch the service to it, never file by file over the keys in use.
-     A program calling `ceremony.SealPhase2` itself writes the keys one by one into the directory
-     it gives: it makes that private, and publishes it whole, as the command does.
+     A caller using the library function `ceremony.SealPhase2` must provide a private output
+     directory and publish the completed keys and record together. The function writes individual keys.
    - Copy it over the gnark module's directory.
 5. Stamp the keys and re-export what is built from them, as the protocol's keygen target does.
    For example, retail's README, "Regenerating Proving/Verifying Keys", covers `keys.src`, the VK
@@ -732,11 +737,14 @@ Other commands:
 - `ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
 - `ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a Phase 2's announced SRS>]`
-  (it copies A beside B first, and describes, checks and contributes to that copy, so A replaced
-  meanwhile changes nothing; B appears only once every check has passed, linked, or copied on a
-  filesystem with no links; it needs twice A's size free beside B, three times with no links, and
-  an interrupted run leaves a `.contribute-*` directory there to delete)
-  contributes to a file handed over by hand, saying first what it is; the flags refuse any other.
+  checks a private copy of A before contributing. The final name B is published in one
+  operation and must be unused. Allow two state-sized files for the private input and
+  contribution, plus one beside B when publication requires a copy. When the output volume cannot enforce private permissions, the private
+  files reside in the user's temporary directory. Use an output directory whose writers
+  you trust. After an interruption, keep `in` and `out` in the work directory until you have
+  checked the recovered file with `ceremony check -prev A -next <work/out>` using the pinned
+  original A. Compare its sha256 with the receipt when available, and verify the handed-over
+  file has that sha256 before deleting the work directory.
 - `ceremony append -dir <dir> -in <state> -name <name> -sign-key <the key file>` adds a
   contribution made by hand on a phase's latest state, while no coordinator serves the directory,
   signed with the round of the phase's contributions, or of its closed marker.
@@ -744,7 +752,7 @@ Other commands:
 ### Checking a ceremony
 
 Anyone can check a ceremony without trusting the coordinator:
-- **Every step:** `ceremony verify -static <published copy> -dir <dir> -head <announced head>`
+- **Every step:** `ceremony verify -static <published copy> -dir <dir> -head <announced head> -key <announced key> -drand <round>`
   downloads a phase's transcript and checks it from end to end, each step as it arrives, stopping
   at the first that fails. `-static` reads a copy of the phase's directory published apart from
   the coordinator, as it stands (`state-<i>` and `state-<i>.json`, from a release's downloads or
@@ -780,12 +788,14 @@ Anyone can check a ceremony without trusting the coordinator:
   `-max-state` (64 MiB) for one state, and reads a transcript an entry at a time, at most 100,000,
   their JSON at most 16 MiB in all (64 KiB an entry from a static copy). Without `-url` or
   `-static`, it checks `<dir>` as it is. It names the address it downloads from by its scheme,
-  host and port alone, in what it prints, its errors and its evidence: credentials, a path or a
-  query, which still reach the host, can be what reaches it. It prints names exactly as quoted strings, and refuses a transcript whose names hold
+  host and port alone in its output. Evidence omits the source URL. Static HTTPS redirects omit the referrer. It prints names exactly as quoted strings, and refuses a transcript whose names hold
   control characters.
 - **Signatures:** a program built for the coordinator's signing key checks with it (`-key`, the
-  key announced, for another build; `-key ''` checks none, and is refused for a signed chain but
-  with `-rehearsal`): every entry must be signed with it, all
+  key announced, for a source build). For a phase explicitly announced as unsigned use
+  `-unsigned`; it rejects signatures and signing rounds. An omitted or empty key on a source
+  build requires an explicit choice. A rehearsal can skip signatures with `-rehearsal -key ''`.
+  A nested Phase 1 reseal inherits the outer choice; use `-phase1-key KEY` or
+  `-phase1-unsigned` when Phase 1 used a different policy. In signed mode, every entry must be signed with it, all
   for one drand round, the one announced when `-drand` gives it (else a coordinator could sign a
   fork for a round of its own), and the verdict names the key and the round. The signature names
   the phase as every state of it does (a Phase 1's size; a Phase 2's protocol, SRS and circuits),
@@ -799,11 +809,10 @@ Anyone can check a ceremony without trusting the coordinator:
   terminal changes nothing in it, and an error line, cut to 1,000 characters, holds none of it),
   and `-evidence FILE` writes it to a new file too: the verdict, the key, the phase, the round,
   the signed records, and for LEFT OUT the head, the length of the chain checked and the
-  coordinator's signed entry of its last contribution, which binds the two. `ceremony
-  check-evidence -key KEY FILE` checks it, and says what it proves: an EQUIVOCATION with the key
-  alone, a LEFT OUT if its head is the one announced (against a chain of no contribution, only
-  an acceptance of contribution 1, which names the start, proves it; verify says when the
-  evidence it prints does not prove its verdict alone). A host that
+  coordinator's signed entry for the claimed head, when available. `ceremony check-evidence
+  -key KEY FILE` authenticates the signed statements. It can prove equivocation with the key
+  alone. Every LEFT OUT verdict requires independent verification of the transcript at the
+  announced head, including a chain reported empty. A host that
   now serves, signed, another entry for a contribution than the signed one a saved copy holds, at
   any place the two share, is reported as equivocation too, and nothing is written, `-sync` or not;
   an entry a saved copy holds unsigned or with a damaged signature, which the host serves signed,

@@ -35,6 +35,19 @@ func TestPublishTree(t *testing.T) {
 			t.Errorf("%s: %v, %v; want %v", path, fi, err, want)
 		}
 	}
+	// A directory created at -keys after preflight belongs to the other
+	// writer even if it is empty.
+	existing := t.TempDir()
+	before, err := os.Stat(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := renameKeys(dir, existing); err == nil {
+		t.Fatal("published a seal over a competing empty directory")
+	}
+	if after, err := os.Stat(existing); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("competing directory replaced: %v, %v", after, err)
+	}
 	// A link in it is refused, and what it names left as it was.
 	outside := filepath.Join(t.TempDir(), "private")
 	if err := os.WriteFile(outside, []byte("mine"), 0o600); err != nil {

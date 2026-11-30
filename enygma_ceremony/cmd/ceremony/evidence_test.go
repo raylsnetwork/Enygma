@@ -188,6 +188,11 @@ func TestVerifyKeepsTheAddressPrivate(t *testing.T) {
 		http.Redirect(w, r, "http://127.0.0.1:1"+r.URL.Path+"?q=query9", http.StatusFound)
 	}))
 	t.Cleanup(redirecting.Close)
+	malformed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/path9secret/%zz?q=query9")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(malformed.Close)
 	at := func(server *httptest.Server, pass string) string {
 		u, err := neturl.Parse(server.URL)
 		if err != nil {
@@ -200,7 +205,8 @@ func TestVerifyKeepsTheAddressPrivate(t *testing.T) {
 	}{
 		{"evidence found", at(host, "pass9"), "EQUIVOCATION"},
 		{"a host refusing it (401)", at(host, "wrong9"), "answered 401"},
-		{"a redirect refused", at(redirecting, "pass9"), "which is not over HTTPS"},
+		{"a redirect refused", at(redirecting, "pass9"), "not over HTTPS"},
+		{"an invalid Location", at(malformed, "pass9"), "HTTP request failed"},
 	} {
 		evidence := filepath.Join(t.TempDir(), "evidence.json")
 		code, stdout, stderr := runCommand("verify", "-static", c.address, "-dir", t.TempDir(), "-size", "8", "-key", pub, "-head", head,
@@ -252,18 +258,166 @@ func TestEvidenceInAMisnumberedChain(t *testing.T) {
 	other.SHA256, other.Participant = strings.Repeat("ee", 32), "mallory"
 	other = transcript.Sign(key, alice.Phase, other)
 	start := first.Prev
-	served := transcript.Transcript{Start: start, Contributions: []transcript.Entry{first, first, other}}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/transcript" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(served)
-	}))
-	t.Cleanup(srv.Close)
-	code, stdout, stderr := runCommand("verify", "-url", srv.URL, "-dir", t.TempDir(), "-size", "8", "-key", pub, "-head", head, "-accepted", bob)
-	if code == 0 || !strings.Contains(stdout+stderr, "EQUIVOCATION") {
-		t.Fatalf("verify -url <a transcript misnumbered, bob's number signed for another in third place>: exit %d\n%s%s", code, stdout, stderr)
+	wrongPrev := other
+	wrongPrev.Prev = start
+	for _, c := range []struct {
+		name    string
+		records []transcript.Entry
+	}{
+		{"misnumbered", []transcript.Entry{first, first, other}},
+		{"wrong predecessor", []transcript.Entry{first, transcript.Sign(key, alice.Phase, wrongPrev)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			copyDir := copyPhase(t, dir, 2, nil)
+			for i, e := range c.records {
+				path := transcript.Path(copyDir, uint32(i+1))
+				data, err := json.Marshal(e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path+".json", data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if i >= 2 {
+					if err := os.WriteFile(path, nil, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			local, err := transcript.Load(copyDir)
+			if err == nil || len(local.Contributions) != 1 || local.Latest() != first.SHA256 {
+				t.Fatalf("invalid chain became part of the local transcript: %v, %v", local, err)
+			}
+			static := httptest.NewServer(http.FileServer(http.Dir(copyDir)))
+			defer static.Close()
+			live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/transcript" {
+					t.Errorf("asked for a state from an invalid chain")
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(transcript.Transcript{Start: start, Contributions: c.records})
+			}))
+			defer live.Close()
+			for _, args := range [][]string{{"-url", live.URL, "-dir", t.TempDir()}, {"-static", static.URL, "-dir", t.TempDir()}, {"-dir", copyDir}, {"-dir", copyDir, "-entries"}} {
+				code, stdout, stderr := runCommand(append([]string{"verify", "-size", "8", "-key", pub, "-head", head, "-accepted", bob}, args...)...)
+				if code != 1 || !strings.Contains(stdout+stderr, "EQUIVOCATION") || !strings.Contains(stdout, "NOT VERIFIED") {
+					t.Errorf("%s %s: exit %d, want independently signed evidence and chain rejected\n%s%s", c.name, args[0], code, stdout, stderr)
+					continue
+				}
+				provenBy(t, stdout, pub)
+			}
+			for _, source := range [][]string{{"-static", static.URL}, {"-url", live.URL}} {
+				cache := copyPhase(t, dir, 2, nil)
+				saved := filepath.Join(cache, "state-2.json")
+				before := string(readFile(t, saved))
+				args := append([]string{"verify", "-sync", "-dir", cache, "-size", "8", "-key", pub, "-head", head}, source...)
+				code, out, errOut := runCommand(args...)
+				if code != 1 || !strings.Contains(out+errOut, "EQUIVOCATION") || !strings.Contains(out, "NOT VERIFIED") ||
+					string(readFile(t, saved)) != before {
+					t.Errorf("saved copy of %s %s: exit %d, want signed conflict and intact cache\n%s%s", c.name, source[0], code, out, errOut)
+					continue
+				}
+				provenBy(t, out, pub)
+				if code, out, errOut := runCommand(append(args, "-drand", fmt.Sprint(alice.Entry.Round+1))...); code != 1 ||
+					!strings.Contains(errOut, "outside the announced round") || strings.Contains(out+errOut, "EQUIVOCATION") ||
+					string(readFile(t, saved)) != before {
+					t.Errorf("saved conflict from another round: exit %d\n%s%s", code, out, errOut)
+				}
+			}
+		})
 	}
-	provenBy(t, stdout, pub)
+}
+
+// TestStaticRedirectHeaders uses different HTTPS origins on the same
+// hostname, where the HTTP client's normal header forwarding permits
+// credentials. The destination still receives its own signed target URL.
+func TestStaticRedirectHeaders(t *testing.T) {
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range []string{"Referer", "Authorization", "Cookie", "Proxy-Authorization"} {
+			if v := r.Header.Get(h); v != "" {
+				t.Errorf("redirect forwarded %s", h)
+			}
+		}
+		if r.URL.Query().Get("download") != "target-ticket" {
+			t.Error("redirect lost the target query")
+		}
+	}))
+	defer target.Close()
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			t.Error("origin lost its authentication")
+		}
+		http.Redirect(w, r, target.URL+"/file?download=target-ticket", http.StatusFound)
+	}))
+	defer origin.Close()
+	// An explicit default port names the same HTTPS origin.
+	same, _ := http.NewRequest(http.MethodGet, "https://example.test:443/file", nil)
+	first, _ := http.NewRequest(http.MethodGet, "https://example.test/entry", nil)
+	same.SetBasicAuth("reader", "ticket")
+	if err := followHTTPS(same, []*http.Request{first}); err != nil || same.Header.Get("Authorization") == "" {
+		t.Errorf("same origin with explicit default port lost its authentication: %v", err)
+	}
+	client := origin.Client()
+	client.CheckRedirect = staticClient().CheckRedirect
+	req, err := http.NewRequest(http.MethodGet, origin.URL+"/private?ticket=origin-ticket", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth("reader", "ticket")
+	req.Header.Set("Cookie", "reader=ticket")
+	req.Header.Set("Proxy-Authorization", "private")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+}
+
+// TestDetachedOmissionNeedsReplay checks both kinds of detached claim
+// against one real chain in which Alice's bytes are included.
+func TestDetachedOmissionNeedsReplay(t *testing.T) {
+	dir, head, keyFile, pub, alice := twoJoined(t)
+	key, err := readSigningKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := transcript.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mislabeledHead := chain.Contributions[1]
+	mislabeledHead.Index = 1
+	mislabeledHead = transcript.Sign(key, alice.Phase, mislabeledHead)
+	for _, c := range []struct {
+		index uint32
+		last  *transcript.Entry
+	}{{3, &mislabeledHead}, {1, nil}} {
+		record := alice
+		record.Entry.Index, record.Entry.Prev = c.index, head
+		record.Entry = transcript.Sign(key, alice.Phase, record.Entry)
+		length := 0
+		if c.last != nil {
+			length = int(c.last.Index)
+		}
+		publicKey, err := transcript.ParseKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim := transcript.LeftOut(publicKey, record, head, length, c.last)
+		line, err := claim.Proof.Line()
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "evidence.json")
+		if err := os.WriteFile(file, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errOut := runCommand("check-evidence", "-key", pub, file); code != 1 || !strings.Contains(out, record.Entry.SHA256) || !strings.Contains(errOut, "NOT PROVEN") {
+			t.Errorf("detached claim of length %d: exit %d, want signatures only\n%s%s", length, code, out, errOut)
+		}
+		if code, out, errOut := runCommand("verify", "-dir", dir, "-head", head, "-size", "8", "-key", pub, "-drand", fmt.Sprint(record.Entry.Round), "-accepted", lineOf(t, record)); code == 0 || strings.Contains(out+errOut, "LEFT OUT") {
+			t.Errorf("replay of the chain holding the bytes: exit %d\n%s%s", code, out, errOut)
+		}
+	}
 }

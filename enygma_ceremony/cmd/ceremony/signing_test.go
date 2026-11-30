@@ -171,8 +171,21 @@ func TestSignedAcceptances(t *testing.T) {
 		if code == 0 || !strings.Contains(stdout+stderr, c.want) {
 			t.Errorf("verify -accepted <%s>: exit %d, want %q\n%s%s", c.what, code, c.want, stdout, stderr)
 		}
-		if c.want == "EQUIVOCATION" || c.want == "LEFT OUT" {
+		if c.want == "EQUIVOCATION" {
 			provenBy(t, stdout, pub)
+		}
+		if c.want == "LEFT OUT" {
+			if !strings.Contains(stdout, "Independent confirmation requires a full replay") {
+				t.Errorf("local entry check of omission did not identify its scope: %s", stdout)
+			}
+			file := filepath.Join(t.TempDir(), "evidence")
+			if err := os.WriteFile(file, []byte(evidenceLine(t, stdout)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code, out, errOut := runCommand("check-evidence", "-key", pub, file); code != 1 ||
+				!strings.HasPrefix(out, "SIGNATURE VERIFIED:") || !strings.Contains(errOut, "NOT PROVEN") {
+				t.Fatalf("detached omission: exit %d, want the signed statements and NOT PROVEN\n%s%s", code, out, errOut)
+			}
 		}
 	}
 	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-key", "", "-evidence", filepath.Join(t.TempDir(), "e")); code != 2 {
@@ -406,8 +419,8 @@ func TestAppendSigns(t *testing.T) {
 	if code, stdout, stderr := runCommand("append", "-dir", past, "-in", in, "-name", "carol", "-sign-key", keyFile); code == 0 || !strings.Contains(stdout+stderr, "could not be sealed with it") {
 		t.Fatalf("append to a phase signed for a round already out: exit %d\n%s%s", code, stdout, stderr)
 	}
-	// Added, its saving ended past the round: the head is not to be
-	// announced (the second review, 4).
+	// The entry was published in time, but the CLI finishes reporting after the beacon.
+	// Only an independent announcement already made in time could qualify this head.
 	late := t.TempDir()
 	for _, f := range []string{"state-0", "state-1", "state-1.json"} {
 		if err := os.WriteFile(filepath.Join(late, f), readFile(t, filepath.Join(dir, f)), 0o644); err != nil {
@@ -421,7 +434,7 @@ func TestAppendSigns(t *testing.T) {
 	now = func() time.Time { return out }
 	code, stdout, stderr := runCommand("append", "-dir", late, "-in", in, "-name", "carol", "-sign-key", keyFile)
 	now = time.Now
-	if code == 0 || !strings.Contains(stdout+stderr, "a head announced now binds nothing") || strings.Contains(stdout, "announce this head") {
+	if code == 0 || !strings.Contains(stderr, "a head announced now binds nothing") || !strings.Contains(stderr, "independently announced before then") || strings.Contains(stdout, "announce this head") {
 		t.Fatalf("append whose saving ended as the round came out: exit %d, want the head not to be announced\n%s%s", code, stdout, stderr)
 	}
 	code, stdout, stderr = runCommand("append", "-dir", dir, "-in", in, "-name", "carol", "-sign-key", keyFile)
@@ -573,8 +586,8 @@ func TestBuiltKey(t *testing.T) {
 	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8"); code == 0 || !strings.Contains(stdout+stderr, "NOT SIGNED") {
 		t.Errorf("verify of an unsigned phase, built for a key: exit %d\n%s%s", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-key", ""); code != 0 {
-		t.Errorf("verify -key '': exit %d\n%s%s", code, stdout, stderr)
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-size", "8", "-unsigned"); code != 0 {
+		t.Errorf("verify -unsigned: exit %d\n%s%s", code, stdout, stderr)
 	}
 }
 
@@ -725,6 +738,21 @@ func TestSignedPhase2Join(t *testing.T) {
 		}
 	}
 
+	// An unchecked Phase 2 start cannot establish omission. A signed pair
+	// can still establish equivocation even when it follows that claim.
+	a, err := transcript.ReadAcceptance(string(readFile(t, accepted)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := resigned(t, a, keyFile, func(e *transcript.Entry) { e.Index, e.Prev, e.SHA256 = 2, mine, strings.Repeat("cd", 32) })
+	args := []string{"verify", "-dir", dir, "-ceremony", "test", "-key", pub, "-drand", fmt.Sprint(round), "-head", mine, "-accepted", later}
+	if code, out, errOut := runCommand(args...); code != 1 || strings.Contains(out+errOut, "LEFT OUT") || !strings.Contains(errOut, "phase start to be checked") {
+		t.Errorf("omission with unchecked Phase 2 start: exit %d\n%s%s", code, out, errOut)
+	}
+	conflicting := resigned(t, a, keyFile, func(e *transcript.Entry) { e.Participant = "bob" })
+	if code, out, errOut := runCommand(append(args, "-accepted", conflicting)...); code != 1 || !strings.Contains(errOut, "EQUIVOCATION") {
+		t.Errorf("conflicting signed records with unchecked start: exit %d\n%s%s", code, out, errOut)
+	}
 	// The acceptance, checked in full from a copy the coordinator does not
 	// serve, under the announced head.
 	copied := t.TempDir()

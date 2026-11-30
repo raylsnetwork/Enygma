@@ -494,6 +494,33 @@ func TestUnconfirmedUploadShowsItsReceipt(t *testing.T) {
 	}
 }
 
+// A disqualified phase never produces a success or an acceptance, even if
+// the coordinator supplies a different digest in its failure response.
+func TestMissedCutoffEndsParticipation(t *testing.T) {
+	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthOpen})
+	real := *p.handler.Load()
+	missed := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/contribution" {
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = io.WriteString(w, `{"status":"missed-cutoff","index":1,"sha256":"`+strings.Repeat("ab", 32)+`"}`)
+			return
+		}
+		real.ServeHTTP(w, r)
+	}))
+	p.handler.Store(&missed)
+	c := p.client(t, "alice")
+	var out syncBuffer
+	c.Out = &out
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := c.Run(ctx); !errors.Is(err, ErrMissedCutoff) {
+		t.Fatalf("late publication: %v, want ErrMissedCutoff", err)
+	}
+	if len(c.made) == 0 || !strings.Contains(out.String(), fmt.Sprintf("Keep your contribution sha256 %x", c.made[0].Hash)) {
+		t.Fatalf("missing local receipt after a missed publication: %s", out.String())
+	}
+}
+
 // TestWaitsThroughAStop: a program waiting its turn while the coordinator
 // stops (Ctrl-C, or a systemd stop or restart) keeps waiting, and joins the
 // coordinator started next, rather than take the stop for a closed phase.

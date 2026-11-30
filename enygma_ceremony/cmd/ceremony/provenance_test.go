@@ -132,7 +132,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-srs-sha256", srsHash, "-phase1", p1, "-phase1-head", announced, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic"); code != 2 {
 			t.Fatalf("verify with both -srs-sha256 and -phase1: exit %d, want 2\n%s%s", code, stdout, stderr)
 		}
-		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-phase1", p1, "-phase1-head", announced, "-r1cs", r1cs, "-circuits", "Cubic"); code != 1 || !strings.Contains(stderr, "rehearsal") {
+		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-phase1", p1, "-phase1-head", announced, "-unsigned", "-r1cs", r1cs, "-circuits", "Cubic"); code != 1 || !strings.Contains(stderr, "rehearsal") {
 			t.Fatalf("verify -phase1 of a rehearsal's SRS, not told so: exit %d, want 1\n%s%s", code, stdout, stderr)
 		}
 	})
@@ -222,6 +222,34 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 			t.Fatalf("after a seal that failed: %v (%v) left, want nothing\n%s", beside, err, stderr)
 		}
 	})
+	t.Run("an unsynced record keeps its keys private", func(t *testing.T) {
+		write := writeKeyRecord
+		defer func() { writeKeyRecord = write }()
+		writeKeyRecord = func(path string, r sealRecord) error {
+			if err := write(path, r); err != nil {
+				t.Fatal(err)
+			}
+			return errRecordUnsynced
+		}
+		parent := t.TempDir()
+		keys := filepath.Join(parent, "keys")
+		next := filepath.Join(t.TempDir(), "p2-next")
+		if code, out, message := runCommand("contribute", "-in", start, "-out", next); code != 0 {
+			t.Fatalf("contribute: %d\n%s%s", code, out, message)
+		}
+		code, out, message := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",
+			"-unverified-beacon", strings.Repeat("5a", 32), "-head", sha256Hex(t, next), "-keys", keys, next)
+		dirs, err := filepath.Glob(filepath.Join(parent, ".keys.partial-*"))
+		if code == 0 || err != nil || len(dirs) != 1 || !strings.Contains(message, dirs[0]) {
+			t.Fatalf("expected the complete staging directory retained: %v, %v, exit %d\n%s%s", dirs, err, code, out, message)
+		}
+		if _, err := os.Stat(keys); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("uncertain record published at final path: %v", err)
+		}
+		if st, err := os.Stat(dirs[0]); err != nil || st.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("uncertain record exposed the staging directory: %v, %v", st, err)
+		}
+	})
 	t.Run("a complete seal whose rename fails is kept", func(t *testing.T) {
 		rename := renameKeys
 		renameKeys = func(string, string) error { return errors.New("injected: the rename failed") }
@@ -266,15 +294,15 @@ func TestVerifyChecksThePhaseAskedFor(t *testing.T) {
 		{[]string{"-size", "16"}, "not Phase 1 for circuits of up to 16 constraints"},
 		{[]string{"-ceremony", "enygma_retail_payments"}, "not enygma_retail_payments's Phase 2"},
 	} {
-		code, stdout, stderr := runCommand(append([]string{"verify", "-dir", p1}, c.args...)...)
+		code, stdout, stderr := runCommand(append([]string{"verify", "-unsigned", "-dir", p1}, c.args...)...)
 		if code != 1 || !strings.Contains(stderr, c.want) || strings.Contains(stdout, "OK:") {
 			t.Errorf("verify %v: exit %d\n%s%s", c.args, code, stdout, stderr)
 		}
 	}
-	if code, stdout, stderr := runCommand("verify", "-dir", p1, "-size", "8"); code != 0 || !strings.Contains(stdout, "OK: Phase 1 for circuits of up to 8 constraints") {
+	if code, stdout, stderr := runCommand("verify", "-unsigned", "-dir", p1, "-size", "8"); code != 0 || !strings.Contains(stdout, "OK: Phase 1 for circuits of up to 8 constraints") {
 		t.Errorf("verify -size 8: exit %d\n%s%s", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand("verify", "-dir", p1, "-size", "8", "-ceremony", "test"); code != 2 {
+	if code, stdout, stderr := runCommand("verify", "-unsigned", "-dir", p1, "-size", "8", "-ceremony", "test"); code != 2 {
 		t.Errorf("verify -size and -ceremony: exit %d, want 2\n%s%s", code, stdout, stderr)
 	}
 }

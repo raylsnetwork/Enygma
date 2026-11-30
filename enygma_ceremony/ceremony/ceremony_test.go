@@ -971,3 +971,11 @@ func TestDescribe(t *testing.T) {
 		t.Errorf("Circuits of 67 circuits, all: %d lines", lines)
 	}
 }
+
+func TestPhase1SealRequiresWholeSecondClose(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "srs")
+	_, err := SealPhase1(f, Beacon{Value: beaconA, DrandRound: 1, CloseAt: time.Unix(1, 1)}, Chain{})
+	if err == nil || !strings.Contains(err.Error(), "whole seconds") {
+		t.Fatalf("fractional close: got %v", err)
+	}
+}

@@ -248,6 +248,16 @@ func TestProof(t *testing.T) {
 	if proven, err := back.Check(pub); err != nil || !strings.HasPrefix(proven, "PROVEN") {
 		t.Fatalf("the evidence, through a terminal-safe writer: %q, %v", proven, err)
 	}
+	// The optional unsigned source from older files is accepted, discarded
+	// before re-encoding, and gives no permission to accept other fields.
+	legacy := strings.Replace(line, "{", `{"source":"https://example.test/private",`, 1)
+	old, err := ReadProof(strings.NewReader(legacy))
+	if err != nil || lineOf(t, old) != line {
+		t.Fatalf("legacy evidence: did not preserve exactly the signed evidence: %v", err)
+	}
+	if _, err := ReadProof(strings.NewReader(strings.Replace(legacy, `"source"`, `"unrecognized"`, 1))); err == nil {
+		t.Error("legacy evidence reader accepted unknown field")
+	}
 	// An acceptance's line comes through it whole too.
 	printed.Reset()
 	if _, err := termsafe.NewWriter(&printed).Write([]byte(lineOf(t, Acceptance{Phase: phase, Entry: a}))); err != nil {
@@ -257,24 +267,21 @@ func TestProof(t *testing.T) {
 		t.Fatalf("an acceptance, through a terminal-safe writer: %+v, %v", acc, err)
 	}
 
-	// LEFT OUT: the coordinator's signed entry at the head binds the
-	// chain's length to it; without one, a chain of none.
+	// Authentic signatures establish the signer's statements. The signed
+	// indices alone say nothing about a state's position in the replay.
 	head := Sign(key, phase, Entry{Index: 2, Participant: "bob", Identity: "open:b", SHA256: strings.Repeat("33", 32), Prev: strings.Repeat("44", 32),
 		At: time.Unix(2, 0).UTC(), Round: 7})
 	left := LeftOut(pub, Acceptance{Phase: phase, Entry: a}, head.SHA256, 2, &head).Proof
-	if proven, err := left.Check(pub); err != nil || !strings.Contains(proven, "the chain announced ends at contribution 2") {
-		t.Fatalf("LEFT OUT: %q, %v", proven, err)
-	}
 	first := a
 	first.Index, first.Prev = 1, strings.Repeat("55", 32)
 	first = Sign(key, phase, first)
-	if proven, err := LeftOut(pub, Acceptance{Phase: phase, Entry: first}, first.Prev, 0, nil).Proof.Check(pub); err != nil ||
-		!strings.Contains(proven, "the start of the run") {
-		t.Fatalf("LEFT OUT of contribution 1 from a chain of none: %q, %v", proven, err)
-	}
-	if proven, err := LeftOut(pub, Acceptance{Phase: phase, Entry: a}, first.Prev, 0, nil).Proof.Check(pub); err == nil ||
-		!strings.Contains(err.Error(), "this is of contribution 3") {
-		t.Fatalf("LEFT OUT of contribution 3 from a chain of none, which nothing signed binds: %q, %v, want it refused", proven, err)
+	for _, claim := range []Proof{left, LeftOut(pub, Acceptance{Phase: phase, Entry: first}, first.Prev, 0, nil).Proof,
+		LeftOut(pub, Acceptance{Phase: phase, Entry: a}, first.Prev, 0, nil).Proof} {
+		statement, err := claim.Check(pub)
+		if err == nil || !strings.HasPrefix(statement, "SIGNATURE VERIFIED:") || !strings.Contains(err.Error(), "Replay an independent copy") ||
+			strings.Contains(statement, "the chain") || strings.Contains(statement, "start of the run") {
+			t.Errorf("detached LEFT OUT of length %d: %q, %v; want only signed statements and replay required", claim.Length, statement, err)
+		}
 	}
 	otherHead := head
 	otherHead.Round = 8

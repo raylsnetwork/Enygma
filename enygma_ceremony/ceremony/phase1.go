@@ -149,6 +149,9 @@ func SealPhase1(out string, beacon Beacon, chain Chain) (Receipt, error) {
 	if err := checkBeacon(beacon.Value); err != nil {
 		return Receipt{}, err
 	}
+	if beacon.DrandRound != 0 && beacon.CloseAt.Nanosecond() != 0 {
+		return Receipt{}, errors.New("the SRS records the announced close in whole seconds")
+	}
 	if len(chain.Paths) == 0 {
 		return Receipt{}, errors.New("no contributions to seal")
 	}

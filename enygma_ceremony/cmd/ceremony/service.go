@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -17,7 +18,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -59,10 +59,17 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(pin) > 1 {
 			return fmt.Errorf("%w: -srs-sha256 is one sha256", errUsage)
 		}
+		receipts, err := sha256List(*mine)
+		if err != nil || len(receipts) > 1 {
+			return fmt.Errorf("%w: -mine is one sha256", errUsage)
+		}
 		if *round != 0 && key == nil {
 			return fmt.Errorf("%w: -drand takes the key announced (-sign-key, or the one this program was built for)", errUsage)
 		}
-		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key, Round: *round}
+		c := &participant.Client{URL: *url, Name: *name, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key, Round: *round}
+		if len(receipts) == 1 {
+			c.Mine = hex.EncodeToString(receipts[0][:])
+		}
 		if len(pin) == 1 {
 			c.SRS = &pin[0]
 		}
@@ -137,7 +144,7 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 	}
 	if r.Already {
 		fmt.Fprintf(w, "You have contributed already: contribution %d, sha256 %x\n", r.Index, r.SHA256)
-		fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind)+acceptedAdvice(c))
+		fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind, c.SignKey))
 		return nil
 	}
 	fmt.Fprintf(w, "\nThe coordinator accepted your contribution as number %d.\n", r.Index)
@@ -150,18 +157,8 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "  on top of sha256 %x\n", r.Prev)
 	fmt.Fprintf(w, "  your contribution sha256 %x  <- publish this yourself, where the coordinator has no say\n", r.SHA256)
-	fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind)+acceptedAdvice(c))
+	fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind, c.SignKey))
 	return nil
-}
-
-// acceptedAdvice adds, for a coordinator that signs (c.SignKey), the key and
-// the signed acceptance to the check checkAdvice gives (ADR 0009).
-func acceptedAdvice(c *participant.Client) string {
-	if c.SignKey == nil {
-		return ""
-	}
-	return fmt.Sprintf("  adding -key %x -drand <the round announced for the phase> -accepted <a file holding the signed acceptance above>:\n"+
-		"  if your contribution is not in the chain announced, that says what the coordinator did, in proof anyone can check.\n", []byte(c.SignKey))
 }
 
 // checkAdvice says what a contribution of sha256 mine, to a phase of kind
@@ -169,20 +166,27 @@ func acceptedAdvice(c *participant.Client) string {
 // (audit H2): the program knows only what the coordinator said, which it
 // can say to one participant alone, and so does any check that asks the
 // coordinator.
-func checkAdvice(mine [32]byte, kind ceremony.Kind) string {
-	phase2 := " -srs <the SRS> -srs-sha256 <its announced sha256> -r1cs <the circuits>"
+func checkAdvice(mine [32]byte, kind ceremony.Kind, key ed25519.PublicKey) string {
+	phase2 := " -ceremony <the announced protocol> -srs <the SRS> -srs-sha256 <its announced sha256> -r1cs <the circuits>"
 	also, note := "", ""
 	switch kind {
 	case ceremony.KindPhase2:
 		also = phase2
 	case ceremony.KindPhase1:
+		also = " -size <the announced size>"
 	default:
 		note = "  (for a Phase 2, with" + phase2 + ")\n"
+	}
+	signature := " -key <the announced public key> -drand <the announced round>"
+	if key != nil {
+		signature = fmt.Sprintf(" -key %x -drand <the round announced for the phase> -accepted <a file holding the signed acceptance above>", []byte(key))
+	} else {
+		note += "  If the announcement explicitly calls the phase unsigned, replace -key and -drand with -unsigned.\n"
 	}
 	return "That is the coordinator's word, which it could give you alone. Your contribution counts only if it is in the\n" +
 		"chain that ends at the head announced at the close. Then check that, from a copy of the phase the coordinator\n" +
 		"does not serve to you alone:\n" +
-		fmt.Sprintf("  ceremony verify -static <the phase's published copy> -dir <a new directory> -head <the announced head>%s -mine %x\n", also, mine) + note
+		fmt.Sprintf("  ceremony verify -static <the phase's published copy> -dir <a new directory> -head <the announced head>%s%s -mine %x\n", also, signature, mine) + note
 }
 
 // isTerminal reports whether f is a terminal, as when the program was started
@@ -198,14 +202,18 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	static := fs.String("static", "", "in place of -url: a copy of the phase's directory published at this address, which the coordinator does not serve")
 	dir := fs.String("dir", "", "the directory to download the transcript into, or holding it")
 	head := fs.String("head", "", "the sha256 of the phase's last contribution, as announced at the close: the chain checked must end there")
-	var mine []string
+	var receipts [][32]byte
 	fs.Func("mine", "a contribution's sha256 to find in the chain, as its contributor published it (yours, or one you trust); repeat it, or separate them with commas", func(v string) error {
 		// Given with nothing in it (an unset shell variable), it would look
 		// for nobody (the second review, 21).
-		if strings.Trim(v, ", \t") == "" {
+		if strings.TrimSpace(v) == "" {
 			return errors.New("given with nothing in it (an unset shell variable?): give the receipts, or leave it out")
 		}
-		mine = append(mine, strings.Split(v, ",")...)
+		items, err := sha256List(v)
+		if err != nil {
+			return err
+		}
+		receipts = append(receipts, items...)
 		return nil
 	})
 	sync := fs.Bool("sync", false, "-url, -static: let the download move aside states and entries in DIR that the host now contradicts, and those past its end (without it, a DIR holding anything else is refused)")
@@ -215,7 +223,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	name := fs.String("ceremony", "", "a Phase 2: the protocol announced, e.g. enygma_retail_payments; anything else is refused")
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
-	keyIn := keyFlag(fs, "key", "the key the coordinator signs its acceptances with, as announced: every contribution must be signed with it, for one drand round")
+	keyIn, unsigned := verificationKey(fs, srsIn.rehearsal)
+	srsIn.unsigned = unsigned
 	announcedRound := fs.Uint64("drand", 0, "with -key: the drand round announced for the phase, which every contribution must be signed for")
 	var accepted []string
 	fs.Func("accepted", "with -key: an acceptance as the participant's program printed it (the line, or a file holding it), to find in the chain checked; "+
@@ -239,9 +248,13 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if start, err := ceremony.Inspect(transcript.Path(*dir, 0)); err == nil {
 				phase = transcript.Phase(start)
 			}
-			if proof := equivocation(t, key, acceptances, phase, *announcedRound); proof != nil {
+			if proof := equivocation(t.RecordsRead(failed), key, acceptances, phase, *announcedRound); proof != nil {
 				fmt.Fprintf(w, "NOT VERIFIED: %v\n", failed)
 				return proof
+			}
+			var cached *transcript.ProofError
+			if errors.As(failed, &cached) && *announcedRound != 0 && cached.Proof.Round != *announcedRound {
+				return fmt.Errorf("NOT VERIFIED: the saved and served records conflict for drand round %d, outside the announced round %d; the saved copy was kept", cached.Proof.Round, *announcedRound)
 			}
 			return failed
 		}
@@ -253,17 +266,20 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			var other []string
 			fs.Visit(func(f *flag.Flag) {
 				switch f.Name {
-				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "accepted", "drand", "evidence", "rehearsal":
+				case "entries", "dir", "head", "mine", "size", "ceremony", "key", "unsigned", "accepted", "drand", "evidence", "rehearsal":
 				default:
 					other = append(other, "-"+f.Name)
 				}
 			})
 			if len(other) > 0 {
-				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, -key, -accepted, -drand, -rehearsal, and -size or -ceremony, not %s",
+				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, -key or -unsigned, -accepted, -drand, -rehearsal, and -size or -ceremony, not %s",
 					errUsage, strings.Join(other, ", "))
 			}
 		}
 		if err := emptyGiven(fs, "head", "srs-sha256", "phase1-head", "phase1-close-at", "url", "static"); err != nil {
+			return err
+		}
+		if err := srsIn.checkFlags(fs); err != nil {
 			return err
 		}
 		key, err := keyIn()
@@ -283,10 +299,6 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				return fmt.Errorf("-accepted: %w: it is no acceptance by the coordinator announced", err)
 			}
 			acceptances = append(acceptances, acc)
-		}
-		receipts, err := sha256List(strings.Join(mine, ","))
-		if err != nil {
-			return fmt.Errorf("%w: -mine: %v", errUsage, err)
 		}
 		announced, err := sha256List(*head)
 		if err != nil || len(announced) > 1 {
@@ -353,11 +365,10 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// in the chain this host served, which may not be the one announced:
 		// no verdict on them (the remediation review, other table).
 		unheaded := len(announced) == 0 && (len(receipts) > 0 || len(acceptances) > 0)
-		// A signed chain checked with no key (an empty -key, or a program
-		// built for none) is checked for nothing it signs: refused but in a
-		// rehearsal, as a seal refuses it (the second review, other table).
-		if key == nil && !*srsIn.rehearsal && slices.ContainsFunc(t.Contributions, func(e transcript.Entry) bool { return e.Sig != "" }) {
-			return errors.New("NOT VERIFIED: the chain is signed: give -key <the key announced>, to check each signature (a rehearsal: -rehearsal)")
+		if key == nil && (!*srsIn.rehearsal || *unsigned) {
+			if err := checkUnsigned(t); err != nil {
+				return fmt.Errorf("NOT VERIFIED: %w", err)
+			}
 		}
 		signed := ""
 		if key != nil {
@@ -369,7 +380,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				// holds: an entry damaged elsewhere does not keep it from its
 				// reader (the second review, 8). What is in the chain, and
 				// what is left out, take the chain signed whole.
-				if proof := equivocation(t, key, acceptances, phase, *announcedRound); proof != nil {
+				if proof := equivocation(t.Contributions, key, acceptances, phase, *announcedRound); proof != nil {
 					fmt.Fprintf(w, "NOT SIGNED: %v\n", serr)
 					return proof
 				}
@@ -384,8 +395,17 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if len(announced) == 1 {
 				headed = hex.EncodeToString(announced[0][:])
 			}
-			if err := checkAccepted(t, key, phase, round, headed, acceptances, w); err != nil {
-				return err
+			if acceptanceErr := checkAccepted(t, key, phase, round, headed, acceptances, w); acceptanceErr != nil {
+				var claim *transcript.ProofError
+				if errors.As(acceptanceErr, &claim) && claim.Proof.Verdict == transcript.VerdictLeftOut {
+					if err != nil {
+						return withEvidence(t, key, acceptances, fmt.Errorf("NOT VERIFIED: an omission requires the phase start to be checked: %w", err))
+					}
+					if *entries {
+						fmt.Fprintln(w, "This omission check used -entries on the coordinator's directory. It checked the entry links and state hashes. Independent confirmation requires a full replay from the announced start.")
+					}
+				}
+				return acceptanceErr
 			}
 			signed = fmt.Sprintf(", each signed with the key %x", []byte(key))
 			if round != 0 {
@@ -472,15 +492,11 @@ func publishProof(proof *transcript.ProofError, w io.Writer, path string) error 
 	if err == nil {
 		_, err = proof.Proof.Check(key)
 	}
-	alone, publish := err == nil, "publish it"
-	switch {
-	case !alone:
+	publish := "publish it"
+	if err != nil {
 		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which check-evidence cannot prove alone (%v):\n%s\n", err, line)
 		publish = "publish it with the head announced, for others to check the chain at that head themselves"
-	case proof.Proof.Verdict == transcript.VerdictLeftOut:
-		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which anyone checks with the key, and its head against the announcement "+
-			"(ceremony check-evidence -key <the key announced> FILE):\n%s\n", line)
-	default:
+	} else {
 		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which anyone checks with the key alone "+
 			"(ceremony check-evidence -key <the key announced> FILE):\n%s\n", line)
 	}
@@ -533,11 +549,13 @@ func checkEvidence(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", args[0], err)
 		}
-		proven, err := proof.Check(key)
+		statement, err := proof.Check(key)
+		if statement != "" {
+			fmt.Fprintln(w, statement)
+		}
 		if err != nil {
 			return fmt.Errorf("NOT PROVEN: %w", err)
 		}
-		fmt.Fprintln(w, proven)
 		return nil
 	}
 }
@@ -557,10 +575,23 @@ func staticClient() *http.Client {
 // checked against their sha256s wherever they come from.
 func followHTTPS(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" {
-		return fmt.Errorf("a redirect to %s, which is not over HTTPS", publicAddress(req.URL.String()))
+		return transcript.ErrInsecureRedirect
 	}
 	if len(via) >= 10 {
-		return errors.New("more than 10 redirects")
+		return transcript.ErrTooManyRedirects
+	}
+	// Go sets Referer from the previous URL, including any private path
+	// and query. Authentication supplied to the original origin may be
+	// reused only there, even across redirects to related hosts or ports.
+	req.Header.Del("Referer")
+	if len(via) == 0 {
+		return nil
+	}
+	origin := via[0].URL
+	if origin.Scheme != "https" || !strings.EqualFold(origin.Hostname(), req.URL.Hostname()) || cmp.Or(origin.Port(), "443") != cmp.Or(req.URL.Port(), "443") {
+		for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Cookie2", "WWW-Authenticate", "Proxy-Authenticate"} {
+			req.Header.Del(name)
+		}
 	}
 	return nil
 }
@@ -574,14 +605,10 @@ func phaseFlags(start ceremony.Info, srs string) string {
 	return fmt.Sprintf("-size %d", start.N)
 }
 
-// equivocation is the proof that t holds, signed with key, another
-// contribution than one of acceptances as the same number of the same run;
-// nil when none does. It takes the acceptances of phase and of round (each
-// when not empty), as checkAccepted does, and no more of t than the
-// entries it compares, wherever they stand in it: a pair signed with key
-// is evidence whatever else t holds, a chain misnumbered included (the
-// second review, 8).
-func equivocation(t transcript.Transcript, key ed25519.PublicKey, acceptances []transcript.Acceptance, phase string, round uint64) *transcript.ProofError {
+// equivocation finds two independently signed statements for the same
+// index, phase and round, wherever the records appeared in the input.
+// The phase and round filters match checkAccepted when available.
+func equivocation(records []transcript.Entry, key ed25519.PublicKey, acceptances []transcript.Acceptance, phase string, round uint64) *transcript.ProofError {
 	if key == nil {
 		return nil
 	}
@@ -590,9 +617,9 @@ func equivocation(t transcript.Transcript, key ed25519.PublicKey, acceptances []
 		if phase != "" && a.Phase != phase || round != 0 && e.Round != round {
 			continue
 		}
-		for _, other := range t.Contributions {
+		for _, other := range records {
 			if other.Index == e.Index && transcript.Equivocation(key, a.Phase, e, other) {
-				return transcript.Equivocated(key, a.Phase, e, other, "the one accepted and the one in the chain checked")
+				return transcript.Equivocated(key, a.Phase, e, other, "the acceptance and the other signed record")
 			}
 		}
 	}
@@ -609,7 +636,7 @@ func equivocation(t transcript.Transcript, key ed25519.PublicKey, acceptances []
 // holding one, the coordinator signed two numbers for one contribution,
 // which is in. Each of the first two is proof against it, a
 // transcript.ProofError, printed whole for anyone to check with the key
-// (and a LEFT OUT's head against the announcement).
+// (and a LEFT OUT against an independently replayed chain).
 func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string, round uint64, headed string, acceptances []transcript.Acceptance, w io.Writer) error {
 	for _, a := range acceptances {
 		e := a.Entry
@@ -639,7 +666,7 @@ func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string,
 			}
 			return transcript.LeftOut(key, a, headed, len(t.Contributions), last)
 		case transcript.Equivocation(key, phase, e, t.Contributions[e.Index-1]):
-			what := "the one accepted and the one in the chain checked"
+			what := "the acceptance and the other signed record"
 			// Its bytes elsewhere in the chain: in, under another number,
 			// as well (the second review, 3).
 			if in, ok := t.Find(e.SHA256); ok && in.Index != e.Index {
@@ -958,6 +985,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		// The start is what every contribution builds on: checked before
 		// anyone does (audit R-060), from the SRS announced (H1).
+		if err := srsIn.checkFlags(fs); err != nil {
+			return err
+		}
 		if srsIn.given() != (*r1cs != "") {
 			return fmt.Errorf("%w: -srs goes with -r1cs", errUsage)
 		}
@@ -1153,6 +1183,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			// under way refused as it ends, though the clock go back or
 			// the server's shutdown time out (the second review, 2).
 			head, contributions := c.Freeze()
+			if n := c.MissedPublication(); n != 0 {
+				return fmt.Errorf("state %d has no confirmed publication before the beacon cutoff. Do not announce or seal this phase. Run the phase again from a new start with a new round", n)
+			}
 			start, err := ceremony.Inspect(transcript.Path(*dir, 0))
 			if err != nil {
 				return err
@@ -1166,22 +1199,10 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 					"A contributor lined up and refused so is in the phase only if it is run again (append is refused too).\n", were)
 			}
 			if n := c.Unsynced(); n != 0 {
-				// No head to announce: the one on disk ends at a state that
-				// may not survive a crash.
-				fmt.Fprintf(w, "STATE %d WAS PUT IN PLACE BUT NOT SYNCED: it may not survive a crash. Announce nothing: check the filesystem "+
-					"(the kernel's log; remount it), since a sync that failed once can later succeed without the write reaching the disk; "+
-					"then start the coordinator again, which syncs the directory first, and take the head it prints (on a closed phase, "+
-					"when you interrupt it).\n", n)
-				if out, err := drand.Time(c.Round()); c.Round() != 0 && err == nil {
-					fmt.Fprintf(w, "The head is still to be announced before drand round %d comes out, at %s: should it not be, the close "+
-						"failed, and the phase is run again.\n", c.Round(), out.UTC().Format(time.RFC3339))
-				}
-				return nil
+				return fmt.Errorf("publication of state %d is unconfirmed. Do not announce or seal now. Check the filesystem, then restart the coordinator for recovery. If timely publication cannot be confirmed for a scheduled phase, run the phase again from a fresh start with a new round", n)
 			}
 			if cutOff {
-				fmt.Fprintf(w, "A turn was under way at the cut-off, %s before the beacon round: its contribution cannot be added, and is in no "+
-					"transcript (its participant is told so). A contributor lined up and refused so is in the phase only if it is run again.\n",
-					coordinator.AnnounceMargin)
+				fmt.Fprintf(w, "The contribution cutoff has passed, %s before the beacon round. The head below is final. Any upload still being checked cannot be added.\n", coordinator.AnnounceMargin)
 			}
 			// A head announced once its beacon is out binds nothing (the
 			// remediation review, §3): say when it comes out, or that it is
@@ -1193,7 +1214,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if out {
 				check = "If it was announced in time, check it all the same"
 			}
-			signFlags, sealKey := "", ""
+			signFlags, sealKey := " -unsigned", " -unsigned"
 			if signKey != nil {
 				signFlags = fmt.Sprintf(" -key %x -drand %d", []byte(signKey.Public().(ed25519.PublicKey)), c.SignRound())
 				sealKey = fmt.Sprintf(" -key %x", []byte(signKey.Public().(ed25519.PublicKey)))
@@ -1221,7 +1242,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			// participant told to publish nothing (the remediation review, §3).
 			if !reported && !printed && c.CutOff() {
 				reported, printed = true, true
-				logger.Printf("past the cut-off, %s before the beacon round: the turn under way cannot add its contribution, and the head is final; "+
+				logger.Printf("past the cut-off, %s before the beacon round: the head is final; "+
 					"serving until the turn ends, for its participant to hear so (interrupt to stop now)", coordinator.AnnounceMargin)
 				// Failed, it is printed again at the end; the turn's
 				// participant hears of their refusal all the same.

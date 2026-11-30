@@ -24,10 +24,10 @@ import (
 // acceptance either, and adds nothing on top of it.
 func TestUnsyncedStateHalts(t *testing.T) {
 	var armed atomic.Bool
-	var syncs atomic.Int32 // since armed: add's second, after the entry is beside its state, fails
+	var syncs atomic.Int32 // since armed: add's third, after the entry is beside its state, fails
 	cfg := Config{Auth: AuthOpen}
 	cfg.syncDir = func(dir string) error {
-		if armed.Load() && syncs.Add(1) == 2 {
+		if armed.Load() && syncs.Add(1) == 3 {
 			return errors.New("injected: the disk would not sync")
 		}
 		return durable.SyncDir(dir)

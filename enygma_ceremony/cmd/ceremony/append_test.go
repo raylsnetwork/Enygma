@@ -55,10 +55,10 @@ func TestAppendCommand(t *testing.T) {
 	code, stdout, stderr := runCommand("append", "-dir", dir, "-in", next, "-name", "Alice")
 	if code != 0 || !strings.Contains(stdout, "head sha256 "+head) || !strings.Contains(stdout, "-include") ||
 		!strings.Contains(stdout, "-entries -head "+head) || !strings.Contains(stdout, "Before sealing, check the whole chain") ||
-		strings.Count(stdout, "-head "+head+" -size 8 -mine <their published receipts") != 2 {
+		strings.Count(stdout, "-head "+head+" -size 8 -unsigned -mine <their published receipts") != 2 {
 		t.Fatalf("append: exit %d\n%s%s", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-size", "8", "-head", head, "-mine", head); code != 0 {
+	if code, stdout, stderr := runCommand("verify", "-unsigned", "-dir", dir, "-size", "8", "-head", head, "-mine", head); code != 0 {
 		t.Fatalf("verify after append: exit %d\n%s%s", code, stdout, stderr)
 	}
 	wantReadableByAll(t, filepath.Join(dir, "state-1")) // published as it is (audit I19)
