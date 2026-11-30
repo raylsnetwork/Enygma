@@ -57,10 +57,11 @@ const mainEnv = "ENYGMA_CEREMONY_TEST_MAIN"
 
 // TestMainFiltersItsOutput (audit M1 to M3): everything the program prints
 // goes through termsafe's writer, so a sink that missed termsafe.Line still
-// cannot act on the terminal. verify prints the address it is given as it
-// is: given one holding an escape, the program prints its text without it.
+// cannot act on the terminal. verify prints the directory it is given as
+// it is: given one holding an escape, the program prints its text without
+// it.
 func TestMainFiltersItsOutput(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "verify", "-url", "http://127.0.0.1:1/x\x1b[2Jy", "-dir", t.TempDir())
+	cmd := exec.Command(os.Args[0], "verify", "-url", "http://127.0.0.1:1", "-dir", filepath.Join(t.TempDir(), "x\x1b[2Jy"))
 	cmd.Env = append(os.Environ(), mainEnv+"=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

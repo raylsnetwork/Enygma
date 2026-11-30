@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -436,5 +437,18 @@ func TestFrozenHeadIsFinal(t *testing.T) {
 	c.Freeze()
 	if e, err := c.Append(in, "carol"); !errors.Is(err, errFinal) {
 		t.Fatalf("Append after Freeze: %+v, %v; want it refused", e, err)
+	}
+}
+
+// TestConfigNamesTheRound (the second review, H2 and C12): a coordinator
+// that signs names its round to the participant's program before it joins,
+// which refuses another round than the one announced.
+func TestConfigNamesTheRound(t *testing.T) {
+	cfg, _ := scheduled(t)
+	h := newHarness(t, cfg)
+	code, data := h.do("", http.MethodGet, "/v1/config", nil)
+	var c ClientConfig
+	if err := json.Unmarshal(data, &c); code != http.StatusOK || err != nil || c.DrandRound != cfg.DrandRound {
+		t.Fatalf("/v1/config: %d %s, want drand round %d", code, data, cfg.DrandRound)
 	}
 }

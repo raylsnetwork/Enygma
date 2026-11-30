@@ -228,8 +228,9 @@ type ClientConfig struct {
 	Auth           Auth    `json:"auth"`
 	GitHubClientID string  `json:"github_client_id,omitzero"`
 	Notice         string  `json:"notice,omitzero"`
-	Heartbeat      float64 `json:"heartbeat,omitzero"` // seconds between the turn holder's heartbeats
-	SignKey        string  `json:"sign_key,omitzero"`  // the public half of the key it signs acceptances with, in hex (Config.SignKey)
+	Heartbeat      float64 `json:"heartbeat,omitzero"`   // seconds between the turn holder's heartbeats
+	SignKey        string  `json:"sign_key,omitzero"`    // the public half of the key it signs acceptances with, in hex (Config.SignKey)
+	DrandRound     uint64  `json:"drand_round,omitzero"` // the drand round each signature names; zero when it signs nothing
 }
 
 // Registration asks to join an open or GitHub phase (POST /v1/register).
@@ -1361,7 +1362,7 @@ func (s *Server) touch(p participant, now time.Time) {
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	s.reply(w, ClientConfig{
 		Auth: s.cfg.Auth, GitHubClientID: s.cfg.GitHubClientID, Notice: s.cfg.Notice,
-		Heartbeat: s.heartbeat().Seconds(), SignKey: s.signKey(),
+		Heartbeat: s.heartbeat().Seconds(), SignKey: s.signKey(), DrandRound: s.signRound,
 	})
 }
 

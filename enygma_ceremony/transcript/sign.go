@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -190,18 +191,23 @@ func Equivocation(key ed25519.PublicKey, phase string, a, b Entry) bool {
 }
 
 // Line is a as the participant's program prints it: one line of JSON, in
-// printable ASCII (asciiJSON).
-func (a Acceptance) Line() string { return asciiJSON(a) }
+// printable ASCII (asciiJSON), its time in UTC, as its signature covers it
+// (Signed): an offset read in that JSON cannot write again is not carried
+// on (the second review, 19).
+func (a Acceptance) Line() (string, error) {
+	a.Entry.At = a.Entry.At.UTC()
+	return asciiJSON(a)
+}
 
 // asciiJSON is v as one line of JSON in printable ASCII, every other rune
 // escaped (\uXXXX): printed through a terminal-safe writer, which drops
 // what a terminal could act on (a joiner, as in an emoji, in a name), it
 // reaches its reader whole, and the signatures in it still check (the
 // remediation review, §4).
-func asciiJSON(v any) string {
+func asciiJSON(v any) (string, error) {
 	j, err := json.Marshal(v)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	var b strings.Builder
 	for _, r := range string(j) {
@@ -215,13 +221,21 @@ func asciiJSON(v any) string {
 			fmt.Fprintf(&b, "\\u%04x", r)
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // Evidence prints a and b, two entries of phase that Equivocation found, as
 // acceptances anyone can check with the key.
 func Evidence(phase string, a, b Entry) string {
-	return Acceptance{Phase: phase, Entry: a}.Line() + "\n" + Acceptance{Phase: phase, Entry: b}.Line()
+	var lines []string
+	for _, e := range []Entry{a, b} {
+		line, err := Acceptance{Phase: phase, Entry: e}.Line()
+		if err != nil {
+			line = fmt.Sprintf("(contribution %d's entry, which JSON cannot write: %v)", e.Index, err)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // The verdicts a Proof carries.
@@ -250,19 +264,29 @@ type Proof struct {
 	// Head is the sha256 the chain checked ends at, given as the head
 	// announced (-head); Length, how many contributions that chain holds;
 	// HeadEntry, for LEFT OUT, the coordinator's signed entry of the
-	// chain's last contribution (none for a chain of none); Source, the
-	// address the chain checked was downloaded from (none for a directory
-	// checked as it stood; for a fetch's equivocation, the record served
-	// came from there, the one the directory held from an earlier fetch).
+	// chain's last contribution (none for a chain of none). Where the chain
+	// was downloaded from is not part of it: an address can carry the
+	// credentials that reach it (the second review, 9).
 	Head      string       `json:"head,omitempty"`
 	Length    int          `json:"length"`
 	HeadEntry *Entry       `json:"head_entry,omitempty"`
-	Source    string       `json:"source,omitempty"`
 	Records   []Acceptance `json:"records"`
 }
 
-// Line is p as one line of JSON, in printable ASCII (asciiJSON).
-func (p Proof) Line() string { return asciiJSON(p) }
+// Line is p as one line of JSON, in printable ASCII (asciiJSON), its
+// records' times in UTC, as Acceptance.Line writes them.
+func (p Proof) Line() (string, error) {
+	p.Records = slices.Clone(p.Records)
+	for i := range p.Records {
+		p.Records[i].Entry.At = p.Records[i].Entry.At.UTC()
+	}
+	if p.HeadEntry != nil {
+		h := *p.HeadEntry
+		h.At = h.At.UTC()
+		p.HeadEntry = &h
+	}
+	return asciiJSON(p)
+}
 
 // ProofError is what finds a Proof: its Error is the verdict, short, and
 // the Proof is printed whole elsewhere.
@@ -274,25 +298,32 @@ type ProofError struct {
 func (e *ProofError) Error() string { return e.msg }
 
 // Equivocated is the ProofError for a and b, two entries of phase that
-// Equivocation found with key; what says which two they are.
+// Equivocation found with key; what says which two they are. Of the same
+// sha256, they are two statements of one contribution, differing in its
+// name, identity, time or the state built on: said so, not as two
+// contributions (the second review, 3).
 func Equivocated(key ed25519.PublicKey, phase string, a, b Entry, what string) *ProofError {
+	signed := "two different contributions"
+	if a.SHA256 == b.SHA256 {
+		signed = fmt.Sprintf("two different records of one contribution, sha256 %s,", a.SHA256)
+	}
 	return &ProofError{
 		Proof: Proof{Verdict: VerdictEquivocation, Key: hex.EncodeToString(key), Phase: phase, Round: a.Round, Index: a.Index,
 			Records: []Acceptance{{Phase: phase, Entry: a}, {Phase: phase, Entry: b}}},
-		msg: fmt.Sprintf("EQUIVOCATION: the coordinator signed two contributions as number %d of this run of the phase, %s", a.Index, what),
+		msg: fmt.Sprintf("EQUIVOCATION: the coordinator signed %s as number %d of this run of the phase, %s", signed, a.Index, what),
 	}
 }
 
 // LeftOut is the ProofError for a, an acceptance signed with key, of a
 // contribution past the end of the chain ending at head, of length
 // contributions, whose last is last (signed with key; nil for a chain of
-// none).
+// none), and which holds no contribution of a's sha256.
 func LeftOut(key ed25519.PublicKey, a Acceptance, head string, length int, last *Entry) *ProofError {
 	return &ProofError{
 		Proof: Proof{Verdict: VerdictLeftOut, Key: hex.EncodeToString(key), Phase: a.Phase, Round: a.Entry.Round, Index: a.Entry.Index,
 			Head: head, Length: length, HeadEntry: last, Records: []Acceptance{a}},
 		msg: fmt.Sprintf("LEFT OUT: the coordinator signed its acceptance of contribution %d, sha256 %s, and the chain announced ends at "+
-			"contribution %d: it accepted a contribution and left it out", a.Entry.Index, a.Entry.SHA256, length),
+			"contribution %d, holding no contribution of that sha256: it accepted a contribution and left it out", a.Entry.Index, a.Entry.SHA256, length),
 	}
 }
 
@@ -318,6 +349,14 @@ func (p Proof) Check(key ed25519.PublicKey) (string, error) {
 			return "", errors.New("EQUIVOCATION takes two records, of two different contributions")
 		}
 		a, b := p.Records[0].Entry, p.Records[1].Entry
+		if a.SHA256 == b.SHA256 {
+			// One contribution, said two ways: conflicting statements of
+			// number Index, not two sets of bytes (the second review, 3).
+			return fmt.Sprintf("PROVEN: the coordinator holding the key %x signed two different records of contribution %d of the run of "+
+				"the phase %q with drand round %d, both of sha256 %s: by %q (%q) at %s on top of %s, and by %q (%q) at %s on top of %s. It made "+
+				"two statements of one contribution: the bytes contributed are the same.", []byte(key), p.Index, p.Phase, p.Round, a.SHA256,
+				a.Participant, a.Identity, a.At.UTC().Format(time.RFC3339Nano), a.Prev, b.Participant, b.Identity, b.At.UTC().Format(time.RFC3339Nano), b.Prev), nil
+		}
 		return fmt.Sprintf("PROVEN: the coordinator holding the key %x signed two different contributions as number %d of the run of "+
 			"the phase %q with drand round %d: sha256 %s by %q at %s, and sha256 %s by %q at %s.", []byte(key), p.Index, p.Phase, p.Round,
 			a.SHA256, a.Participant, a.At.UTC().Format(time.RFC3339Nano), b.SHA256, b.Participant, b.At.UTC().Format(time.RFC3339Nano)), nil
@@ -341,9 +380,19 @@ func (p Proof) Check(key ed25519.PublicKey) (string, error) {
 			if err := h.CheckSig(key, p.Phase); err != nil {
 				return "", fmt.Errorf("the head's entry: %w", err)
 			}
+			if a.SHA256 == h.SHA256 {
+				// Its bytes are the head's: in the chain, under another
+				// number (the second review, 3).
+				return "", fmt.Errorf("the record's contribution, sha256 %s, is the head's, contribution %d: it is in the chain ending at the "+
+					"head, under another number. This is no LEFT OUT: the coordinator signed two numbers for one contribution", a.SHA256, p.Length)
+			}
+			// Signed, the two records say the chain ending at the head has no
+			// contribution numbered Index; whether it holds these bytes
+			// under another number only the chain itself shows.
 			return accepted + fmt.Sprintf(", and signed contribution %d of the same run as sha256 %s. If that is the head announced for this "+
-				"run, the chain announced ends at contribution %d, before it: the coordinator accepted this contribution and left it out. "+
-				"Compare the head with the announcement.", p.Length, p.Head, p.Length), nil
+				"run, the chain announced ends at contribution %d: it holds no contribution %d, though the coordinator accepted one. "+
+				"Whether it holds sha256 %s under another number, this evidence does not show. %s. Compare the head with the announcement.",
+				p.Length, p.Head, p.Length, p.Index, a.SHA256, checkAtHead), nil
 		case a.Index != 1:
 			// Nothing signed says the head is the start: a stated length of
 			// none beside a genuine acceptance and the true head would pass.

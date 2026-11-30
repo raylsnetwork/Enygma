@@ -91,7 +91,7 @@ func TestSignedAcceptance(t *testing.T) {
 		cancel()
 		srv.Close()
 		switch {
-		case c.want == "" && (err != nil || !res.Confirmed || !strings.Contains(out.String(), transcript.Acceptance{Phase: cmp.Or(c.phase, phase), Entry: *c.entry}.Line())):
+		case c.want == "" && (err != nil || !res.Confirmed || !strings.Contains(out.String(), lineOf(t, transcript.Acceptance{Phase: cmp.Or(c.phase, phase), Entry: *c.entry}))):
 			t.Errorf("%s: %v, confirmed %v\n%s", c.what, err, res.Confirmed, out.String())
 		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
 			t.Errorf("%s: %v, want an error saying %q\n%s", c.what, err, c.want, out.String())
@@ -109,3 +109,74 @@ func TestSignedAcceptance(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// lineOf is v's Line, or a failed test.
+func lineOf(t testing.TB, v interface{ Line() (string, error) }) string {
+	t.Helper()
+	line, err := v.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+// TestSignedAcceptanceRound (the second review, H2 and C12): given the round
+// announced, the program refuses a coordinator signing for another before
+// anything is sent, and an acceptance of another run of the phase.
+func TestSignedAcceptanceRound(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, mine := strings.Repeat("00", 32), strings.Repeat("11", 32)
+	phase := transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8})
+	signed := func(round uint64) *transcript.Entry {
+		e := transcript.Sign(key, phase, transcript.Entry{Index: 1, Participant: "alice", Identity: "open:a", SHA256: mine, Prev: start,
+			At: time.Unix(1, 0).UTC(), Round: round})
+		return &e
+	}
+	for _, c := range []struct {
+		what        string
+		configRound uint64
+		entry       *transcript.Entry
+		want        string // in the error; "" for none
+	}{
+		{"of the round announced", 7, signed(7), ""},
+		{"from a coordinator signing for another round", 8, signed(8), "signs for drand round 8, not 7, the round announced"},
+		{"an acceptance of another round", 7, signed(8), "signed for drand round 8, not 7, the round announced"},
+		{"from a coordinator not saying its round", 0, signed(7), "does not say which drand round it signs for"},
+	} {
+		var registered atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/config":
+				_ = json.NewEncoder(w).Encode(coordinator.ClientConfig{Auth: coordinator.AuthOpen, SignKey: hex.EncodeToString(pub), DrandRound: c.configRound})
+			case "/v1/register":
+				registered.Store(true)
+				_, _ = w.Write([]byte(`{"token":"t"}`))
+			case "/v1/turn":
+				_ = json.NewEncoder(w).Encode(coordinator.Reply{Status: coordinator.Done, Index: 1, SHA256: mine, Phase: phase, Entry: c.entry})
+			case "/v1/transcript":
+				_ = json.NewEncoder(w).Encode(transcript.Transcript{Start: start, Contributions: []transcript.Entry{*c.entry}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		var out bytes.Buffer
+		cl := &Client{URL: srv.URL, Out: &out, HTTP: srv.Client(), Patience: 50 * time.Millisecond, Mine: mine, SignKey: pub, Round: 7,
+			pause: func(ctx context.Context, d time.Duration) error { return ctx.Err() }}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		res, err := cl.Run(ctx)
+		cancel()
+		srv.Close()
+		switch {
+		case c.want == "" && (err != nil || !res.Confirmed):
+			t.Errorf("%s: %v, confirmed %v\n%s", c.what, err, res.Confirmed, out.String())
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: %v, want an error saying %q\n%s", c.what, err, c.want, out.String())
+		case c.configRound != 7 && registered.Load():
+			t.Errorf("%s: registered with it", c.what)
+		}
+	}
+}

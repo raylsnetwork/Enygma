@@ -361,15 +361,17 @@ func TestCloseAdvice(t *testing.T) {
 	}
 }
 
-// TestPublicAddress: evidence names the address it was downloaded from
-// without the credentials it may carry (the remediation review, §4).
+// TestPublicAddress: verify names the address it downloads from by its
+// scheme, host and port alone: credentials, a path or a query can be what
+// reaches the host (the remediation review, §4; the second review, 9).
 func TestPublicAddress(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://bot:token@mirror.example/phase1": "https://mirror.example/phase1",
-		"https://bot@mirror.example/phase1":       "https://mirror.example/phase1",
-		"https://mirror.example/phase1":           "https://mirror.example/phase1",
-		"bot:token@mirror.example/phase1":         "mirror.example/phase1",
-		"":                                        "",
+		"https://bot:token@mirror.example/phase1":        "https://mirror.example",
+		"https://bot@mirror.example/phase1":              "https://mirror.example",
+		"https://mirror.example/phase1?token=t#fragment": "https://mirror.example",
+		"https://mirror.example:8443/secret-path/":       "https://mirror.example:8443",
+		"bot:token@mirror.example/phase1":                "the address given",
+		"":                                               "the address given",
 	} {
 		if got := publicAddress(in); got != want {
 			t.Errorf("publicAddress(%q) = %q, want %q", in, got, want)

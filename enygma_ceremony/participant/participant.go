@@ -157,6 +157,12 @@ type Client struct {
 	// it is refused before any randomness is drawn (audit H1). Nil checks
 	// nothing, and the program prints what it contributes to, to compare.
 	SRS *[32]byte
+	// Round, when not zero, is the drand round announced for the phase: a
+	// coordinator signing for another round is refused before anything is
+	// uploaded, and an acceptance of another is not taken, as it is of
+	// another run of the phase (ADR 0009; the second review, H2 and C12).
+	// Zero checks nothing, and the program prints the round to compare.
+	Round uint64
 
 	cfg         coordinator.ClientConfig
 	made        []made                                     // every contribution this run made, uploaded or not
@@ -222,6 +228,15 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		}
 		return Result{}, fmt.Errorf("the coordinator %s, not with %s, the key announced, which this program was built for: "+
 			"is it the coordinator announced? Stopping, with nothing sent (ADR 0009)", signs, want)
+	}
+	if c.Round != 0 && c.cfg.DrandRound == 0 {
+		return Result{}, fmt.Errorf("the coordinator does not say which drand round it signs for (a build from before it said so), so this "+
+			"program cannot hold it to %d, the round announced: run it without -drand, and compare the round it prints with the announcement. "+
+			"Stopping, with nothing sent", c.Round)
+	}
+	if c.Round != 0 && c.cfg.DrandRound != c.Round {
+		return Result{}, fmt.Errorf("the coordinator signs for drand round %d, not %d, the round announced: it runs another run of the phase "+
+			"than the one announced. Stopping, with nothing sent (ADR 0009)", c.cfg.DrandRound, c.Round)
 	}
 	// A GitHub phase's notice comes after the sign-in, never beside its
 	// code, where a second code would look like the program's own (audit
@@ -428,7 +443,7 @@ func HTTPClient() *http.Client {
 	return &http.Client{
 		Transport: plainErrors{t},
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-			return fmt.Errorf("%w to %s", errRedirected, req.URL.Redacted())
+			return fmt.Errorf("%w to %s://%s", errRedirected, req.URL.Scheme, req.URL.Host)
 		},
 	}
 }
@@ -874,6 +889,10 @@ func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *
 		// Signed for another phase than the one contributed to, it would
 		// prove nothing of this one.
 		err = errors.New("it names another phase than the one you contributed to")
+	case c.Round != 0 && e.Round != c.Round:
+		// Of another run of the phase, it proves nothing of the one
+		// announced.
+		err = fmt.Errorf("it is signed for drand round %d, not %d, the round announced", e.Round, c.Round)
 	default:
 		err = e.CheckSig(c.SignKey, r.Phase)
 	}
@@ -881,7 +900,11 @@ func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *
 		return fmt.Errorf("the coordinator's acceptance does not stand (%v): take your contribution as not accepted, "+
 			"publish its sha256 %x all the same, and tell the organizers", err, hash)
 	}
-	line := transcript.Acceptance{Phase: r.Phase, Entry: *r.Entry}.Line()
+	line, err := transcript.Acceptance{Phase: r.Phase, Entry: *r.Entry}.Line()
+	if err != nil {
+		return fmt.Errorf("the coordinator's acceptance cannot be written out (%v): take your contribution as not accepted, "+
+			"publish its sha256 %x all the same, and tell the organizers", err, hash)
+	}
 	if phase == "" {
 		// An earlier run's contribution: this run downloaded no state of
 		// the phase to check the one it names against.
