@@ -6,19 +6,15 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"enygma_ceremony/ceremony"
-	"enygma_ceremony/internal/durable"
+	"enygma_ceremony/coordinator"
 	"enygma_ceremony/internal/termsafe"
 )
 
@@ -178,215 +174,6 @@ func provenance(i ceremony.Info) string {
 	return b.String()
 }
 
-// contributeByHand contributes to the file at in, writing out:
-// ceremony.Contribute, but for a test that replaces in as it is read.
-var contributeByHand = ceremony.Contribute
-
-// contribute adds this machine's randomness to a state handed over by hand.
-func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
-	in := fs.String("in", "", "the latest state, as the coordinator hands it to you")
-	out := fs.String("out", "", "where to write your contribution (must not exist)")
-	prev := fs.String("prev", "", "the sha256 the state handed to you must have, such as the latest one a copy of the transcript you checked ends at: any other is refused")
-	srsPin := fs.String("srs-sha256", "", "a Phase 2: the sha256 of the SRS announced for it; a state that is not a Phase 2 on that SRS is refused before any randomness is drawn")
-	return func(args []string, w io.Writer) error {
-		if *in == "" || *out == "" || len(args) != 0 {
-			return fmt.Errorf("%w: contribute takes -in and -out", errUsage)
-		}
-		if err := emptyGiven(fs, "prev", "srs-sha256"); err != nil {
-			return err
-		}
-		want, err := sha256List(*prev)
-		if err != nil || len(want) > 1 {
-			return fmt.Errorf("%w: -prev is one sha256", errUsage)
-		}
-		wantSRS, err := sha256List(*srsPin)
-		if err != nil || len(wantSRS) > 1 {
-			return fmt.Errorf("%w: -srs-sha256 is one sha256", errUsage)
-		}
-		if err := mustBeNew(*out); err != nil {
-			return err
-		}
-		// What the state is, before the minutes a contribution takes, to
-		// compare with the announcement (audit H1), and refused on its pins
-		// at once, before anything is copied.
-		f, err := os.Open(*in)
-		if err != nil {
-			return err
-		}
-		st, err := f.Stat()
-		var info ceremony.Info
-		if err == nil {
-			info, err = ceremony.Describe(f, st.Size())
-		}
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", *in, err)
-		}
-		if len(wantSRS) == 1 && (info.Kind != ceremony.KindPhase2 || info.SRS != wantSRS[0]) {
-			return fmt.Errorf("%s is %s, not a Phase 2 on the SRS of sha256 %x given (-srs-sha256): not contributing", *in, describe(info), wantSRS[0])
-		}
-		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
-		if len(want) == 1 && info.Hash != want[0] {
-			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): not contributing", *in, info.Hash, want[0])
-		}
-		// Then copied where only this program writes, beside -out, and
-		// contributed to there, the copy holding the sha256 described: a
-		// file replaced meanwhile changes nothing. The contribution, made
-		// there too, appears at -out only once every check has passed (the
-		// second review, 10).
-		work, err := contributionWork(filepath.Dir(*out))
-		if err != nil {
-			return err
-		}
-		keep := false // a contribution checked that could not be put at -out: kept, and said where
-		defer func() {
-			if !keep {
-				_ = os.RemoveAll(work) // the copy, and a contribution not published
-			}
-		}()
-		state, made := filepath.Join(work, "in"), filepath.Join(work, "out")
-		copied, err := copyFile(*in, state, 0o600)
-		if err != nil {
-			return fmt.Errorf("%s: %w", *in, err)
-		}
-		if copied != info.Hash {
-			return fmt.Errorf("%s changed after it was described: it had sha256 %x as described, and %x copied: not contributing", *in, info.Hash, copied)
-		}
-		fmt.Fprintln(w, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
-		r, err := contributeByHand(state, made)
-		if err != nil {
-			return err
-		}
-		// The input's sha256 is that of the bytes contributed to (audit M3):
-		// a decoy handed over by hand is found here, not after the fact.
-		if len(want) == 1 && r.In != want[0] {
-			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): nothing to publish", *in, r.In, want[0])
-		}
-		// And they are the bytes described above, and checked against
-		// -srs-sha256: the copy changed meanwhile is found here.
-		if r.In != info.Hash {
-			return fmt.Errorf("%s changed while it was contributed to: it had sha256 %x as described, and %x contributed to: nothing to publish",
-				*in, info.Hash, r.In)
-		}
-		// If hard links are unavailable, copy beside -out, verify and sync
-		// the copy, then rename it only if -out is still unused. A crash
-		// during copying leaves the checked original and no partial -out.
-		if err := link(made, *out); err != nil {
-			// The original is the recovery copy if the destination volume
-			// cannot publish, or power is lost during the copy.
-			if syncErr := errors.Join(durable.SyncDir(work), durable.SyncDir(filepath.Dir(work))); syncErr != nil {
-				fmt.Fprintf(w, "WARNING: the private work directory %s could not be synced (%v); a crash may lose the recovery copy.\n", work, syncErr)
-			}
-			if !errors.Is(err, os.ErrExist) {
-				err = publishCopy(made, *out, r.Hash)
-			}
-			if err != nil {
-				keep = true
-				return fmt.Errorf("writing %s: %w: work file %s, expected contribution sha256 %x: verify it before handing it over; keep %s until the handoff is verified", *out, err, made, r.Hash, work)
-			}
-		}
-		// In place: a directory that will not sync (some shares) is said,
-		// and the receipt printed all the same.
-		if err := syncOut(filepath.Dir(*out)); err != nil {
-			keep = true
-			fmt.Fprintf(w, "WARNING: %s is written, but its directory could not be synced (%v): it may not last a crash. The checked original is kept at %s; verify the handoff before removing %s.\n", *out, err, made, work)
-		}
-		fmt.Fprintf(w, "Wrote %s to %s\n", describe(r.Info), *out)
-		fmt.Fprint(w, provenance(r.Info))
-		fmt.Fprintf(w, "  on top of sha256 %x\n", r.In)
-		fmt.Fprintf(w, "  your contribution sha256 %x  <- publish this yourself, where the coordinator has no say\n", r.Hash)
-		fmt.Fprint(w, checkAdvice(r.Hash, r.Kind, nil))
-		return nil
-	}
-}
-
-// contributionWork keeps the checked original beside the output when the
-// volume supports private directories, otherwise in local temporary storage.
-func contributionWork(parent string) (string, error) {
-	dir, err := privateTemp(parent, ".contribute-")
-	if errors.Is(err, errors.ErrUnsupported) {
-		return privateTemp(os.TempDir(), ".contribute-")
-	}
-	return dir, err
-}
-
-// publishCopy makes a complete copy beside out. Only a no-replace rename
-// can make it visible at out, even on a volume that has no hard links.
-func publishCopy(from, out string, want [32]byte) error {
-	temp := filepath.Join(filepath.Dir(out), ".contribute-publish-"+rand.Text())
-	got, err := copyFile(from, temp, 0o644)
-	if err != nil {
-		return err
-	}
-	if got != want {
-		err = fmt.Errorf("the copy has sha256 %x, not the contribution's", got)
-	} else if err = renameContribution(temp, out); err == nil {
-		return nil
-	}
-	return errors.Join(err, os.Remove(temp))
-}
-
-// These operations are replaced by tests of failures at each publication step.
-var (
-	link               = linkContribution
-	renameContribution = durable.RenameNew
-	syncOut            = durable.SyncDir
-)
-
-// copyFile copies the file at from to a new file at to, of mode perm,
-// synced, and returns the sha256 of what it copied. A copy that fails is
-// removed: no part of it is left at to.
-func copyFile(from, to string, perm os.FileMode) ([32]byte, error) {
-	src, err := os.Open(from)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	defer src.Close()
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(dst, h), src)
-	if err == nil && perm&0o044 == 0o044 {
-		err = durable.Readable(dst) // perm, whatever the umask (audit I19)
-	}
-	if err == nil {
-		err = dst.Sync()
-	}
-	if err = errors.Join(err, dst.Close()); err != nil {
-		return [32]byte{}, errors.Join(err, os.Remove(to))
-	}
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	return sum, nil
-}
-
-// phase1New writes the start of Phase 1.
-func phase1New(fs *flag.FlagSet) func([]string, io.Writer) error {
-	size := fs.Uint64("size", 0, "domain size: a power of two from 2 to 2^28 (268435456), at least the largest circuit's constraint count")
-	out := fs.String("out", "", "where to write the start (must not exist)")
-	return func(args []string, w io.Writer) error {
-		if *size == 0 || *out == "" || len(args) != 0 {
-			return fmt.Errorf("%w: phase1-new takes -size and -out", errUsage)
-		}
-		if err := durable.MkdirAll(filepath.Dir(*out)); err != nil { // p1/state-0, with p1 not made yet (audit I19)
-			return err
-		}
-		r, err := ceremony.NewPhase1(*out, *size)
-		if err != nil {
-			return err
-		}
-		if err := durable.SyncDir(filepath.Dir(*out)); err != nil { // the start announced keeps its name
-			return err
-		}
-		fmt.Fprintf(w, "Wrote %s to %s\n  sha256 %x\n", describe(r.Info), *out, r.Hash)
-		return nil
-	}
-}
-
 // check verifies one contribution.
 func check(fs *flag.FlagSet) func([]string, io.Writer) error {
 	prev := fs.String("prev", "", "the state contributed to")
@@ -401,254 +188,6 @@ func check(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// One step, not a transcript: prev itself, and how it was reached, are
 		// not checked here (audit R-034); verify checks a phase from its start.
 		fmt.Fprintf(w, "OK: %s is a valid step from %s (%s itself not checked: verify checks a whole phase)\n", *next, *prev, *prev)
-		return nil
-	}
-}
-
-// phase1Seal replays Phase 1 and writes the SRS, and beside it a record of
-// what it sealed (<out>.json).
-func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
-	rehearsal := fs.Bool("rehearsal", false, "a rehearsal: take a beacon nothing checks (-unverified-beacon), no -include, or the contributions as files; the SRS is fit for a rehearsal only")
-	chain := chainFlags(fs, rehearsal)
-	beacon := beaconFlags(fs, rehearsal)
-	out := fs.String("out", "", "where to write the SRS (must not exist; the record goes to <out>.json)")
-	return func(args []string, w io.Writer) error {
-		if *out == "" {
-			return fmt.Errorf("%w: phase1-seal takes -transcript, -head, -include, the beacon (-drand with -close-at) and -out "+
-				"(a rehearsal, -rehearsal: the contributions as files, no -include, -unverified-beacon)", errUsage)
-		}
-		if err := emptyGiven(fs, "head", "include", "close-at"); err != nil {
-			return err
-		}
-		if err := beacon.usage(); err != nil {
-			return err
-		}
-		if _, _, _, err := chain.usage(args); err != nil {
-			return err
-		}
-		if err := mustBeNew(*out, *out+".json"); err != nil { // before the hours a seal can take (audit I8)
-			return err
-		}
-		c, err := chain.read(args, w)
-		if err != nil {
-			return err
-		}
-		b, rec, err := beacon.read(w, c)
-		if err != nil {
-			return err
-		}
-		if err := outputDir(filepath.Dir(*out)); err != nil { // after the chain and the beacon are checked, before the replay
-			return err
-		}
-		r, err := ceremony.SealPhase1(*out, b, c.sealed())
-		if err != nil {
-			return err
-		}
-		if err := durable.SyncDir(filepath.Dir(*out)); err != nil { // the SRS's name, as well as its bytes
-			return fmt.Errorf("the SRS is in place, but: %w (remove it before sealing again)", err)
-		}
-		record := sealRecord{Kind: "srs", Head: c.head, Contributions: len(c.paths), Beacon: rec, SRS: hex.EncodeToString(r.Hash[:]), Included: c.included(), Rehearsal: *rehearsal}
-		if err := writeRecord(*out+".json", record); errors.Is(err, errRecordUnsynced) {
-			return fmt.Errorf("%w (remove the seal's outputs before sealing again)", err)
-		} else if err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "Wrote %s to %s\n  %s\n  sha256 %x: announce it, for every Phase 2 to start from\n  and its record to %s.json\n",
-			describe(r.Info), *out, sealedFrom(*r.Phase1), r.Hash, *out)
-		return nil
-	}
-}
-
-// phase2New writes the start of a protocol's Phase 2.
-func phase2New(fs *flag.FlagSet) func([]string, io.Writer) error {
-	name := fs.String("ceremony", "", "the ceremony's name, e.g. enygma_retail_payments")
-	srsIn := srsFlags(fs, false)
-	r1cs, circuitsIn := circuitsFlags(fs)
-	out := fs.String("out", "", "where to write the start (must not exist)")
-	return func(args []string, w io.Writer) error {
-		if *name == "" || !srsIn.given() || *r1cs == "" || *out == "" || len(args) != 0 {
-			return fmt.Errorf("%w: phase2-new takes -ceremony, -srs with -srs-sha256, -r1cs and -out", errUsage)
-		}
-		circuits, err := circuitsIn(w)
-		if err != nil {
-			return err
-		}
-		srs, _, err := srsIn.read(w)
-		if err != nil {
-			return err
-		}
-		if err := durable.MkdirAll(filepath.Dir(*out)); err != nil {
-			return err
-		}
-		r, err := ceremony.NewPhase2(*out, *name, srs, circuits)
-		if err != nil {
-			return err
-		}
-		if err := durable.SyncDir(filepath.Dir(*out)); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "Wrote %s to %s\n  sha256 %x: announce it, with the SRS's and each circuit's\n", describe(r.Info), *out, r.Hash)
-		return nil
-	}
-}
-
-// writeKeyRecord persists the staging bundle's last file before it can be published.
-var writeKeyRecord = writeRecord
-
-// phase2Seal replays a protocol's Phase 2 and writes its keys, and a record
-// of what it sealed (ceremony-seal.json in the keys directory).
-func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
-	name := fs.String("ceremony", "", "the ceremony's name, as phase2-new was given it")
-	srsIn := srsFlags(fs, true)
-	r1cs, circuitsIn := circuitsFlags(fs)
-	chain := chainFlags(fs, srsIn.rehearsal)
-	srsIn.unsigned = chain.unsigned
-	srsIn.keyIn = chain.keyIn // -phase1's reseal checks Phase 1's signatures with -key, as the seal does Phase 2's
-	beacon := beaconFlags(fs, srsIn.rehearsal)
-	keys := fs.String("keys", "", "a new directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key, "+
-		"with their record: they appear in it together")
-	return func(args []string, w io.Writer) (err error) {
-		if *name == "" || !srsIn.given() || *r1cs == "" || *keys == "" {
-			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 (or -phase1 with -phase1-head, -phase1-drand and -phase1-close-at), -r1cs, "+
-				"-transcript, -head, -include, the beacon (-drand with -close-at) and -keys (a rehearsal, -rehearsal: the contributions as files, no -include, "+
-				"-unverified-beacon)", errUsage)
-		}
-		if err := emptyGiven(fs, "head", "include", "srs-sha256", "phase1-head", "close-at", "phase1-close-at"); err != nil {
-			return err
-		}
-		if err := beacon.usage(); err != nil {
-			return err
-		}
-		if err := srsIn.checkFlags(fs); err != nil {
-			return err
-		}
-		// Before -phase1's reseal of Phase 1, which can take hours.
-		if _, _, _, err := chain.usage(args); err != nil {
-			return err
-		}
-		circuits, err := circuitsIn(w)
-		if err != nil {
-			return err
-		}
-		// Every output, before the SRS (-phase1 reseals Phase 1) and the
-		// replay (audit I8): -keys a new directory, and no two outputs
-		// landing on one another.
-		if err := keysCollide(circuits); err != nil {
-			return err
-		}
-		// -keys as one path for everything below, the directory above it
-		// included: a link before a ".." would otherwise put them apart.
-		keysPath := filepath.Clean(*keys)
-		if err := mustBeNew(keysPath); err != nil {
-			return fmt.Errorf("-keys is a new directory, which the keys and their record appear in together: %w", err)
-		}
-		// Before reading the SRS, which with -phase1 reseals Phase 1, and
-		// the replay; the SRS is checked before the chain or the beacon, so
-		// a wrong one is refused before either is fetched. The chain's own
-		// checks (its signatures, -include among its files) come after the
-		// SRS, and so after a -phase1 reseal; its flags were checked above.
-		parent := filepath.Dir(keysPath)
-		if err := outputDir(parent); err != nil {
-			return err
-		}
-		// The keys and their record are written into a new directory
-		// beside -keys, made now, before the hours below, and it renamed to
-		// -keys once whole: a deployment, or a crash, sees every key with
-		// its record, or none (audit I8, I19; the remediation review, other
-		// table).
-		partial, err := privateTemp(parent, "."+filepath.Base(keysPath)+".partial-")
-		if err != nil {
-			return err
-		}
-		// Removed, whole, on any failure before the seal is complete:
-		// nothing was put in -keys, whatever the error says of the
-		// directory it was written in. A complete seal is kept.
-		kept := false
-		defer func() {
-			if !kept {
-				if rerr := os.RemoveAll(partial); rerr != nil {
-					err = errors.Join(err, fmt.Errorf("removing %s, an unfinished seal: %w (delete it)", partial, rerr))
-				}
-			}
-		}()
-		discarded := func(err error) error {
-			return fmt.Errorf("nothing was put in -keys: the seal, written beside it, is not complete (%w)", err)
-		}
-		// Readable by the operator alone while it is written: a mirror of
-		// the directory above sees no key without its record (the second
-		// review, 16). Published whole, below, once the record is in it.
-		// Its name in the directory above on disk now, before the hours
-		// below: a complete seal kept in it (should its rename fail) lasts.
-		if err := durable.SyncDir(parent); err != nil {
-			return discarded(err)
-		}
-		srs, _, err := srsIn.read(w)
-		if err != nil {
-			return err
-		}
-		c, err := chain.read(args, w)
-		if err != nil {
-			return err
-		}
-		b, rec, err := beacon.read(w, c)
-		if err != nil {
-			return err
-		}
-		// SealPhase2 returns the keys it sealed with what failed after every
-		// one was in place (a sync, a name to remove): the seal is then
-		// complete once its record is, and kept, not removed.
-		sealed, sealErr := ceremony.SealPhase2(partial, *name, srs, circuits, b.Value, c.sealed())
-		if sealErr != nil && len(sealed.Keys) != len(circuits) {
-			return discarded(sealErr)
-		}
-		phase1 := sealed.Phase1
-		// The SRS's sha256 and provenance are those of the bytes the seal
-		// read: it refuses any file but the one pinned.
-		record := sealRecord{Kind: "keys", Ceremony: *name, Head: c.head, Contributions: len(c.paths), Beacon: rec, Included: c.included(), Rehearsal: *srsIn.rehearsal,
-			SRS: hex.EncodeToString(srs.SHA256[:]), Phase1: &phase1Record{
-				Head: hex.EncodeToString(phase1.Head[:]), Contributions: phase1.Contributions,
-				DrandRound: phase1.Beacon.DrandRound, CloseAt: phase1.Beacon.CloseAt, Unverified: phase1.Beacon.DrandRound == 0,
-			}}
-		// The record is made from what the seal read and wrote, in hand,
-		// not from reading the keys back after they are in place (audit I8).
-		for i, ci := range circuits {
-			k := sealed.Keys[i]
-			record.Circuits = append(record.Circuits, circuitRecord{Name: ci.Name, PK: ci.PK, VK: ci.VK,
-				R1CS: hex.EncodeToString(k.R1CS[:]), PKHash: hex.EncodeToString(k.PK[:]), VKHash: hex.EncodeToString(k.VK[:])})
-		}
-		rerr := writeKeyRecord(filepath.Join(partial, phase2SealFile), record)
-		if rerr != nil && !errors.Is(rerr, errRecordInPlace) {
-			return discarded(errors.Join(sealErr, rerr))
-		}
-		// The seal is complete: kept from here on, for the operator to move
-		// into place should anything below fail.
-		kept = true
-		// A failed sync can leave a record that is visible now but absent
-		// after restart. Keep the complete working copy private in that case.
-		if err := errors.Join(sealErr, rerr); err != nil {
-			return fmt.Errorf("the seal is complete in %s but remains private: %w: check the retained keys and record, and ensure they are durably stored before making them readable", partial, err)
-		}
-		// The record is durable. A service account may read all keys now.
-		if err := publishTree(partial); err != nil {
-			return fmt.Errorf("the seal is complete in %s, but could not be made readable by all (%w): grant read and directory traversal as described in the README, then move it to -keys whole, with nothing at -keys then", partial, err)
-		}
-		const move = "check it (and delete any file the error names as left over), then move it to -keys whole, with nothing at -keys then"
-		// A failed directory rename leaves the complete bundle for recovery.
-		if err := renameKeys(partial, keysPath); err != nil {
-			return fmt.Errorf("the seal is complete in %s, but could not be renamed to -keys (%w): %s", partial, err, move)
-		}
-		if err := durable.SyncDir(parent); err != nil {
-			return fmt.Errorf("the seal is complete in %s, but its name in the directory above may not be on disk yet: %w "+
-				"(sync, then check it is there)", keysPath, err)
-		}
-		fmt.Fprintf(w, "Wrote, from %d contributions, into %s, together:\n", len(c.paths), keysPath)
-		for _, ci := range circuits {
-			fmt.Fprintf(w, "  %-24s %s  %s\n", ci.Name, ci.PK, ci.VK)
-		}
-		fmt.Fprintf(w, "and their record, %s.\n", filepath.Join(keysPath, phase2SealFile))
-		if !*srsIn.rehearsal {
-			fmt.Fprintln(w, "Before deploying them, check them with verify-keys against both seals' approved records.")
-		}
 		return nil
 	}
 }
@@ -682,4 +221,28 @@ func describe(i ceremony.Info) string {
 		return fmt.Sprintf("the SRS for circuits of up to %d constraints, sealed from %d contributions", i.N, i.Index)
 	}
 	return i.Kind.String()
+}
+
+// versionCmd prints the commit this program was built from.
+func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
+	return func(args []string, w io.Writer) error {
+		if len(args) != 0 {
+			return fmt.Errorf("%w: version takes no arguments", errUsage)
+		}
+		v := coordinator.Version()
+		if v == "" {
+			v = "unknown: no commit stamped (go run, -buildvcs=false, or outside a git clone)"
+		}
+		fmt.Fprintf(w, "ceremony, commit %s\n", v)
+		if defaultURL != "" {
+			fmt.Fprintf(w, "built for the coordinator at %s\n", defaultURL)
+		}
+		if defaultGitHubApp != "" {
+			fmt.Fprintf(w, "built for the GitHub app %s\n", defaultGitHubApp)
+		}
+		if defaultSignKey != "" {
+			fmt.Fprintf(w, "built for the signing key %s\n", defaultSignKey)
+		}
+		return nil
+	}
 }

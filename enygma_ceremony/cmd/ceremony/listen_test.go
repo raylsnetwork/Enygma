@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -175,5 +176,25 @@ func TestSourcesOfIPv6(t *testing.T) {
 	l.open[a[1]] = maxPerNetwork6
 	if full, _ := l.full(c); full != a[1] {
 		t.Fatalf("a /48 holding %d: full = %v, want it", maxPerNetwork6, full)
+	}
+}
+
+// TestIPv4NetworksWrittenAsIPv6: an IPv4 network written as IPv6 (a
+// ::ffff: prefix) is the IPv4 network, as addresses are compared unmapped.
+func TestIPv4NetworksWrittenAsIPv6(t *testing.T) {
+	got, err := parseProxies("::ffff:192.0.2.0/120, ::ffff:198.51.100.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.7/32")}; !slices.Equal(got, want) {
+		t.Fatalf("parsed %v, want %v", got, want)
+	}
+	if got, err := parseProxies("::ffff:192.0.2.0/24"); err == nil {
+		t.Fatalf("an IPv4 network written as IPv6, wider than /96: %v, want it refused", got)
+	}
+	for _, every := range []string{"::ffff:0:0/96", "0.0.0.0/0", "::/0"} {
+		if got, err := parseProxies(every); err == nil {
+			t.Errorf("%s, every address: %v, want it refused", every, got)
+		}
 	}
 }

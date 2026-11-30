@@ -1,11 +1,17 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/netutil"
 )
 
 // maxPerSource bounds the connections one source (an IPv4 address, or an
@@ -139,4 +145,98 @@ type countedConn struct {
 func (c *countedConn) Close() error {
 	c.once.Do(c.done)
 	return c.Conn.Close()
+}
+
+// parseProxies reads -trusted-proxy: addresses or CIDRs, comma-separated.
+func parseProxies(s string) ([]netip.Prefix, error) {
+	var proxies []netip.Prefix
+	for _, item := range strings.Split(s, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(item); err == nil {
+			if p.Addr().Is4In6() {
+				// Addresses are compared unmapped (Server.from): an IPv4
+				// network written as IPv6 is the IPv4 network, and one
+				// wider than ::ffff:0:0/96 is no IPv4 network at all.
+				if p.Bits() < 96 {
+					return nil, fmt.Errorf("%q: an IPv4 network written as IPv6 is ::ffff:a.b.c.d/96 or longer", item)
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			if p.Bits() == 0 {
+				return nil, fmt.Errorf("%q is every address", item)
+			}
+			proxies = append(proxies, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an address or a CIDR", item)
+		}
+		proxies = append(proxies, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+	}
+	return proxies, nil
+}
+
+// strictTransport tells browsers to come back over HTTPS only (audit
+// R-024): after one visit, a plain-http link or a typed host name can no
+// longer be served a hostile page by someone in between.
+func strictTransport(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// maxConnections bounds the connections a coordinator holds open at once
+// (audit R-011): past it, new ones wait to be accepted, rather than each
+// taking memory and a file of its own without end.
+const maxConnections = 4096
+
+// serve serves s on its address, over TLS when tls is set (from certFile and
+// keyFile, or s.TLSConfig), holding at most maxConnections at once, and from
+// one source at most what sources lets through.
+func serve(s *http.Server, tls bool, certFile, keyFile string, sources func(net.Listener) net.Listener) error {
+	ln, err := net.Listen("tcp", s.Addr)
+	if err != nil {
+		return err
+	}
+	ln = netutil.LimitListener(sources(ln), maxConnections)
+	if tls {
+		return s.ServeTLS(ln, certFile, keyFile)
+	}
+	return s.Serve(ln)
+}
+
+// toHTTPS sends a plain-http request to the same address over HTTPS.
+func toHTTPS(w http.ResponseWriter, r *http.Request) {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusMovedPermanently)
+}
+
+// readDenyFile reads -deny-file: one address or CIDR a line; blank lines,
+// and what follows a #, are left out.
+func readDenyFile(path string) ([]netip.Prefix, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var items []string
+	for i, line := range strings.Split(string(data), "\n") {
+		line, _, _ = strings.Cut(line, "#") // a line left empty is one parseProxies passes over
+		if strings.Contains(line, ",") {
+			return nil, fmt.Errorf("%s:%d: one address or CIDR a line", path, i+1)
+		}
+		items = append(items, strings.TrimSpace(line))
+	}
+	networks, err := parseProxies(strings.Join(items, ","))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return networks, nil
 }

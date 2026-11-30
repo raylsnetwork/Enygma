@@ -1,15 +1,12 @@
 package main
 
 import (
-	"crypto/ed25519"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"enygma_ceremony/ceremony"
@@ -17,25 +14,6 @@ import (
 	"enygma_ceremony/drand"
 	"enygma_ceremony/transcript"
 )
-
-// signFlags are verify's -key and -drand for an entry e signed with key, for
-// its round, or the explicit unsigned mode.
-func signFlags(e transcript.Entry, key ed25519.PrivateKey) string {
-	if e.Round == 0 {
-		return " -unsigned"
-	}
-	return fmt.Sprintf(" -key %x -drand %d", []byte(key.Public().(ed25519.PublicKey)), e.Round)
-}
-
-// sealKeyFlag is a seal's -key for a phase signed with key, or -unsigned for one
-// not signed. A seal checks each signature with it as it seals (the second
-// review, 12).
-func sealKeyFlag(key ed25519.PrivateKey) string {
-	if key == nil {
-		return " -unsigned"
-	}
-	return fmt.Sprintf(" -key %x", []byte(key.Public().(ed25519.PublicKey)))
-}
 
 // appendCmd adds a contribution made by hand on top of a phase's latest
 // state as its next state, with its entry: the rescue for a contributor
@@ -97,6 +75,7 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 			announce = fmt.Sprintf("then announce this head before drand round %d, the phase's beacon, comes out at %s (in %s)",
 				round, out.UTC().Format(time.RFC3339), out.Sub(reported).Round(time.Second))
 		}
+		verifyFlags, sealKey := signingFlags(signKey, e.Round)
 		fmt.Fprintf(w, "Added %s's contribution as state %d of %s, on top of %s:\n"+
 			"  head sha256 %s (contribution %d)\n"+
 			"Find every contributor you lined up for this phase in this chain, %s:\n"+
@@ -105,7 +84,7 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal with their receipts:\n"+
 			"  ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
-			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, announce, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start, ""), signFlags(e, signKey), sealCommand(start, ""), sealKeyFlag(signKey), *dir, e.SHA256)
+			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, announce, *dir, e.SHA256, quickFlags(start), verifyFlags, *dir, e.SHA256, phaseFlags(start, ""), verifyFlags, sealCommand(start, ""), sealKey, *dir, e.SHA256)
 		if signKey != nil {
 			line, err := transcript.Acceptance{Phase: transcript.Phase(start), Entry: e}.Line()
 			if err != nil {
@@ -143,26 +122,4 @@ func inside(path, dir string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// readDenyFile reads -deny-file: one address or CIDR a line; blank lines,
-// and what follows a #, are left out.
-func readDenyFile(path string) ([]netip.Prefix, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var items []string
-	for i, line := range strings.Split(string(data), "\n") {
-		line, _, _ = strings.Cut(line, "#") // a line left empty is one parseProxies passes over
-		if strings.Contains(line, ",") {
-			return nil, fmt.Errorf("%s:%d: one address or CIDR a line", path, i+1)
-		}
-		items = append(items, strings.TrimSpace(line))
-	}
-	networks, err := parseProxies(strings.Join(items, ","))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return networks, nil
 }

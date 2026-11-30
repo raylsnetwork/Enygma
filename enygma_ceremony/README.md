@@ -27,7 +27,8 @@ The ceremony is always open: anyone with its address can contribute, with no inv
 participant runs one program, `ceremony`, from a terminal: it waits for their turn, adds the
 machine's randomness to the latest state, uploads the result, and prints a receipt. The coordinator
 checks every upload before anyone builds on it, and anyone can download the transcript and check
-every step. The same program runs the coordinator and every check.
+every step. The same program runs the coordinator and every check. The [source map for auditors](#layout)
+follows one contribution from the participant's machine through publication, verification and sealing.
 
 ## Contributing
 
@@ -1012,17 +1013,18 @@ On an Apple-silicon laptop:
 
 ## Layout
 
-| Path | What |
-|---|---|
-| `ceremony/` | The library: state files, Phase 1, Phase 2, contribute, check, seal, key manifests. |
-| `coordinator/` | The coordinator service: registration (open, or with GitHub sign-in), the queue, turns and heartbeats, checking uploads, the phase's page. It serves no participant code. |
-| `participant/` | A participant's side: joining, waiting, contributing in memory, uploading, heartbeats, riding out restarts. |
-| `transcript/` | A phase's transcript: its directory layout, fetching it, checking it end to end, and the coordinator's signatures on its entries. |
-| `drand/` | Fetching a drand quicknet round and checking its signature. |
-| `cmd/ceremony/` | The program. |
-| `internal/testcircuits/` | Two small circuits (one with an in-circuit commitment) the tests run whole ceremonies for. |
-| `internal/fuzzedit/` | Edit scripts, for fuzz targets that edit a contribution made in the fuzzing process. |
-| `internal/termsafe/` | What keeps text from elsewhere from acting on a terminal: one line of plain text for a value, and a filter on everything the program prints. |
+Start with [`TestCommandsRunACeremony`](cmd/ceremony/main_test.go). It runs both phases and uses the
+resulting keys to prove and verify. The [command table](cmd/ceremony/main.go) maps each CLI name
+to its implementation. Follow these paths when reviewing where the ceremony places trust.
 
-The module pins the gnark version every protocol's circuits are compiled with (v0.14.0): the
-`.r1cs` files and state files are gnark's own encodings, which can change between versions.
+| Review question | Code to follow | Tests to read alongside it |
+|---|---|---|
+| What bytes and cryptographic checks define a valid contribution? | [State format and decoding bounds](ceremony/format.go), [step checks](ceremony/step.go), [Phase 1](ceremony/phase1.go) and [Phase 2](ceremony/phase2.go) use gnark's two-phase setup. The [module](go.mod) pins gnark v0.14.0, which defines the circuit and state body encodings. | [Encoding tests](ceremony/encoding_test.go) |
+| Who gets a turn, and what does their program trust? | Follow [join flags and trust inputs](cmd/ceremony/join.go) into [participant registration and turn handling](participant/participant.go). On the server, read [admission](coordinator/admission.go) and the [queue](coordinator/queue.go). The [participant contribution](participant/contribution.go) uses a [child process](cmd/ceremony/child.go) in the CLI. | [Signed Phase 2 join](cmd/ceremony/signing_test.go) and [queue fairness and deadlines](coordinator/fair_test.go) |
+| When may someone see a signed acceptance? | Start with [upload validation](coordinator/contribution.go), then follow `Server.add` through its journal, publication and crash recovery in [publication.go](coordinator/publication.go). The underlying filesystem operations live in [internal/durable](internal/durable/). | [Acceptance visibility and recovery](coordinator/commit_test.go) |
+| Which contributions count at close? | Follow [the coordinator's schedule and freeze](coordinator/schedule.go) and the [instructions printed at close](cmd/ceremony/close.go). The [beacon selection](cmd/ceremony/beacon.go) uses [drand](drand/drand.go) for a verified quicknet round. | [Schedule and cutoff tests](coordinator/beacon_test.go) |
+| Does an accepted contribution appear in the announced chain? | Follow the independently announced head and the participant's receipt into [verify](cmd/ceremony/verify.go), [transcript replay](transcript/replay.go) and the [signature checks](transcript/sign.go). For a detached dispute, read [`Proof.Check`](transcript/evidence.go) and the [evidence command](cmd/ceremony/evidence.go) together. | [Evidence verdicts and replay requirements](cmd/ceremony/evidence_test.go) |
+| How are the Phase 1 SRS and final keys tied to the announced ceremony? | Follow [Phase 1 sealing](cmd/ceremony/phase1.go), the [independent Phase 1 reseal](cmd/ceremony/seal.go), [Phase 2 key publication](cmd/ceremony/phase2.go) and [key verification](cmd/ceremony/verify_keys.go). The [runbook](RUNBOOK.md) specifies who must independently reseal and what they compare. | [Key verification](cmd/ceremony/verify_keys_test.go) and [Windows publication](cmd/ceremony/publication_windows_test.go) |
+
+The CLI filters terminal output through [termsafe](internal/termsafe/). Tests use
+[small circuits](internal/testcircuits/) and [fuzz edit scripts](internal/fuzzedit/).
