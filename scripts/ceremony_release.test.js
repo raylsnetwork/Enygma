@@ -18,9 +18,11 @@ const { git, makeEnv } = require('./test_git');
 const ROOT = path.join(__dirname, '..');
 const SCRIPT = path.join(__dirname, 'ceremony_release.sh');
 const SHA = 'f'.repeat(40);
+const KEY = 'cd'.repeat(32);
 const GOOD = {
   TAG: 'ceremony-v1.2',
   CEREMONY_URL: 'https://ceremony.example.org:8443',
+  CEREMONY_SIGN_KEY: KEY,
   GITHUB_REPOSITORY: 'owner/repo',
   GITHUB_SHA: SHA,
 };
@@ -84,12 +86,33 @@ test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origi
   }
   // The download and its check, then, apart, the run, which checks again: a
   // pasted block never runs a program that fails the check.
-  assert.match(commands, /1\. Download and check:\ncurl -fsSLO '[^']+\/ceremony-darwin-arm64' && echo '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c\n2\. Compare [0-9a-f]{64} with the announcement, then run:\necho '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'ceremony-darwin-arm64' && '\.\/ceremony-darwin-arm64'\n/);
-  assert.match(commands, /if \(\(Get-FileHash 'ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -eq '[0-9a-f]{64}'\) \{ & '\.\\ceremony-windows-amd64\.exe' \} else \{ throw/);
+  assert.match(commands, /1\. Download and check:\ncurl -fsSLO '[^']+\/ceremony-darwin-arm64' && echo '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c\n2\. Compare [0-9a-f]{64} with the announcement, then run, for Phase 1:\necho '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'ceremony-darwin-arm64' && '\.\/ceremony-darwin-arm64'\n/);
+  assert.match(commands, /\nif \(\(Get-FileHash 'ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -ne '[0-9a-f]{64}'\) \{ throw '[^\n]*' \}; & '\.\\ceremony-windows-amd64\.exe'\n/);
+  // A Phase 2's run takes the SRS's sha256 the participant adds; pasted as
+  // it is, the program stops for want of it (the second review, 17).
+  assert.match(commands, /a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end:\necho '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'ceremony-darwin-arm64' && '\.\/ceremony-darwin-arm64' join -srs-sha256\n/);
+  // The run last on its line, so the sha256 added at its end is the flag's.
+  assert.match(commands, /\}; & '\.\\ceremony-windows-amd64\.exe' join -srs-sha256\n/);
   assert.match(commands, /Get-FileHash 'ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -eq '[0-9a-f]{64}'\) \{ 'ceremony-windows-amd64\.exe matches this release' \} else \{ throw/);
-  // From source, the build and the run only at the commit announced.
-  assert.match(commands, /git checkout 'f{40}'\n\[ "\$\(git rev-parse HEAD\)" = 'f{40}' \] && cd enygma_ceremony\/cmd\/ceremony && go build && \.\/ceremony join -url 'https:\/\/ceremony\.example\.org:8443'/);
-  assert.match(commands, /git checkout 'f{40}'\nif \(\(git rev-parse HEAD\) -eq 'f{40}'\) \{ cd enygma_ceremony\/cmd\/ceremony; go build; if \(\$\?\) \{ \.\\ceremony\.exe join -url 'https:\/\/ceremony\.example\.org:8443' \} \} else \{ throw/);
+  // From source, one line each, every step only on the one before it, in
+  // a new directory, and the program built there run (the second review, 13).
+  const sources = commands.split('\n').filter((l) => l.includes('--no-checkout'));
+  assert.strictEqual(sources.length, 4, 'not two lines from source for each shell');
+  assert.ok(sources[0].startsWith('d="$(mktemp -d)" && git clone --quiet --no-checkout \'https://github.com/owner/repo.git\' "$d/src" && '), sources[0]);
+  assert.ok(sources[0].endsWith(` && "$d/ceremony" join -url 'https://ceremony.example.org:8443' -sign-key '${KEY}'`), sources[0]);
+  assert.strictEqual(sources[1], sources[0] + ' -srs-sha256');
+  // PowerShell: each git and go run is checked before the next step.
+  for (const line of sources.slice(2)) {
+    const steps = line.split('; ');
+    for (const [i, step] of steps.entries()) {
+      if (/^(git|go) /.test(step)) {
+        assert.match(steps[i + 1], /^if \(\$LASTEXITCODE -ne 0\) \{ throw /, `${step} is not checked`);
+      }
+    }
+    assert.match(line, /if \(\(git -C "\$d\\src" rev-parse HEAD\) -ne 'f{40}'\) \{ throw /);
+    assert.match(line, /& "\$d\\ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}'( -srs-sha256)?$/);
+    assert.ok(!/(^|; )cd /.test(line), 'a PowerShell line changes into a directory');
+  }
   // No command is a comment, which interactive zsh would run as one.
   assert.doesNotMatch(commands, /^#/m, 'COMMANDS.txt holds a comment');
   assert.ok(commands.includes("gh attestation verify FILE --repo 'owner/repo' --signer-workflow 'owner/repo/.github/workflows/ceremony-release.yml' --source-ref 'refs/tags/ceremony-v1.2' --source-digest '" + SHA + "' --deny-self-hosted-runners"),
@@ -98,7 +121,7 @@ test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origi
   // Each line pastes as it is: no placeholder the shell reads as a redirection.
   assert.doesNotMatch(commands, /<[a-z ]+>/, 'COMMANDS.txt holds a <placeholder>');
   // The notes say what the commands from source pass, and no more.
-  assert.match(notes, /which pass the coordinator's address to the program built/);
+  assert.match(notes, /which pass the coordinator's address, the signing key to the program built/);
   // The notes, editable after publishing, describe and run nothing: the
   // commands are in COMMANDS.txt, whose sha256 the announcement gives
   // (the remediation review, section 5).
@@ -136,7 +159,7 @@ test('notes name the GitHub app, when the release has one', () => {
   assert.match(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), /client ID `Ov23\.ceremony`/);
   // A program built from source checks the app too.
   const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
-  assert.strictEqual(commands.split("join -url 'https://ceremony.example.org:8443' -github-app 'Ov23.ceremony'").length - 1, 2, 'the from-source commands do not pass -github-app');
+  assert.strictEqual(commands.split("join -url 'https://ceremony.example.org:8443' -github-app 'Ov23.ceremony'").length - 1, 4, 'the from-source commands do not pass -github-app');
   const none = dist();
   assert.strictEqual(run(['notes', none], GOOD).status, 0);
   assert.doesNotMatch(fs.readFileSync(path.join(none, 'notes.md'), 'utf8'), /client ID/);
@@ -287,7 +310,81 @@ test('notes name the signing key, when the release has one', () => {
   assert.match(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), new RegExp(`signed with the key \`${key}\``));
   // A program built from source checks the key too.
   const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
-  assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 2, 'the from-source commands do not pass -sign-key');
+  assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 4, 'the from-source commands do not pass -sign-key');
+});
+
+test('a ceremony\'s release is built for its signing key; a rehearsal\'s, tagged so, may be built for none, and says so', () => {
+  const none = { ...GOOD, CEREMONY_SIGN_KEY: '' };
+  const r = run(['check'], none);
+  assert.notStrictEqual(r.status, 0, 'a ceremony\'s release with no signing key was taken');
+  assert.match(r.stderr, /a ceremony's release is built for its signing key/);
+  assert.strictEqual(run(['check'], { ...none, TAG: 'ceremony-v1.2-rehearsal' }).status, 0);
+  for (const tag of ['ceremony-v1.2-rehearsalx', 'ceremony-v1.2-other', 'ceremony-v-rehearsal']) {
+    assert.notStrictEqual(run(['check'], { ...none, TAG: tag }).status, 0, `the tag ${tag} was taken`);
+  }
+  const dir = dist();
+  assert.strictEqual(run(['notes', dir], { ...none, TAG: 'ceremony-v1.2-rehearsal' }).status, 0);
+  assert.ok(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8').startsWith("**A REHEARSAL'S RELEASE, fit for a rehearsal only.**"));
+  const ceremony = dist();
+  assert.strictEqual(run(['notes', ceremony], GOOD).status, 0);
+  assert.doesNotMatch(fs.readFileSync(path.join(ceremony, 'notes.md'), 'utf8'), /REHEARSAL/);
+});
+
+// fakeTools puts a git and a go on PATH that log what they are asked to the
+// file LOG: git clones into a new directory, checks out, and says HEAD is
+// HEAD_SHA, each failing when FAIL_CLONE or FAIL_CHECKOUT is set; go build
+// writes, at -o, a program that logs LAUNCHED and its arguments, unless
+// FAIL_BUILD is set.
+function fakeTools() {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'git'), `#!/bin/bash
+echo "git $*" >> "$LOG"
+if [ "$1" = clone ]; then [ -n "$FAIL_CLONE" ] && exit 1; for a; do dest=$a; done; mkdir -p "$dest"; exit 0; fi
+if [ "$1" = -C ] && [ "$3" = checkout ]; then [ -n "$FAIL_CHECKOUT" ] && exit 1; exit 0; fi
+if [ "$1" = -C ] && [ "$3" = rev-parse ]; then echo "$HEAD_SHA"; exit 0; fi
+exit 2
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'go'), `#!/bin/bash
+echo "go $*" >> "$LOG"
+[ -n "$FAIL_BUILD" ] && exit 1
+[ "$3" = build ] && [ "$4" = -o ] || exit 2
+printf '#!/bin/sh\necho "LAUNCHED $*" >> "$LOG"\n' > "$5" && chmod +x "$5"
+`, { mode: 0o755 });
+  return dir;
+}
+
+test('the command from source runs only the program it built, at the commit announced, in a new directory', () => {
+  const dir = dist();
+  assert.strictEqual(run(['notes', dir], GOOD).status, 0);
+  const [phase1, phase2] = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8').split('\n').filter((l) => l.startsWith('d="$(mktemp -d)"'));
+  const tools = fakeTools();
+  // Run from an existing checkout at the commit announced, with a change
+  // in it, and a program built there before, which is never run.
+  const checkout = tmp();
+  fs.mkdirSync(path.join(checkout, '.git'));
+  fs.writeFileSync(path.join(checkout, 'changed.go'), 'package main\n');
+  fs.writeFileSync(path.join(checkout, 'ceremony'), '#!/bin/sh\necho "OLD $*" >> "$LOG"\n', { mode: 0o755 });
+  const attempt = (line, env) => {
+    const log = path.join(tmp(), 'log');
+    fs.writeFileSync(log, '');
+    const r = spawnSync('bash', ['-c', line], {
+      cwd: checkout, encoding: 'utf8',
+      env: { PATH: `${tools}:${process.env.PATH}`, HOME: process.env.HOME, LOG: log, HEAD_SHA: SHA, ...env },
+    });
+    return { status: r.status, log: fs.readFileSync(log, 'utf8') };
+  };
+  const ok = attempt(phase1, {});
+  assert.strictEqual(ok.status, 0, ok.log);
+  assert.match(ok.log, new RegExp(`^LAUNCHED join -url https://ceremony\\.example\\.org:8443 -sign-key ${KEY}$`, 'm'));
+  const clone = /^git clone --quiet --no-checkout https:\/\/github\.com\/owner\/repo\.git (\S+)$/m.exec(ok.log);
+  assert.ok(clone && !fs.realpathSync(path.dirname(clone[1])).startsWith(fs.realpathSync(checkout)), `cloned into ${clone && clone[1]}, not a new directory`);
+  assert.match(attempt(`${phase2} ${'e'.repeat(64)}`, {}).log, new RegExp(`LAUNCHED join .* -srs-sha256 ${'e'.repeat(64)}$`, 'm'));
+  for (const [what, env] of [['a clone that fails', { FAIL_CLONE: '1' }], ['a checkout that fails', { FAIL_CHECKOUT: '1' }],
+    ['another commit checked out', { HEAD_SHA: 'e'.repeat(40) }], ['a build that fails', { FAIL_BUILD: '1' }]]) {
+    const r = attempt(phase1, env);
+    assert.notStrictEqual(r.status, 0, `${what}: the line succeeded`);
+    assert.doesNotMatch(r.log, /LAUNCHED|OLD/, `${what}: a program ran\n${r.log}`);
+  }
 });
 
 test('make ceremony-dist takes CEREMONY_URL, CEREMONY_GITHUB_APP and CEREMONY_SIGN_KEY as data, from the command line or the environment', () => {
@@ -332,4 +429,10 @@ test('the release workflow builds with read access alone, checking first, and pu
   assert.ok(checks >= 0 && builds >= 0, 'the build job neither checks nor builds');
   assert.ok(checks < builds, 'built before checking');
   assert.match(yml.slice(build.index + build[0].length), /needs: build[\s\S]*run: scripts\/ceremony_release\.sh publish dist/);
+  // publish checks the tag, the address and the key again: each job is given them.
+  for (const job of [build[1], yml.slice(build.index + build[0].length)]) {
+    for (const v of ['CEREMONY_URL: ${{ vars.CEREMONY_URL }}', 'CEREMONY_SIGN_KEY: ${{ vars.CEREMONY_SIGN_KEY }}', 'TAG: ${{ github.ref_name }}']) {
+      assert.ok(job.includes(v), `a job is not given ${v}`);
+    }
+  }
 });

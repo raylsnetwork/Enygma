@@ -33,13 +33,19 @@ its notice or its status: those come from the party the announcement is there to
    account that runs the coordinator (`chown ceremony`, `chmod 600`), with a copy offline: whoever
    reads it can sign as the coordinator.
 3. **Protect the release** (organizers with admin rights on the repository):
-   - a ruleset on `ceremony-v*` tags that restricts their creation, and forbids updates and
-     deletions, with no bypass; immutable releases turned on for the organization;
+   - two rulesets on `ceremony-v*` tags: one restricting their creation, its bypass list the
+     organizer account that pushes the tag alone (GitHub lets only a bypass actor create a tag a
+     creation rule covers, so with no bypass no tag can be pushed; the workflow runs on the push
+     and creates none); and one forbidding updates and deletions, with no
+     bypass. The script finds a tag moved during publication only once the release is public:
+     these rules are what keep it from moving. Immutable releases turned on for the
+     organization;
    - Write access to the repository kept to as few people as possible for the ceremony's
      duration;
    - the repository variables inspected: `CEREMONY_URL` (the workflow refuses anything but
-     `https://host[:port]`), `CEREMONY_SIGN_KEY` against the public half `signing-key` printed, and
-     `CEREMONY_GITHUB_APP` against the app; the workflow checks only their form.
+     `https://host[:port]`), `CEREMONY_SIGN_KEY` against the public half `signing-key` printed (the
+     workflow refuses a ceremony's release without one; only a tag ending in `-rehearsal` may have
+     none), and `CEREMONY_GITHUB_APP` against the app; the workflow checks only their form.
 4. **Review the commit, before tagging.** Name at least two reviewers independent of the
    operator, and have them review the commit to be released; run `make ceremony-vulncheck` at it.
    A release, once published, cannot be taken back: review first.
@@ -47,7 +53,10 @@ its notice or its status: those come from the party the announcement is there to
    publish, and check its run
    ([1. Release the participant program](README.md#1-release-the-participant-program)). The
    reviewers rebuild it from an LF checkout (`make ceremony-dist` at the commit, as `BUILD` in the
-   release says) and publish that their `SHA256SUMS` match the release's. Announce the tag, the
+   release says) and publish that their `SHA256SUMS` match the release's, having first compared
+   the coordinator's address, the signing key and the GitHub app they build with against values
+   they obtained from you separately, not from the repository's variables: a rebuild from the
+   same variables reproduces whatever they hold. Announce the tag, the
    full commit hash, each program's sha256, the sha256 of the release's `COMMANDS.txt` (the build
    job prints it; check it against the published file: `gh release download <tag> -p COMMANDS.txt
    --clobber --repo <owner>/<repo>`, then `gh release verify-asset <tag> COMMANDS.txt --repo <owner>/<repo>`,
@@ -124,6 +133,10 @@ its notice or its status: those come from the party the announcement is there to
   directory not synced, or the coordinator stopped while saving it) is kept in the phase
   directory's `uncommitted`, with no entry: it is in no transcript. Should the log say the
   directory could not be synced, see to the disk as for a state not synced, below.
+- The release's notes can be edited after publishing, and hold nothing participants run or
+  check against: `COMMANDS.txt`, the programs and the tag cannot change. Watch the release's
+  page for an edit all the same (`gh release view <tag> --json body` against the notes the
+  workflow wrote), and announce any.
 - Watch the organization's audit log for changes to the repository's `CEREMONY_*` variables, and
   `gh release verify <tag>` the release: neither should change while the ceremony runs.
 

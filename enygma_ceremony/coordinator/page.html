@@ -144,7 +144,7 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
     <div class="stat"><div class="label">Contributions so far</div><div class="value" id="count">–</div></div>
     <div class="stat"><div class="label">Waiting in line</div><div class="value" id="queue">–</div></div>
     <div class="stat"><div class="label">Contributing now</div><div class="value" id="now">–</div></div>
-    <div class="stat"><div class="label">Average turn</div><div class="value" id="turn">–</div></div>
+    <div class="stat"><div class="label">Average turn, of up to the last 10 contributions</div><div class="value" id="turn">–</div></div>
     <div class="stat"><div class="label">Turns without a contribution</div><div class="value" id="wasted">–</div></div>
   </div>
 
@@ -160,13 +160,14 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
         announcement gives: the release's notes can be edited, and hold no commands; the announcement is what counts.
         Then, in a terminal (PowerShell on Windows), run its first command for your system: it downloads the program
         and checks its sha256 against the release. Compare that sha256 with the announcement too, then run the second
-        command. It waits for your turn by itself; leave it running until it says you are done, then publish the
+        command (for a Phase 2, the line given for one, adding the SRS's sha256 the announcement gives). It waits for your turn by itself; leave it running until it says you are done, then publish the
         receipt it prints.</li>
-      <li>Or build it from source, at the commit the announcement names (not the tag's name, which can be moved),
-        passing it the signing key, the app's client ID for a GitHub sign-in, and the SRS's sha256 for a Phase 2, as
-        the announcement names them (this page fills in none; leave out what the announcement does not name), and
-        compare the commit it prints with the announcement (<code>COMMANDS.txt</code> gives the Windows commands):
-        <pre id="source"></pre></li>
+      <li>Or build it from source, with the command <code>COMMANDS.txt</code> gives for your shell: it clones the
+        commit the announcement names into a new directory, builds there, and runs what it built, passing it the
+        coordinator's address, the signing key and the GitHub app the release was built with. For a Phase 2, run the
+        line given for one, adding the SRS's sha256 the announcement gives. Compare the commit it prints with the
+        announcement. This page gives no command to join with: take them from that file alone, whose sha256 the
+        announcement gives.</li>
     </ol>
   </div>
 
@@ -195,7 +196,6 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
 </main>
 <script>
 "use strict";
-const origin = location.origin;
 const protocols = {
   enygma_payments: "Enygma Institutional Payments",
   enygma_retail_payments: "Enygma Retail Payments",
@@ -258,12 +258,6 @@ function circuits(s) {
     names.map((c, i) => `  ${c}  ${r1cs[i] || "(none given)"}`).join("\n");
 }
 
-// release splits a GitHub release address into its repository and the directory a clone of it makes.
-function release(u) {
-  const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/releases\/tag\/([A-Za-z0-9_.\/-]+)$/.exec(u || "");
-  return m ? { repo: `https://github.com/${m[1]}/${m[2]}`, dir: m[2] } : null;
-}
-
 function renderHow(s) {
   const step = el("release-step");
   if (s.release_url && s.release_url.startsWith("https://")) {
@@ -272,17 +266,6 @@ function renderHow(s) {
     step.replaceChildren("Open the ceremony's release on GitHub: ", a,
       ". Take the link from the ceremony's announcement or the repository too, and check they match.");
   }
-  // go build in a clone stamps the commit into the program, which prints it; go run does not (audit I18).
-  const r = release(s.release_url);
-  // The second line builds and runs only at the commit announced, however the first went.
-  text("source", (r
-    ? `git clone ${r.repo} && cd ${r.dir} && git checkout <the commit announced>\n`
-    : `git clone <the repository> && cd <the repository> && git checkout <the commit announced>\n`) +
-    `[ "$(git rev-parse HEAD)" = <the commit announced> ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url ${origin}` +
-    // The pins, as placeholders: what this server says of them is what the announcement checks.
-    // Each shown whatever this server says of its phase or sign-in, which a pin is there to check.
-    ` -sign-key <the key announced> -github-app <the app's client ID, as announced: for a GitHub sign-in>` +
-    ` -srs-sha256 <the SRS's sha256, as announced: for a Phase 2>`);
   // The check that counts (audit H2): the chain that ends at the announced head, from a copy this server
   // does not serve, and the phase announced (I3).
   // The phase as announced, not as this server names it: verify holds the chain to it.

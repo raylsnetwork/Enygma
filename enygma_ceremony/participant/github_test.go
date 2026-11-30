@@ -270,8 +270,15 @@ func TestToldToWaitIsNotUnreachable(t *testing.T) {
 	if err := c.patiently(context.Background(), script(told, told, told)); err != nil {
 		t.Fatalf("three waits as told: %v, want the fourth try to go through", err)
 	}
-	if len(waited) != 3 || waited[0] != 90*time.Second {
-		t.Fatalf("waited %v, want 90 s three times", waited)
+	// Each wait no longer than the patience left for waiting as told (the
+	// second review, other table: M6): here, 1.2 s in all.
+	if len(waited) != 3 || waited[0] > toldPatience*100*time.Millisecond || waited[0] < time.Second {
+		t.Fatalf("waited %v, want three waits within the patience left", waited)
+	}
+	// With patience to spare, a wait is as long as told.
+	var long []time.Duration
+	if err := client(10*time.Minute, 0, &long).patiently(context.Background(), script(told)); err != nil || len(long) != 1 || long[0] != 90*time.Second {
+		t.Fatalf("a wait as told, with patience to spare: %v, %v; want 90 s", long, err)
 	}
 	// A wait as told is bounded too, more loosely than Patience.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

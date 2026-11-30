@@ -13,7 +13,8 @@
 # It reads TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
 # ceremony's GitHub OAuth app, for a GitHub phase; may be empty),
 # CEREMONY_SIGN_KEY (the public half of the key the coordinator signs its
-# acceptances with; may be empty), GITHUB_REPOSITORY and GITHUB_SHA from
+# acceptances with; empty only for a rehearsal's release, tagged
+# ceremony-v<n>-rehearsal), GITHUB_REPOSITORY and GITHUB_SHA from
 # the environment. Each reaches participants' shells in the commands
 # COMMANDS.txt gives, so each is checked to be plain before any is used
 # (audit L14, M8), and quoted where it is used all the same.
@@ -24,14 +25,19 @@ set -euo pipefail
 die() { echo "ceremony_release: $*" >&2; exit 1; }
 
 check() {
-  [[ "${TAG:-}" =~ ^ceremony-v[0-9]+(\.[0-9]+)*$ ]] ||
-    die "the tag is ceremony-v<number>[.<number>...], nothing else"
+  [[ "${TAG:-}" =~ ^ceremony-v[0-9]+(\.[0-9]+)*(-rehearsal)?$ ]] ||
+    die "the tag is ceremony-v<number>[.<number>...], or that and -rehearsal for a rehearsal's release, nothing else"
   [[ "${CEREMONY_URL:-}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] ||
     die "set the repository variable CEREMONY_URL to the coordinator's address, a plain https://host[:port]"
   [[ -z "${CEREMONY_GITHUB_APP:-}" || "$CEREMONY_GITHUB_APP" =~ ^[A-Za-z0-9._-]{1,64}$ ]] ||
     die "the repository variable CEREMONY_GITHUB_APP is the ceremony's GitHub OAuth app's client ID, or nothing"
   [[ -z "${CEREMONY_SIGN_KEY:-}" || "$CEREMONY_SIGN_KEY" =~ ^[0-9a-f]{64}$ ]] ||
     die "the repository variable CEREMONY_SIGN_KEY is the public half of the coordinator's signing key, 64 lower-case hex digits, or nothing"
+  # A ceremony's programs take only acceptances signed with the key built
+  # in: one with none takes an unsigned coordinator's, and a rebuild from
+  # the same variables reproduces it (the second review, 18).
+  [[ -n "${CEREMONY_SIGN_KEY:-}" || "$TAG" == *-rehearsal ]] ||
+    die "a ceremony's release is built for its signing key: set the repository variable CEREMONY_SIGN_KEY to the public half ceremony signing-key printed (a rehearsal's release, which checks no signature, is tagged ceremony-v<number>-rehearsal)"
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     die "GITHUB_REPOSITORY is no owner/repository"
   [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -45,7 +51,7 @@ FILES=(ceremony-darwin-arm64 ceremony-darwin-amd64 ceremony-linux-amd64 ceremony
 notes() {
   local dist=$1
   check
-  local repo="https://github.com/$GITHUB_REPOSITORY" name="${GITHUB_REPOSITORY#*/}"
+  local repo="https://github.com/$GITHUB_REPOSITORY"
   local dl="$repo/releases/download/$TAG"
   local workflow="$GITHUB_REPOSITORY/.github/workflows/ceremony-release.yml"
   sum() { awk -v f="$1" '$2 == f { print $1 }' "$dist/SHA256SUMS"; }
@@ -78,26 +84,32 @@ notes() {
       printf '%s\n' "Invoke-WebRequest -UseBasicParsing '$dl/$1' -OutFile '$1'; if ((Get-FileHash '$1' -Algorithm SHA256).Hash -eq '$(sum "$1")') { '$1 matches this release' } else { throw '$1 is not this release''s' }"
     fi
   }
-  runs() { # file, checker (none: PowerShell)
+  runs() { # file, checker (none: PowerShell), what to run it with
     if [[ -n "$2" ]]; then
-      printf '%s\n' "echo '$(sum "$1")  $1' | $2 -c && chmod +x '$1' && './$1'"
+      printf '%s\n' "echo '$(sum "$1")  $1' | $2 -c && chmod +x '$1' && './$1'$3"
     else
-      printf '%s\n' "if ((Get-FileHash '$1' -Algorithm SHA256).Hash -eq '$(sum "$1")') { & '.\\$1' } else { throw '$1 is not this release''s' }"
+      printf '%s\n' "if ((Get-FileHash '$1' -Algorithm SHA256).Hash -ne '$(sum "$1")') { throw '$1 is not this release''s' }; & '.\\$1'$3"
     fi
   }
-  # From source, the second line builds and runs only at the commit
-  # announced, however the first went: a clone or a checkout that failed
-  # would otherwise build whatever is checked out.
+  # From source, one line each, every step on the one before it: a new
+  # directory of its own, a clone into it, the commit announced checked
+  # out and checked, a build to a new file there, and that file run. A
+  # step that fails runs nothing after it, and no checkout already on the
+  # machine, nor a program built before, is used (the second review, 13).
   # A program built from source has the ceremony's app built into it from
   # join -github-app, so it too refuses a coordinator naming another.
   # So too the signing key, from join -sign-key.
   local app_flag=""
   [[ -n "${CEREMONY_GITHUB_APP:-}" ]] && app_flag=" -github-app '$CEREMONY_GITHUB_APP'"
   [[ -n "${CEREMONY_SIGN_KEY:-}" ]] && app_flag+=" -sign-key '$CEREMONY_SIGN_KEY'"
-  local from_source_unix="git clone '$repo.git' && cd '$name' && git checkout '$GITHUB_SHA'
-[ \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' ] && cd enygma_ceremony/cmd/ceremony && go build && ./ceremony join -url '$CEREMONY_URL'$app_flag"
-  local from_source_windows="git clone '$repo.git'; cd '$name'; git checkout '$GITHUB_SHA'
-if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; go build; if (\$?) { .\\ceremony.exe join -url '$CEREMONY_URL'$app_flag } } else { throw 'this is not the commit announced' }"
+  # Single-quoted pieces, and the values (plain, as check holds them)
+  # quoted between them: the same in every bash.
+  local from_source_unix='d="$(mktemp -d)" && git clone --quiet --no-checkout '"'$repo.git'"' "$d/src" && git -C "$d/src" checkout --quiet --detach '"'$GITHUB_SHA'"' && [ "$(git -C "$d/src" rev-parse HEAD)" = '"'$GITHUB_SHA'"' ] && go -C "$d/src/enygma_ceremony" build -o "$d/ceremony" ./cmd/ceremony && "$d/ceremony" join -url '"'$CEREMONY_URL'$app_flag"
+  local from_source_windows='$d = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()); git clone --quiet --no-checkout '"'$repo.git'"' "$d\src"; if ($LASTEXITCODE -ne 0) { throw "the clone failed" }; git -C "$d\src" checkout --quiet --detach '"'$GITHUB_SHA'"'; if ($LASTEXITCODE -ne 0) { throw "the checkout failed" }; if ((git -C "$d\src" rev-parse HEAD) -ne '"'$GITHUB_SHA'"') { throw "this is not the commit announced" }; go -C "$d\src\enygma_ceremony" build -o "$d\ceremony.exe" ./cmd/ceremony; if ($LASTEXITCODE -ne 0) { throw "the build failed" }; & "$d\ceremony.exe" join -url '"'$CEREMONY_URL'$app_flag"
+  # A Phase 2's pin, which no release can know: the participant adds the
+  # SRS's sha256 the announcement gives after it. Pasted as it is, the
+  # program stops, the flag given no value.
+  local pin=" join -srs-sha256" source_pin=" -srs-sha256"
   local system label file checker
   # What COMMANDS.txt's commands from source pass to the program built.
   local passed="the coordinator's address"
@@ -113,15 +125,21 @@ if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; g
       echo "== $label =="
       echo "1. Download and check:"
       download "$file" "$checker"
-      echo "2. Compare $(sum "$file") with the announcement, then run:"
-      runs "$file" "$checker"
+      echo "2. Compare $(sum "$file") with the announcement, then run, for Phase 1:"
+      runs "$file" "$checker" ""
+      echo "   or, for a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end:"
+      runs "$file" "$checker" "$pin"
     done
     echo
-    echo "== From source: the commit announced, not the tag's name, built with go build (go run stamps no commit) =="
+    echo "== From source: the commit announced, not the tag's name, cloned into a new directory, built with go build (go run stamps no commit), and run; for Phase 1 =="
     printf '%s\n' "$from_source_unix"
+    echo "== or, for a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end =="
+    printf '%s\n' "$from_source_unix$source_pin"
     echo
-    echo "== From source, on Windows (PowerShell) =="
+    echo "== From source, on Windows (PowerShell), for Phase 1 =="
     printf '%s\n' "$from_source_windows"
+    echo "== or, for a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end =="
+    printf '%s\n' "$from_source_windows$source_pin"
     echo
     echo "== Where a program came from: GitHub's runner built it, with this workflow, from that commit; and that a file is this release's. Put the file's name for FILE =="
     printf '%s\n' "gh attestation verify FILE --repo '$GITHUB_REPOSITORY' --signer-workflow '$workflow' --source-ref 'refs/tags/$TAG' --source-digest '$GITHUB_SHA' --deny-self-hosted-runners"
@@ -141,6 +159,10 @@ if ((git rev-parse HEAD) -eq '$GITHUB_SHA') { cd enygma_ceremony/cmd/ceremony; g
   # where COMMANDS.txt, attested, cannot, and the announcement gives its
   # sha256 (the remediation review, section 5).
   {
+    if [[ "$TAG" == *-rehearsal ]]; then
+      echo "**A REHEARSAL'S RELEASE, fit for a rehearsal only.** Its programs are built for no signing key unless the release says so below; never use it to take part in a ceremony."
+      echo
+    fi
     echo "**Before you run anything, compare with the ceremony's announcement.** This release's commit, \`$GITHUB_SHA\`, each program's sha256 below, and the sha256 of \`COMMANDS.txt\` must be the ones the organizers announced. These notes can be edited after the release is published; its files and its tag cannot."
     echo
     echo "The Enygma setup ceremony's participant program, built by this repository's \`ceremony-release\` workflow from tag \`$TAG\`. Run with no command, it joins the coordinator at $CEREMONY_URL and contributes. Leave it running until it says you are done, then publish the receipt it prints."
