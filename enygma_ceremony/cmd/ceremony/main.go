@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,6 +304,34 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 	}
 }
 
+// publishTree makes the directory dir, and every directory and file
+// under it, readable by all: directories 0755, files 0644, each synced, so
+// a crash after the rename that publishes it leaves no mode undone. A link
+// in it is refused, not followed: a seal writes none, and a chmod through
+// one would reach outside the tree.
+func publishTree(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a link, which no seal writes", path)
+		}
+		mode := os.FileMode(0o644)
+		if d.IsDir() {
+			mode = 0o755
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return errors.Join(f.Sync(), f.Close())
+	})
+}
+
 // link is os.Link, and syncOut durable.SyncDir: a test of a filesystem
 // with no links, or whose directories do not sync, sets them.
 var (
@@ -546,9 +575,9 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		discarded := func(err error) error {
 			return fmt.Errorf("nothing was put in -keys: the seal, written beside it, is not complete (%w)", err)
 		}
-		if err := os.Chmod(partial, 0o755); err != nil {
-			return discarded(err)
-		}
+		// Readable by the operator alone while it is written: a mirror of
+		// the directory above sees no key without its record (the second
+		// review, 16). Published whole, below, once the record is in it.
 		// Its name in the directory above on disk now, before the hours
 		// below: a complete seal kept in it (should its rename fail) lasts.
 		if err := durable.SyncDir(parent); err != nil {
@@ -595,6 +624,12 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// The seal is complete: kept from here on, for the operator to move
 		// into place should anything below fail.
 		kept = true
+		// Readable by all now, whatever the umask made of its directories:
+		// a service account reads the keys through every one of them.
+		if err := publishTree(partial); err != nil {
+			return fmt.Errorf("the seal is complete in %s, but could not be made readable by all (%w): make its directories 0755 and its "+
+				"files 0644, then move it to -keys whole, with nothing at -keys then", partial, errors.Join(err, sealErr, rerr))
+		}
 		const move = "check it (and delete any file the error names as left over), then move it to -keys whole, with nothing at -keys then"
 		if err := errors.Join(sealErr, rerr); err != nil {
 			return fmt.Errorf("the seal is complete in %s, but: %w: %s", partial, err, move)

@@ -657,7 +657,11 @@ func (c *Client) patiently(ctx context.Context, try func() error) error {
 				return fmt.Errorf("the coordinator has asked to wait for over %s: %w", toldPatience*c.Patience, err)
 			}
 			c.retrying("The coordinator asks to wait", err, "trying again when it says")
-			if err := c.wait(ctx, retryWait(err)); err != nil {
+			// No longer than the patience left for waiting as told: the last
+			// wait would otherwise run up to maxRetryAfter past it (the second
+			// review, other table: M6).
+			left := toldPatience*c.Patience - time.Since(toldSince)
+			if err := c.wait(ctx, max(min(retryWait(err), left), time.Second)); err != nil {
 				return err
 			}
 			failingSince = time.Time{}

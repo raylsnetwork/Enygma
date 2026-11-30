@@ -127,8 +127,10 @@ func TestRegistrationsAreBounded(t *testing.T) {
 		t.Fatalf("a, forgotten for c: %d, want 401", code)
 	}
 	h.ask("c") // c is queued
-	if code, body := h.tryRegister("d", Registration{Name: "d"}); code != http.StatusServiceUnavailable {
-		t.Fatalf("a registration with every one held by a participant queued or at their turn: %d %s, want 503", code, body)
+	// Told so as it is: no claim of who holds the table (the second review,
+	// other table: R8).
+	if code, body := h.tryRegister("d", Registration{Name: "d"}); code != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("none it can forget for yours")) {
+		t.Fatalf("a registration with every one held by a participant queued or at their turn: %d %s, want 503, saying so", code, body)
 	}
 	h.srv.mu.Lock()
 	addresses := len(h.srv.registered)

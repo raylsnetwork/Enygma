@@ -28,8 +28,12 @@
 #   signed with it. No attestation covers any of them: the rebuild does.
 # - turn on immutable releases (organization-enforced, if you can), so assets
 #   and tags cannot change once published; the notes can still be edited.
-# - protect refs/tags/ceremony-v* with a ruleset that restricts creation and
-#   blocks updates and deletions, with no bypass (audit M10).
+# - protect refs/tags/ceremony-v* with two rulesets (audit M10): one that
+#   restricts creation, its bypass list the organizer account that pushes the
+#   tag alone (GitHub lets only a bypass actor create a tag a creation rule
+#   covers; the workflow runs on the push, and creates none); and one
+#   that blocks updates and deletions, with no bypass. A CEREMONY_SIGN_KEY is
+#   required, but for a tag ending in -rehearsal.
 name: ceremony-release
 
 on:
@@ -78,6 +82,7 @@ jobs:
       attestations: write # store them
     env:
       CEREMONY_URL: ${{ vars.CEREMONY_URL }}
+      CEREMONY_SIGN_KEY: ${{ vars.CEREMONY_SIGN_KEY }} # publish checks again, as the build did
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:

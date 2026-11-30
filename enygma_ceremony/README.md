@@ -52,23 +52,29 @@ nor from the coordinator.
    (`sha256sum COMMANDS.txt` on Linux; PowerShell prints the digits in upper case.) **Compare it
    with the announcement**, and go on only if it matches. Then follow `COMMANDS.txt` for your
    system: its first command downloads the program and checks its sha256 against the release:
-   **compare that sha256 with the announcement** too; then run it with the second. Downloaded this
+   **compare that sha256 with the announcement** too; then run it with the second, the Phase 1
+   line, or for a Phase 2 the line given for one, adding at its end a space and the SRS's sha256
+   the announcement gives (pasted without it, the program stops at once). Downloaded this
    way, with `curl` or `Invoke-WebRequest`, the program raises no operating-system warning, signed
    or not. Or **build it from source**, at the commit announced (not the tag's name, which can be
    moved), the strongest option, since you trust only the code you build:
 
    ```bash
-   git clone https://github.com/<owner>/<repo>.git && cd <repo> && git checkout <the commit announced>
-   [ "$(git rev-parse HEAD)" = <the commit announced> ] && cd enygma_ceremony/cmd/ceremony && go build \
-       && ./ceremony join -url <the coordinator's address> -sign-key <the key announced> -github-app <the app's client ID, as announced>
+   d="$(mktemp -d)" && git clone --quiet --no-checkout https://github.com/<owner>/<repo>.git "$d/src" \
+       && git -C "$d/src" checkout --quiet --detach <the commit announced> \
+       && [ "$(git -C "$d/src" rev-parse HEAD)" = <the commit announced> ] \
+       && go -C "$d/src/enygma_ceremony" build -o "$d/ceremony" ./cmd/ceremony \
+       && "$d/ceremony" join -url <the coordinator's address> -sign-key <the key announced> -github-app <the app's client ID, as announced>
    ```
 
-   (`-github-app` only for a ceremony that signs in with GitHub.) Built from source, the program
-   knows no key or app but those you pass it: it then refuses a coordinator naming another app,
-   and an acceptance signed with another key. The second line builds and runs only at the commit
-   announced, however the first went. (`COMMANDS.txt` gives the same steps for PowerShell, with
-   the address, key and app the release was built with filled in: compare them with the
-   announcement before you run them.) The program first prints
+   (`-github-app` only for a ceremony that signs in with GitHub; for a Phase 2, add `-srs-sha256
+   <the SRS's sha256, as announced>`.) Built from source, the program knows no key or app but
+   those you pass it: it then refuses a coordinator naming another app, and an acceptance signed
+   with another key. Each step runs only on the one before it, in a new directory: a checkout
+   already on your machine, or a program built before, is never used. (`COMMANDS.txt` gives the
+   same, one line, for each shell, PowerShell's checking each step's exit code, with the address,
+   key and app the release was built with filled in: compare them with the announcement before
+   you run them.) The program first prints
    the commit it was built from, and its own sha256: compare them with the announcement. Built
    from source, only the commit compares: your build has its own sha256. `go build` in a clone
    stamps the commit; `go run` does not, and the program then says so.
@@ -86,10 +92,10 @@ nor from the coordinator.
 4. **On your turn** it downloads the latest state, says what it is (Phase 1's size, or a Phase 2's
    protocol, SRS and each circuit's constraint system, by sha256): compare them with the
    announcement. Then it adds your randomness and uploads the result: a few minutes at Phase 1's
-   full size, a few seconds in Phase 2. For a Phase 2, run it as `join -srs-sha256 <the SRS's
-   announced sha256>` (the program run with no command takes no flags): it then stops before
-   drawing any randomness if the state is on another SRS. `contribute`, by hand, takes the same
-   flag.
+   full size, a few seconds in Phase 2. For a Phase 2 it runs as `join -srs-sha256 <the SRS's
+   announced sha256>`, as step 1 says (the program run with no command takes no flags): it then
+   stops before drawing any randomness if the state is on another SRS. `contribute`, by hand,
+   takes the same flag.
 5. **You get a receipt:** your contribution's sha256, printed as soon as the coordinator accepts
    your contribution. Publish it yourself, somewhere the coordinator has no say. A release built
    for the coordinator's signing key (`version` names it) takes the coordinator's acceptance only
@@ -168,30 +174,36 @@ the release to the deployed keys, the announcements, and what each check does an
 1. Make the coordinator's signing key, with the program built from the commit to release
    (`go build` in `enygma_ceremony/cmd/ceremony`): `./ceremony signing-key -out sign.key` writes the
    key and prints its public half. Set the repository variables
-   `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>`, and push
-   a tag `ceremony-v1`. The `ceremony-release` workflow builds the program, with the key built in,
+   `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>` (a
+   ceremony's release is refused without it; a rehearsal's, tagged `ceremony-v1-rehearsal`, may
+   have none), and push a tag `ceremony-v1`. The `ceremony-release` workflow builds the program, with the key built in,
    and publishes it as that tag's GitHub release (see "1. Release the participant program" below).
 2. On a server with a DNS name pointing at it (ports 80 and 443 open), with the program from that
-   release. Ports below 1024 need the right to bind them: as an ordinary user, give the program
-   it once (`sudo setcap cap_net_bind_service=+ep ./ceremony-linux-amd64`), or run it as the
-   systemd service below. `phase1-new` makes `p1`:
+   release, make the phase's start, and choose its close and beacon round:
 
    ```bash
    ./ceremony-linux-amd64 phase1-new -size 262144 -out p1/state-0
+   ./ceremony-linux-amd64 beacon -close-at 2026-12-08T15:00:00Z -turn 60m
+   ```
+
+3. Announce, before the coordinator takes anyone, somewhere the repository's admins cannot edit
+   (and that records when): the release's address, its commit, each program's sha256
+   (`SHA256SUMS`), the sha256 of its `COMMANDS.txt` (the release job printed it), the coordinator's
+   address, the signing key's public half, the close (in whole seconds) and its drand round, for a
+   Phase 2 the SRS's sha256 and the circuits, and the people independent of you who reviewed the
+   commit and rebuilt it to those sha256s. That is all a participant needs.
+4. Start the coordinator. Ports below 1024 need the right to bind them: as an ordinary user, give
+   the program it once (`sudo setcap cap_net_bind_service=+ep ./ceremony-linux-amd64`), or run it
+   as the systemd service below.
+
+   ```bash
    ./ceremony-linux-amd64 coordinate -dir p1 -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
        -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
    ```
 
-   `-drand` is the beacon round announced for the close (`ceremony beacon`, Phase 1 below), and
-   `/srv/ceremony/sign.key` the key file of step 1, owned by the account that runs the coordinator
-   and readable by it alone.
-
-3. Announce, before the phase opens, somewhere the repository's admins cannot edit (and that
-   records when): the release's address, its commit, each program's sha256 (`SHA256SUMS`), the
-   coordinator's address, the signing key's public half, the close and its drand round, and the
-   people independent of you who reviewed the commit and rebuilt it to those sha256s. That is all a
-   participant needs.
+   `-drand` is the round `beacon` printed, and `/srv/ceremony/sign.key` the key file of step 1,
+   owned by the account that runs the coordinator and readable by it alone.
 
 ### What the coordinator needs
 
@@ -218,14 +230,18 @@ GitHub built; that the commit is sound, and is the one built, is for people outs
 repository's control to check.
 
 1. In the repository's settings, turn on immutable releases (organization-enforced, if you can),
-   so a release's files and tag cannot change once published; add a ruleset on
-   `refs/tags/ceremony-v*` that restricts their creation and blocks updates and deletions, with no
-   bypass; keep write access to as few accounts as you can for the ceremony's length; and set the
-   variable `CEREMONY_URL` to the coordinator's address, a plain `https://host[:port]`, and
-   `CEREMONY_SIGN_KEY` to the public half of the coordinator's signing key (Phase 1, below).
+   so a release's files and tag cannot change once published; add two rulesets on
+   `refs/tags/ceremony-v*`: one that restricts their creation, the organizer account that pushes
+   the tag its only bypass (with none, nobody can push it: the workflow runs on the push and
+   creates no tag), and one that blocks updates and deletions, with no bypass; keep write access
+   to as few accounts as you can for the ceremony's length; and set the variable `CEREMONY_URL`
+   to the coordinator's address, a plain `https://host[:port]`, and `CEREMONY_SIGN_KEY` to the
+   public half of the coordinator's signing key (Phase 1, below): a release without it is refused,
+   but a rehearsal's, tagged `ceremony-v<n>-rehearsal`.
 2. Have people independent of you review the commit to release.
 3. Push a tag `ceremony-v<n>` at that commit. The `ceremony-release` workflow
-   (`.github/workflows/ceremony-release.yml`) checks the tag and the address are plain, builds with
+   (`.github/workflows/ceremony-release.yml`) checks the tag, the address and the key are plain
+   (and that there is a key, but for a rehearsal's tag), builds with
    `make ceremony-dist`, in a job that can write nothing, and publishes, in another, only while the
    tag still names the commit built (a draft first, the tag checked before and after it is
    published):
@@ -386,7 +402,8 @@ in:
     - a participant can revoke theirs under Settings → Applications → Authorized OAuth Apps;
     - the operator can revoke them all, under the app's settings, once the phase closes.
 - **Soundness doesn't depend on the mode.** Contributions from many identities controlled by one
-  person cannot weaken the keys while one honest participant contributes. What the limits and
+  person cannot weaken the keys while one honest participant contributes in each phase (Phase 1,
+  and the protocol's Phase 2), in the chain sealed. What the limits and
   GitHub sign-in guard is the queue, so that honest participants get their turn.
 
 ### 3. Phase 1, once for every protocol
@@ -530,8 +547,12 @@ in:
      HTTP again. The participant's program refuses plain `http://` but to this machine.
 
      One source (an address, or an IPv6 `-ipv6-prefix`) holds at most 32 connections at once,
-     4096 in all, a connection idle 30 seconds is closed, and the trusted proxies are not counted:
-     behind one, have it limit connections per client too. The transcript is encoded once per
+     and one IPv6 /48 at most 128, 4096 in all on each listener (HTTPS, and the port-80
+     redirect, each its own), a connection idle 30 seconds is closed, and the trusted proxies
+     are not counted per source, but take their slots of the 4096: behind one, have it limit
+     connections per client too. Past the 4096, a connection waits, not yet accepted and logged
+     by no line, until one closes (the kernel drops it only should its queue of them fill):
+     watch the count of open connections on the host. The transcript is encoded once per
      contribution and served the same to everyone, and every answer has a deadline, so a reader
      that never reads holds no copy of its own (audit M13, M14). An upload has until its turn's
      end to come in, over HTTP/1.1 or HTTP/2 alike, and its check time of its own (audit L8).
@@ -687,7 +708,16 @@ in:
      the last rename) is kept beside `-keys`, and named, to check and move into place whole. A
      `.<keys>.partial-*` directory beside `-keys` (a seal killed outright leaves one) holding
      `ceremony-seal.json`, which is written last, is a complete seal, named or not, to check with
-     `verify-keys` and move into place; one without it is an unfinished seal, to delete. Check the directory with `verify-keys` before deploying anything from it.
+     `verify-keys`, make readable by all should it not be (a seal stopped after its record is
+     its operator's alone: `chmod -R u=rwX,go=rX <it>`), and move into place; one without it is
+     an unfinished seal, to delete. The
+     seal is written in that directory readable by the operator alone, and made readable by all
+     (directories 0755, files 0644, whatever the umask) only once its record is written, just
+     before the rename. Check the directory with `verify-keys` before deploying anything from it,
+     and install it as a whole: copy it beside the running service's key root, check the copy
+     with `verify-keys`, then switch the service to it, never file by file over the keys in use.
+     A program calling `ceremony.SealPhase2` itself writes the keys one by one into the directory
+     it gives: it makes that private, and publishes it whole, as the command does.
    - Copy it over the gnark module's directory.
 5. Stamp the keys and re-export what is built from them, as the protocol's keygen target does.
    For example, retail's README, "Regenerating Proving/Verifying Keys", covers `keys.src`, the VK
@@ -911,14 +941,14 @@ Anyone can check a ceremony without trusting the coordinator:
 
   | Target | Holds that |
   |---|---|
-  | `ceremony` `FuzzDecode` | No bytes make a state's decoder panic, or allocate more than 64 times their size. Every refusal gives a reason. A state that decodes writes back byte for byte, so it has one sha256. |
+  | `ceremony` `FuzzDecode` | No bytes make a state's decoder panic, or allocate more than 64 times their size plus 8 MiB. Every refusal gives a reason. A state that decodes writes back byte for byte, so it has one sha256. |
   | `ceremony` `FuzzCheck` | `Check` never panics on any two files, and accepts only a different file numbered one past the state it builds on. |
   | `ceremony` `FuzzCheckEdits` | `Check` accepts a genuine contribution, and no edit of it: any changed, added or removed byte fails it. |
   | `ceremony` `FuzzContribute` | Contributing to any bytes never panics. |
   | `ceremony` `FuzzReencode` | As `FuzzCheckEdits`, with a point of the contribution first rewritten uncompressed, an edit no byte mutation makes: `Check` still accepts the genuine file only. |
   | `ceremony` `FuzzPhase2Shapes` | Contributing to a well-formed Phase 2 of any shape (circuits, commitments, lengths, challenge) never panics. |
   | `transcript` `FuzzLoad` | Whatever its entries hold, a transcript loads only as a chain. |
-  | `transcript` `FuzzFetch` | Whatever a coordinator serves, `verify` writes only state files and their entries, inside its directory, and only states with the sha256 the transcript gives them. |
+  | `transcript` `FuzzFetch` | Whatever a coordinator serves, `verify` writes only state files and their entries, inside its directory, and only states with the sha256 the transcript gives them (default options: no `-sync`, which `FuzzFetchSync` covers, no `-key`, no checking of steps). |
   | `transcript` `FuzzFetchSync` | Whatever a coordinator serves, `verify -sync` over a directory holding a copy writes nothing outside it, and loses nothing of the copy: each file is still there, or moved as it was into `superseded-<time>`. |
   | `participant` `FuzzAnswers` | Whatever a coordinator answers the participant's program (its registration, turn and state), the program neither panics nor hangs, prints no escape character, nor ends with an error holding one, and never says a contribution was accepted when none was made. |
   | `drand` `FuzzVerify` | No signature passes but drand's own. |

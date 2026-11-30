@@ -201,6 +201,13 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o755 {
 			t.Fatalf("the keys' directory: %v, want it readable by all (0755)", fi.Mode())
 		}
+		for _, c := range record.Circuits {
+			for _, k := range []string{c.PK, c.VK} {
+				if fi, err := os.Stat(filepath.Join(keys, k)); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
+					t.Fatalf("the key %s: %v, %v; want it readable by all (0644)", k, fi, err)
+				}
+			}
+		}
 	})
 	t.Run("a seal that fails leaves no keys", func(t *testing.T) {
 		// The start, given as a contribution: the seal is refused as it

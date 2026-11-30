@@ -1667,7 +1667,7 @@ func (s *Server) sessionRoom(p participant, now time.Time, forget bool) string {
 	if take(nil, endedTurn) {
 		return ""
 	}
-	return "the coordinator holds as many registrations as it takes, all of participants queued or at their turn"
+	return "the coordinator holds as many registrations as it takes, none it can forget for yours"
 }
 
 // heldSessions are the keys of the registrations that queued a participant:
