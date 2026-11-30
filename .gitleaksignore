@@ -7,3 +7,8 @@
 # as is; 65f55373 replaced it with the $MY_KEY placeholder.
 1533c073d8f702437c2c39e75418ca56c2e8e786:enygma_payments/contracts/test:generic-api-key:9
 bd4e52023a276874093a21d41510b9d1aaa54005:enygma_payments/contracts/test:generic-api-key:9
+
+# Both lines in this revision list public CLI flag names, including the
+# adjacent "phase1-key" and "phase1-unsigned" arguments to flagGiven.
+e12d736271a4e8afc458fe6ddce226fd23d32445:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:547
+e12d736271a4e8afc458fe6ddce226fd23d32445:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:550
