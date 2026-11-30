@@ -19,5 +19,6 @@ The round is in the message because the phase is not unique: every Phase 1 of a 
 
 - **The key lives on the coordinator's host**, as it must to sign as it accepts. Whoever compromises the host can sign; what they cannot do is sign a fork without leaving proof of it, or have a participant's program take an acceptance from anywhere else. The head-bound check (ADR 0007) and the seal's `-include` still decide what counts.
 - **Participants should keep their acceptance**, and verify with it after the close; a contributor left out publishes what `verify -accepted` prints.
+- **An acceptance proves a fork only of the run its round names.** One signed for another round is of another run of the phase, which `verify` refuses as evidence about this one: a participant compares the round `join` prints with the announcement, or gives it (`join -drand`), and the program then refuses a coordinator signing for another round before anything is sent.
 - **The release must be rebuilt for a new key**: a key lost or exposed before the ceremony means a new key, a new release, and a new announcement. Rehearsals use builds without a key, which sign and check nothing.
 - **Names and identities are in the signed message as Go quotes them** (`strconv.Quote`), and the time as RFC 3339 in UTC with nanoseconds: a checker in another language must write them the same way.

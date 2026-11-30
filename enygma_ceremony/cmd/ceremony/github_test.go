@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"enygma_ceremony/drand"
+	"enygma_ceremony/transcript"
 )
 
 // TestAddressWarning (audit L17): a program built for a coordinator warns
@@ -38,11 +39,11 @@ func TestAddressWarning(t *testing.T) {
 // TestGitHubID (audit L17): a GitHub contributor is named with the account's
 // id, which a login, renamed or taken later, is not.
 func TestGitHubID(t *testing.T) {
-	if got := githubID("github:583231"); got != ", GitHub account #583231" {
+	if got := (transcript.Entry{Identity: "github:583231"}).Account(); got != ", GitHub account #583231" {
 		t.Errorf("github:583231: %q", got)
 	}
 	for _, other := range []string{"open:abc", "github:", "github:1, accepted\nOK: forged", "github:12a"} {
-		if got := githubID(other); got != "" {
+		if got := (transcript.Entry{Identity: other}).Account(); got != "" {
 			t.Errorf("%q: %q, want nothing", other, got)
 		}
 	}

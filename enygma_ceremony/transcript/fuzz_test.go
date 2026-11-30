@@ -263,8 +263,8 @@ func FuzzReadProof(f *testing.F) {
 	a := Sign(key, phase, e)
 	e.Participant = "bob\u200d"
 	b := Sign(key, phase, e)
-	f.Add([]byte(Equivocated(pub, phase, a, b, "").Proof.Line()))
-	f.Add([]byte(LeftOut(pub, Acceptance{Phase: phase, Entry: a}, b.SHA256, 1, &b).Proof.Line()))
+	f.Add([]byte(lineOf(f, Equivocated(pub, phase, a, b, "").Proof)))
+	f.Add([]byte(lineOf(f, LeftOut(pub, Acceptance{Phase: phase, Entry: a}, b.SHA256, 1, &b).Proof)))
 	f.Add([]byte(`{"verdict":"LEFT OUT","records":[{}],"length":-1}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		p, err := ReadProof(bytes.NewReader(data))
@@ -272,7 +272,10 @@ func FuzzReadProof(f *testing.F) {
 			return
 		}
 		_, _ = p.Check(pub)
-		line := p.Line()
+		line, err := p.Line()
+		if err != nil {
+			return // a time JSON cannot write: Line says so, and nothing is printed
+		}
 		for _, r := range line {
 			if r < 0x20 || r >= 0x7f {
 				t.Fatalf("a proof printed holds %U", r)
@@ -282,8 +285,8 @@ func FuzzReadProof(f *testing.F) {
 		if err != nil {
 			t.Fatalf("a proof read, printed and read again: %v", err)
 		}
-		if back.Line() != line {
-			t.Fatalf("a proof printed reads as another:\n%s\n%s", line, back.Line())
+		if again := lineOf(t, back); again != line {
+			t.Fatalf("a proof printed reads as another:\n%s\n%s", line, again)
 		}
 	})
 }

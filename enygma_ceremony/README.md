@@ -95,7 +95,9 @@ nor from the coordinator.
    for the coordinator's signing key (`version` names it) takes the coordinator's acceptance only
    signed with that key, the one announced, and prints it, one line of JSON: keep that line in a
    file. It shows anyone the coordinator accepted your contribution, as number so-and-so of this
-   run of the phase.
+   run of the phase: the run its drand round names, which the program prints to compare with the
+   announcement (`join -drand <the round announced>` refuses, before anything is sent, a
+   coordinator signing for another).
 6. **After the close, check it counts.** The program knows only what the coordinator told it, and
    a coordinator can tell one participant alone that their contribution is in. Your contribution
    counts only if it is in the chain that ends at the head announced at the close. Check that from
@@ -112,12 +114,18 @@ nor from the coordinator.
    VERIFIED: the start is not checked).
 
    If your contribution is not there, `-accepted` says what the coordinator did: it signed
-   another contribution as yours (EQUIVOCATION), or accepted yours and left it out (LEFT OUT).
+   another record as yours (EQUIVOCATION: another contribution, or yours under another name or
+   time), or accepted yours and left it out (LEFT OUT); should the chain hold your contribution
+   under another number, it says so: you are in, and the coordinator signed two numbers for
+   you. A pair signed with the key is printed as evidence though an entry elsewhere in the chain
+   is damaged, or a static copy's later entry malformed (`verify` still fails, naming it).
    Either is proof against it, printed whole as one line of JSON (and written to a new file with
    `-evidence FILE`): publish it. Anyone checks it with the key and the announcement, `ceremony
    check-evidence -key <the announced key> FILE`: an EQUIVOCATION with the key alone; a LEFT OUT
    holds the coordinator's signed entry at the head too, and rests on that head being the one
-   announced, which they compare. Against a chain announced with no contribution, only an
+   announced, which they compare, and proves the chain holds no contribution of your number,
+   not that it lacks your bytes under another, which only the chain shows. Against a chain
+   announced with no contribution, only an
    acceptance of contribution 1, which names the start, proves it alone: for a later one,
    `verify` says so, and you publish it with the head announced, for others to check the chain at
    that head themselves (`check-evidence` prints the `verify` command).
@@ -730,9 +738,12 @@ Anyone can check a ceremony without trusting the coordinator:
   contribution, a rewritten entry, or fewer contributions than before): the host has changed its
   story, and the copy is evidence of it. Keep it, and check into a new directory. `-sync` takes the
   host's history instead, moving what it contradicts into `<dir>/superseded-<time>`. `verify`
-  downloads at most `-max-bytes` (64 GiB) in all and `-max-state` (64 MiB) for one state, and reads
-  a transcript an entry at a time, at most 100,000. Without `-url` or `-static`, it checks `<dir>`
-  as it is. It prints names exactly as quoted strings, and refuses a transcript whose names hold
+  downloads at most `-max-bytes` (64 GiB) in all, the transcript's JSON included, and
+  `-max-state` (64 MiB) for one state, and reads a transcript an entry at a time, at most 100,000,
+  their JSON at most 16 MiB in all (64 KiB an entry from a static copy). Without `-url` or
+  `-static`, it checks `<dir>` as it is. It names the address it downloads from by its scheme,
+  host and port alone, in what it prints, its errors and its evidence: credentials, a path or a
+  query, which still reach the host, can be what reaches it. It prints names exactly as quoted strings, and refuses a transcript whose names hold
   control characters.
 - **Signatures:** a program built for the coordinator's signing key checks with it (`-key`, the
   key announced, for another build; `-key ''` checks none): every entry must be signed with it, all

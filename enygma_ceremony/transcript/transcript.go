@@ -10,6 +10,7 @@
 package transcript
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -55,15 +57,33 @@ type Entry struct {
 	Sig   string `json:"sig,omitzero"`
 }
 
+// Account is ", GitHub account #<id>" for the entry of a participant
+// signed in with GitHub (Identity github:<id>), to print beside their name,
+// which they can change; "" for any other (audit L17).
+func (e Entry) Account() string {
+	if id, ok := strings.CutPrefix(e.Identity, "github:"); ok && id != "" && strings.Trim(id, "0123456789") == "" {
+		return ", GitHub account #" + id
+	}
+	return ""
+}
+
+// MaxIdentity is the longest Entry.Identity a transcript read from
+// elsewhere may hold: a coordinator's are tens of bytes.
+const MaxIdentity = 256
+
 // Transcript is a phase so far: its start and every accepted contribution.
 type Transcript struct {
 	Start         string  `json:"start"` // sha256 of state-0
 	Contributions []Entry `json:"contributions"`
 }
 
-// MaxJSON is the most of a transcript's JSON a client reads from a
-// coordinator.
+// MaxJSON is the most of a transcript's JSON a client reads: a
+// coordinator's, or a static copy's entries in all.
 const MaxJSON = 16 << 20
+
+// jsonCap is MaxJSON, as a fetch charges the transcript's JSON to it; a
+// test lowers it.
+var jsonCap int64 = MaxJSON
 
 // MaxEntries is the most contributions a transcript read from elsewhere may
 // hold: far more than a phase takes (a coordinator stops at
@@ -80,7 +100,13 @@ var entryCap = MaxEntries
 // "start" and "contributions". It returns it checked to be a chain, with
 // names fit to show (check).
 func ReadTranscript(r io.Reader) (Transcript, error) {
-	dec := json.NewDecoder(io.LimitReader(r, MaxJSON))
+	return readTranscript(io.LimitReader(r, MaxJSON))
+}
+
+// readTranscript is ReadTranscript, reading r to its end: the caller bounds
+// it.
+func readTranscript(r io.Reader) (Transcript, error) {
+	dec := json.NewDecoder(r)
 	t := Transcript{Contributions: []Entry{}}
 	if err := delim(dec, '{'); err != nil {
 		return t, err
@@ -110,6 +136,10 @@ func ReadTranscript(r io.Reader) (Transcript, error) {
 				}
 				var e Entry
 				if err := dec.Decode(&e); err != nil {
+					return t, err
+				}
+				e.At = e.At.UTC() // as its signature covers it, and as JSON can write it again
+				if err := checkSizes(e); err != nil {
 					return t, err
 				}
 				t.Contributions = append(t.Contributions, e)
@@ -173,14 +203,16 @@ func Load(dir string) (Transcript, error) {
 		if err == nil {
 			err = json.Unmarshal(data, &e)
 		}
+		// On an error, the entries checked before it, for evidence a signed
+		// pair among them gives (the second review, 8).
 		if err != nil {
-			return Transcript{}, fmt.Errorf("state %d's entry: %w", i, err)
+			return t, fmt.Errorf("state %d's entry: %w", i, err)
 		}
 		// Each entry checked once, on top of the one before it: linear in
 		// the chain, where checking the chain whole at each was quadratic
 		// (the remediation review, other table).
 		if err := checkEntry(int(i), t.Latest(), e); err != nil {
-			return Transcript{}, fmt.Errorf("%s.json: %w", Path(dir, i), err)
+			return t, fmt.Errorf("%s.json: %w", Path(dir, i), err)
 		}
 		t.Contributions = append(t.Contributions, e)
 	}
@@ -237,6 +269,19 @@ func checkEntry(i int, prev string, e Entry) error {
 	}
 	if err := checkName(e.Participant); err != nil {
 		return fmt.Errorf("contribution %d: %w", e.Index, err)
+	}
+	return checkSizes(e)
+}
+
+// checkSizes bounds e's identity and signature, as checkName bounds its
+// name, before an entry read from elsewhere is kept: 100,000 entries of 64
+// KiB each would otherwise be held (the second review, 15).
+func checkSizes(e Entry) error {
+	if len(e.Identity) > MaxIdentity {
+		return fmt.Errorf("contribution %d's identity is longer than %d bytes", e.Index, MaxIdentity)
+	}
+	if len(e.Sig) > 2*ed25519.SignatureSize {
+		return fmt.Errorf("contribution %d's signature is longer than an Ed25519 signature's %d hex digits", e.Index, 2*ed25519.SignatureSize)
 	}
 	return nil
 }
@@ -382,7 +427,7 @@ func checkStep(dir string, e Entry, out io.Writer) error {
 	if err := ceremony.Check(Path(dir, e.Index-1), Path(dir, e.Index)); err != nil {
 		return fmt.Errorf("contribution %d (%q): %w", e.Index, e.Participant, err)
 	}
-	fmt.Fprintf(out, "state-%d: a valid contribution by %q, sha256 %s\n", e.Index, e.Participant, e.SHA256)
+	fmt.Fprintf(out, "state-%d: a valid contribution by %q%s, sha256 %s\n", e.Index, e.Participant, e.Account(), e.SHA256)
 	return nil
 }
 
@@ -436,20 +481,36 @@ func Fetch(ctx context.Context, client *http.Client, url, dir string, out io.Wri
 	if opt.MaxState <= 0 {
 		opt.MaxState = ceremony.DefaultMaxState
 	}
-	url = strings.TrimSuffix(url, "/")
-	stateURL := func(i int) string { return fmt.Sprintf("%s/v1/states/%d", url, i) }
-	var (
-		t   Transcript
-		err error
-	)
-	// A static copy's entries come one file each: charged to the budget as
-	// they arrive, as the states are (the remediation review, other table).
+	// Each file's address is built on the one given, its query kept (it can
+	// carry what reaches the host); no message names it, as it can carry
+	// credentials (the second review, 9).
+	base, err := neturl.Parse(url)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.Opaque != "" {
+		return Transcript{}, errors.New("the address to download from is not an http or https address")
+	}
+	base.Fragment, base.RawFragment = "", ""
+	at := func(path string) string {
+		u := *base
+		// On the path as given, its escapes kept: %2F stays a part of a
+		// name, not a /.
+		u.RawPath = strings.TrimSuffix(base.EscapedPath(), "/") + path
+		var perr error
+		if u.Path, perr = neturl.PathUnescape(u.RawPath); perr != nil {
+			u.Path, u.RawPath = strings.TrimSuffix(base.Path, "/")+path, ""
+		}
+		return u.String()
+	}
+	stateURL := func(i int) string { return at(fmt.Sprintf("/v1/states/%d", i)) }
+	var t Transcript
+	// The transcript's JSON is charged to the budget as it arrives, as the
+	// states are, within MaxJSON in all, live or static (the remediation
+	// review, other table; the second review, 15).
 	budget := opt.MaxBytes
 	if opt.Static {
-		stateURL = func(i int) string { return fmt.Sprintf("%s/state-%d", url, i) }
-		t, err = fetchStatic(ctx, client, url, &budget)
+		stateURL = func(i int) string { return at(fmt.Sprintf("/state-%d", i)) }
+		t, err = fetchStatic(ctx, client, at, &budget)
 	} else {
-		t, err = fetchTranscript(ctx, client, url+"/v1/transcript")
+		t, err = fetchTranscript(ctx, client, at("/v1/transcript"), &budget)
 	}
 	if err != nil {
 		return t, fmt.Errorf("the transcript served: %w", err)
@@ -693,25 +754,49 @@ func supersede(dir string, from uint32, out io.Writer) error {
 	}
 }
 
-// fetchTranscript reads the transcript a coordinator serves at url.
-func fetchTranscript(ctx context.Context, client *http.Client, url string) (Transcript, error) {
-	body, err := get(ctx, client, url)
+// fetchTranscript reads the transcript a coordinator serves at url, at
+// most jsonCap bytes, all it sends charged to budget.
+func fetchTranscript(ctx context.Context, client *http.Client, url string, budget *int64) (Transcript, error) {
+	body, err := get(ctx, client, url, "the transcript")
 	if err != nil {
 		return Transcript{}, err
 	}
 	defer body.Close()
-	return ReadTranscript(body)
+	limit := min(jsonCap, *budget)
+	r := &io.LimitedReader{R: body, N: limit + 1}
+	t, err := readTranscript(r)
+	if err == nil {
+		_, err = io.Copy(io.Discard, r) // what follows it is charged too
+	}
+	n := limit + 1 - r.N
+	switch {
+	case n > limit && limit == jsonCap:
+		return t, fmt.Errorf("the transcript: more than %d bytes, more than a transcript's JSON may be", limit)
+	case n > limit:
+		return t, errors.New("the transcript: more than is left to download (-max-bytes)")
+	}
+	*budget -= n
+	return t, err
 }
 
-// fetchStatic reads the transcript of a phase directory published at url:
-// its entries, state-<i>.json from 1 until one is not there (404 or 403), at
-// most entryCap, each charged to budget as it arrives and checked to follow
-// the one before it, and the start's sha256 from the first entry; "" when
-// there is none, for Fetch to take from state-0 itself.
-func fetchStatic(ctx context.Context, client *http.Client, url string, budget *int64) (Transcript, error) {
+// maxEntryJSON is the most of one entry's JSON a static copy's reader
+// reads.
+const maxEntryJSON = 1 << 16
+
+// fetchStatic reads the transcript of a phase directory published at the
+// address at gives each file of: its entries, state-<i>.json from 1 until
+// one is not there (404 or 403), at most entryCap, each read whole and
+// charged to budget as it arrives, all of them within jsonCap, and checked
+// to follow the one before it before it is kept; and the start's sha256
+// from the first entry ("" when there is none, for Fetch to take from
+// state-0 itself). On an error, the transcript holds the entries checked
+// before it.
+func fetchStatic(ctx context.Context, client *http.Client, at func(string) string, budget *int64) (Transcript, error) {
 	t := Transcript{Contributions: []Entry{}}
+	left := jsonCap
 	for i := 1; ; i++ {
-		body, err := get(ctx, client, fmt.Sprintf("%s/state-%d.json", url, i))
+		name := fmt.Sprintf("state-%d.json", i)
+		body, err := get(ctx, client, at("/"+name), name)
 		if errors.Is(err, errNotThere) {
 			break
 		}
@@ -722,18 +807,31 @@ func fetchStatic(ctx context.Context, client *http.Client, url string, budget *i
 			body.Close()
 			return t, fmt.Errorf("more than %d entries", entryCap)
 		}
-		var e Entry
-		limit := min(1<<16, *budget)
-		r := &io.LimitedReader{R: body, N: limit}
-		err = json.NewDecoder(r).Decode(&e)
+		limit := min(maxEntryJSON, left, *budget)
+		data, err := io.ReadAll(io.LimitReader(body, limit+1))
 		body.Close()
-		*budget -= limit - r.N
+		n := int64(len(data))
 		switch {
-		case (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && r.N == 0 && limit < 1<<16:
-			return t, fmt.Errorf("state-%d.json: more than is left to download (-max-bytes)", i)
 		case err != nil:
-			return t, fmt.Errorf("state-%d.json: %w", i, err)
+			return t, fmt.Errorf("%s: %w", name, plain(err))
+		case n > limit && limit == maxEntryJSON:
+			return t, fmt.Errorf("%s: more than %d bytes, more than an entry may be", name, maxEntryJSON)
+		case n > limit && limit == left:
+			return t, fmt.Errorf("%s: the entries come to more than %d bytes in all, more than a transcript's JSON may be", name, jsonCap)
+		case n > limit:
+			return t, fmt.Errorf("%s: more than is left to download (-max-bytes)", name)
 		}
+		*budget -= n
+		left -= n
+		var e Entry
+		d := json.NewDecoder(bytes.NewReader(data))
+		if err := d.Decode(&e); err != nil {
+			return t, fmt.Errorf("%s: %w", name, err)
+		}
+		if rest := bytes.TrimSpace(data[d.InputOffset():]); len(rest) > 0 {
+			return t, fmt.Errorf("%s: more than one JSON value", name)
+		}
+		e.At = e.At.UTC()
 		if i == 1 {
 			if !isSHA256(e.Prev) {
 				return t, fmt.Errorf("the start's sha256 is %q", e.Prev)
@@ -752,25 +850,37 @@ func fetchStatic(ctx context.Context, client *http.Client, url string, budget *i
 // has no such file.
 var errNotThere = errors.New("not there (404 or 403)")
 
-// get returns url's body, if it answers 200.
-func get(ctx context.Context, client *http.Client, url string) (io.ReadCloser, error) {
+// get returns url's body, if it answers 200. Its errors name what was
+// asked for, what, never url, which can carry credentials (the second
+// review, 9).
+func get(ctx context.Context, client *http.Client, url, what string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", what, plain(err))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", what, plain(err))
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return resp.Body, nil
 	case http.StatusNotFound, http.StatusForbidden:
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s: %w", url, errNotThere)
+		return nil, fmt.Errorf("%s: %w", what, errNotThere)
 	}
 	resp.Body.Close()
-	return nil, fmt.Errorf("%s: %w", url, statusError(resp.StatusCode))
+	return nil, fmt.Errorf("%s: %w", what, statusError(resp.StatusCode))
+}
+
+// plain is err, a request's, without the address it was made to (a
+// url.Error's), which can carry credentials.
+func plain(err error) error {
+	var u *neturl.Error
+	if errors.As(err, &u) {
+		return fmt.Errorf("%s: %w", u.Op, u.Err)
+	}
+	return err
 }
 
 // existing returns the sha256, in hex, of the state at path, or "" when
@@ -832,11 +942,14 @@ func getState(ctx context.Context, client *http.Client, url string) (*http.Respo
 	for try := 1; ; try++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return nil, err
+			return nil, plain(err)
 		}
 		resp, err := client.Do(req)
-		if err != nil || resp.StatusCode != http.StatusServiceUnavailable || try == busyTries {
-			return resp, err
+		if err != nil {
+			return nil, plain(err)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || try == busyTries {
+			return resp, nil
 		}
 		resp.Body.Close()
 		wait := 10 * time.Second
@@ -862,7 +975,7 @@ func download(ctx context.Context, client *http.Client, url, dir, path, hash str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("%s: %w", url, statusError(resp.StatusCode))
+		return "", 0, statusError(resp.StatusCode)
 	}
 	f, err := durable.CreatePublic(dir, ".download-")
 	if err != nil {

@@ -95,7 +95,7 @@ func TestSignature(t *testing.T) {
 	}
 
 	// An acceptance reads back as the program printed it, and nothing else.
-	line := Acceptance{Phase: phase, Entry: e}.Line()
+	line := lineOf(t, Acceptance{Phase: phase, Entry: e})
 	if a, err := ReadAcceptance(line); err != nil || a.Entry.CheckSig(pub, a.Phase) != nil {
 		t.Errorf("an acceptance as printed: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestProof(t *testing.T) {
 	e.SHA256, e.Participant = strings.Repeat("22", 32), "mallory"
 	b := Sign(key, phase, e)
 	proof := Equivocated(pub, phase, a, b, "these two")
-	line := proof.Proof.Line()
+	line := lineOf(t, proof.Proof)
 	if n := len([]rune(line)); n <= 1000 {
 		t.Fatalf("the evidence is %d runes, want more than an error line's 1,000", n)
 	}
@@ -250,7 +250,7 @@ func TestProof(t *testing.T) {
 	}
 	// An acceptance's line comes through it whole too.
 	printed.Reset()
-	if _, err := termsafe.NewWriter(&printed).Write([]byte(Acceptance{Phase: phase, Entry: a}.Line())); err != nil {
+	if _, err := termsafe.NewWriter(&printed).Write([]byte(lineOf(t, Acceptance{Phase: phase, Entry: a}))); err != nil {
 		t.Fatal(err)
 	}
 	if acc, err := ReadAcceptance(printed.String()); err != nil || acc.Entry.CheckSig(pub, acc.Phase) != nil || acc.Entry.Participant != a.Participant {
@@ -345,4 +345,14 @@ func TestProof(t *testing.T) {
 	if hex.EncodeToString(pub) != proof.Proof.Key {
 		t.Errorf("the evidence names the key %s, not %x", proof.Proof.Key, []byte(pub))
 	}
+}
+
+// lineOf is v's Line, or a failed test.
+func lineOf(t testing.TB, v interface{ Line() (string, error) }) string {
+	t.Helper()
+	line, err := v.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
 }

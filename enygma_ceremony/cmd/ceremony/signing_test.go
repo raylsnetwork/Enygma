@@ -88,7 +88,7 @@ func resigned(t *testing.T, a transcript.Acceptance, keyFile string, change func
 	change(&e)
 	a.Entry = transcript.Sign(key, a.Phase, e)
 	path := filepath.Join(t.TempDir(), "acceptance")
-	if err := os.WriteFile(path, []byte(a.Line()+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(lineOf(t, a)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -235,12 +235,12 @@ func TestSignedAcceptances(t *testing.T) {
 	}
 	another := transcript.Acceptance{Phase: transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 16}), Entry: a.Entry}
 	another.Entry = transcript.Sign(key, another.Phase, another.Entry)
-	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-key", pub, "-accepted", another.Line()); code == 0 || !strings.Contains(stdout+stderr, "of another phase") {
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-key", pub, "-accepted", lineOf(t, another)); code == 0 || !strings.Contains(stdout+stderr, "of another phase") {
 		t.Errorf("verify -accepted <an acceptance of another phase>: exit %d\n%s%s", code, stdout, stderr)
 	}
 	unsigned := a
 	unsigned.Entry.Sig = ""
-	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-key", pub, "-accepted", unsigned.Line()); code == 0 || !strings.Contains(stdout+stderr, "no acceptance by the coordinator announced") {
+	if code, stdout, stderr := runCommand("verify", "-dir", dir, "-entries", "-key", pub, "-accepted", lineOf(t, unsigned)); code == 0 || !strings.Contains(stdout+stderr, "no acceptance by the coordinator announced") {
 		t.Errorf("verify -accepted <an unsigned acceptance>: exit %d\n%s%s", code, stdout, stderr)
 	}
 	if code, _, _ := runCommand("verify", "-dir", dir, "-entries", "-accepted", accepted); code != 2 {
@@ -748,4 +748,14 @@ func provenBy(t *testing.T, stdout, pub string) {
 			t.Errorf("check-evidence %v: exit %d, want 2\n%s%s", args, code, out, errOut)
 		}
 	}
+}
+
+// lineOf is v's Line, or a failed test.
+func lineOf(t testing.TB, v interface{ Line() (string, error) }) string {
+	t.Helper()
+	line, err := v.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
 }

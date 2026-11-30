@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -40,6 +39,7 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
 	signKey := keyFlag(fs, "sign-key", "the key the coordinator signs its acceptances with, as announced: a coordinator naming another, or an acceptance not signed with it, is refused")
 	srsPin := fs.String("srs-sha256", "", "a Phase 2: the sha256 of the SRS announced for it; a state handed over that is not a Phase 2 on that SRS is refused before any randomness is drawn")
+	round := fs.Uint64("drand", 0, "the drand round announced for the phase: a coordinator signing for another round, or an acceptance of another, is refused")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
@@ -55,7 +55,10 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(pin) > 1 {
 			return fmt.Errorf("%w: -srs-sha256 is one sha256", errUsage)
 		}
-		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key}
+		if *round != 0 && key == nil {
+			return fmt.Errorf("%w: -drand takes the key announced (-sign-key, or the one this program was built for)", errUsage)
+		}
+		c := &participant.Client{URL: *url, Name: *name, Mine: *mine, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key, Round: *round}
 		if len(pin) == 1 {
 			c.SRS = &pin[0]
 		}
@@ -215,6 +218,23 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
 	evidence := fs.String("evidence", "", "with -key: on EQUIVOCATION or LEFT OUT, write the evidence, whole, to this new file too (it is printed whole, as one line of JSON, either way)")
 	verifyChain := func(args []string, w io.Writer) error {
+		// withEvidence is the proof of a signed pair among the entries read,
+		// whatever else is wrong with them: a step that is not one, an
+		// entry malformed or damaged, a chain not ending at the head (the
+		// second review, 3 and 8); nil when none. It takes the acceptances
+		// of the phase checked and the round announced, as checkAccepted
+		// does.
+		withEvidence := func(t transcript.Transcript, key ed25519.PublicKey, acceptances []transcript.Acceptance, failed error) error {
+			phase := ""
+			if start, err := ceremony.Inspect(transcript.Path(*dir, 0)); err == nil {
+				phase = transcript.Phase(start)
+			}
+			if proof := equivocation(t, key, acceptances, phase, *announcedRound); proof != nil {
+				fmt.Fprintf(w, "NOT VERIFIED: %v\n", failed)
+				return proof
+			}
+			return failed
+		}
 		if *dir == "" || len(args) != 0 || srsIn.given() != (*r1cs != "") || *maxState < 1 || *maxBytes < 1 || (*size != 0 && *name != "") || (*url != "" && *static != "") {
 			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256, or -phase1 with -phase1-head, -phase1-drand and "+
 				"-phase1-close-at) and -r1cs for a Phase 2, at most one of -size and -ceremony, and positive limits", errUsage)
@@ -280,7 +300,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				client = staticClient()
 			}
 			if t, err = transcript.Fetch(context.Background(), client, from, *dir, w, opt); err != nil {
-				return err
+				return withEvidence(t, key, acceptances, err)
 			}
 			err = transcript.CheckStart(*dir, p2, w)
 		} else if *entries {
@@ -289,7 +309,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			t, err = transcript.CheckWith(*dir, p2, w)
 		}
 		if err != nil && !errors.Is(err, transcript.ErrStartNotChecked) {
-			return err
+			return withEvidence(t, key, acceptances, err)
 		}
 		// What was checked must be the phase asked for (audit I3): a host can
 		// serve any phase, and a Phase 2's name comes from its own state-0.
@@ -311,7 +331,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		ending := ""
 		if len(announced) == 1 {
 			if latest := t.Latest(); latest != hex.EncodeToString(announced[0][:]) {
-				return fmt.Errorf("the chain checked ends at sha256 %s, not at the announced head %x: it is not the chain announced, whatever it holds", latest, announced[0])
+				return withEvidence(t, key, acceptances, fmt.Errorf("the chain checked ends at sha256 %s, not at the announced head %x: it is not the "+
+					"chain announced, whatever it holds", latest, announced[0]))
 			}
 			ending = ", the announced head"
 		}
@@ -325,6 +346,14 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			round, serr := transcript.CheckSigned(t, key, phase)
 			switch {
 			case serr != nil:
+				// A pair the key signed is evidence whatever else the chain
+				// holds: an entry damaged elsewhere does not keep it from its
+				// reader (the second review, 8). What is in the chain, and
+				// what is left out, take the chain signed whole.
+				if proof := equivocation(t, key, acceptances, phase, *announcedRound); proof != nil {
+					fmt.Fprintf(w, "NOT SIGNED: %v\n", serr)
+					return proof
+				}
 				return fmt.Errorf("NOT SIGNED: %w", serr)
 			case *announcedRound != 0 && len(t.Contributions) > 0 && round != *announcedRound:
 				return fmt.Errorf("NOT SIGNED for the round announced: every contribution in the chain checked is signed for drand round %d, not %d: "+
@@ -352,7 +381,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				missing = append(missing, h)
 				continue
 			}
-			fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q%s, accepted %s.\n", e.Index, h, e.Participant, githubID(e.Identity), e.At.Format(time.RFC3339))
+			fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q%s, accepted %s.\n", e.Index, h, e.Participant, e.Account(), e.At.Format(time.RFC3339))
 		}
 		if len(missing) > 0 {
 			return fmt.Errorf("not in the chain checked: %s", strings.Join(missing, ", "))
@@ -390,9 +419,6 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if !errors.As(err, &proof) {
 			return err
 		}
-		// The address downloaded from, as anyone may reach it: no
-		// credentials, and no local directory's path, the checker's own.
-		proof.Proof.Source = publicAddress(cmp.Or(*url, *static))
 		return publishProof(proof, w, *evidence)
 	}
 }
@@ -403,7 +429,11 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 // on one line cut short, and evidence must reach its reader whole (the
 // remediation review, §4).
 func publishProof(proof *transcript.ProofError, w io.Writer, path string) error {
-	line := proof.Proof.Line()
+	line, err := proof.Proof.Line()
+	if err != nil {
+		// Never a blank file to publish (the second review, 19).
+		return fmt.Errorf("%w; its evidence cannot be written as JSON (%v): keep what verify was given, and tell the organizers", proof, err)
+	}
 	// What check-evidence will say of it, said here first: evidence that
 	// does not prove its verdict alone is not passed off as proof.
 	key, err := transcript.ParseKey(proof.Proof.Key)
@@ -439,22 +469,15 @@ func publishProof(proof *transcript.ProofError, w io.Writer, path string) error 
 	return fmt.Errorf("%w: the evidence is %s; %s", proof, where, publish)
 }
 
-// publicAddress is s, an address verify downloaded from, without the
-// credentials it may carry (user:password@), for evidence to publish and
-// what verify prints.
+// publicAddress is s, an address verify downloads from, as verify prints
+// it: its scheme, host and port alone, as anything more (credentials, a
+// path or a query) can be what reaches the host (the second review, 9).
 func publicAddress(s string) string {
 	u, err := neturl.Parse(s)
-	if err == nil && u.Opaque == "" {
-		u.User = nil
-		return u.String()
+	if err != nil || u.Opaque != "" || u.Host == "" {
+		return "the address given"
 	}
-	// Not an address with an authority it reads (bot:token@host, with no
-	// scheme, parses as an opaque one): what comes before an @ may be
-	// credentials.
-	if at := strings.LastIndex(s, "@"); at >= 0 {
-		return s[at+1:]
-	}
-	return s
+	return (&neturl.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // checkEvidence checks evidence verify wrote (transcript.Proof) with the
@@ -502,7 +525,7 @@ func staticClient() *http.Client {
 // checked against their sha256s wherever they come from.
 func followHTTPS(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" {
-		return fmt.Errorf("a redirect to %s, which is not over HTTPS", req.URL.Redacted())
+		return fmt.Errorf("a redirect to %s, which is not over HTTPS", publicAddress(req.URL.String()))
 	}
 	if len(via) >= 10 {
 		return errors.New("more than 10 redirects")
@@ -519,13 +542,40 @@ func phaseFlags(start ceremony.Info, srs string) string {
 	return fmt.Sprintf("-size %d", start.N)
 }
 
+// equivocation is the proof that t holds, signed with key, another
+// contribution than one of acceptances as the same number of the same run;
+// nil when none does. It takes the acceptances of phase and of round (each
+// when not empty), as checkAccepted does, and no more of t than the
+// entries it compares, wherever they stand in it: a pair signed with key
+// is evidence whatever else t holds, a chain misnumbered included (the
+// second review, 8).
+func equivocation(t transcript.Transcript, key ed25519.PublicKey, acceptances []transcript.Acceptance, phase string, round uint64) *transcript.ProofError {
+	if key == nil {
+		return nil
+	}
+	for _, a := range acceptances {
+		e := a.Entry
+		if phase != "" && a.Phase != phase || round != 0 && e.Round != round {
+			continue
+		}
+		for _, other := range t.Contributions {
+			if other.Index == e.Index && transcript.Equivocation(key, a.Phase, e, other) {
+				return transcript.Equivocated(key, a.Phase, e, other, "the one accepted and the one in the chain checked")
+			}
+		}
+	}
+	return nil
+}
+
 // checkAccepted finds each acceptance in t, a chain of phase whose every
 // entry is signed with key for drand round (ADR 0009; zero when t holds
 // none and no round was announced). An acceptance of this run of the phase
 // that t holds otherwise is equivocation: two contributions the coordinator
 // signed as one. One the announced chain (t ends at the announced head,
-// headed; "" when none was given) ends before is a contribution the
-// coordinator accepted and left out. Each is proof against it, a
+// headed; "" when none was given) ends before, holding no contribution of
+// its sha256, is a contribution the coordinator accepted and left out;
+// holding one, the coordinator signed two numbers for one contribution,
+// which is in. Each of the first two is proof against it, a
 // transcript.ProofError, printed whole for anyone to check with the key
 // (and a LEFT OUT's head against the announcement).
 func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string, round uint64, headed string, acceptances []transcript.Acceptance, w io.Writer) error {
@@ -544,20 +594,33 @@ func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string,
 			return errors.New("-accepted: the chain checked holds no contribution, and no -drand names the round announced: " +
 				"give -drand <the round announced>, which tells this run of the phase from any other")
 		case int(e.Index) > len(t.Contributions):
+			// Its bytes are in the chain under another number: not left
+			// out, but signed with two numbers (the second review, 3).
+			if in, ok := t.Find(e.SHA256); ok {
+				return fmt.Errorf("-accepted: contribution %d's acceptance, of sha256 %s, names a number past the chain checked, which ends "+
+					"at contribution %d; but the chain holds that sha256 as contribution %d: it is in, and the coordinator signed two "+
+					"numbers for it:\n%s", e.Index, e.SHA256, len(t.Contributions), in.Index, transcript.Evidence(phase, e, in))
+			}
 			var last *transcript.Entry
 			if n := len(t.Contributions); n > 0 {
 				last = &t.Contributions[n-1]
 			}
 			return transcript.LeftOut(key, a, headed, len(t.Contributions), last)
 		case transcript.Equivocation(key, phase, e, t.Contributions[e.Index-1]):
-			proof := transcript.Equivocated(key, phase, e, t.Contributions[e.Index-1], "the one accepted and the one in the chain checked")
+			what := "the one accepted and the one in the chain checked"
+			// Its bytes elsewhere in the chain: in, under another number,
+			// as well (the second review, 3).
+			if in, ok := t.Find(e.SHA256); ok && in.Index != e.Index {
+				what += fmt.Sprintf("; the chain holds the sha256 accepted, %s, as contribution %d", e.SHA256, in.Index)
+			}
+			proof := transcript.Equivocated(key, phase, e, t.Contributions[e.Index-1], what)
 			proof.Proof.Head, proof.Proof.Length = headed, len(t.Contributions)
 			return proof
 		case !transcript.SameEntry(e, t.Contributions[e.Index-1]):
 			return fmt.Errorf("-accepted: the chain checked holds another contribution %d than the one accepted:\n%s",
 				e.Index, transcript.Evidence(phase, e, t.Contributions[e.Index-1]))
 		}
-		fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q, accepted and signed %s: in the chain checked.\n", e.Index, e.SHA256, e.Participant, e.At.Format(time.RFC3339))
+		fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q%s, accepted and signed %s: in the chain checked.\n", e.Index, e.SHA256, e.Participant, e.Account(), e.At.Format(time.RFC3339))
 	}
 	return nil
 }
@@ -666,17 +729,6 @@ func sameAddress(a, b string) bool {
 		return strings.ToLower(u.Scheme+"://"+u.Hostname()+":"+port) + strings.TrimSuffix(u.EscapedPath(), "/")
 	}
 	return norm(a) == norm(b)
-}
-
-// githubID is ", GitHub account #<id>" for a GitHub identity, and nothing
-// for another: the account is its id, and a login can be renamed, and taken
-// by another account later (audit L17). The identity comes from the host
-// checked, so an id that is not all digits is shown as none.
-func githubID(identity string) string {
-	if id, ok := strings.CutPrefix(identity, "github:"); ok && id != "" && strings.Trim(id, "0123456789") == "" {
-		return ", GitHub account #" + id
-	}
-	return ""
 }
 
 // versionCmd prints the commit this program was built from.
