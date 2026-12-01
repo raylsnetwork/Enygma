@@ -2322,6 +2322,7 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 // contribution, and returns the file and its sha256.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, deadline time.Time, prevSize int64) (string, [32]byte, error) {
 	rc := http.NewResponseController(w)
+	deadline = s.wall(deadline)
 	if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return "", [32]byte{}, err
 	}
@@ -2794,6 +2795,15 @@ func refusal(err error, paths ...string) string {
 // for the upload's answer that long, and a minute more.
 const CheckTime = 15 * time.Minute
 
+// wall is t, a time on the coordinator's clock (Config.now), as a time on
+// the wall clock, which a connection's deadlines are set on: as long from
+// time.Now as t is from the coordinator's now. With the default clock it is
+// t; with another (a test's, set to a fixed date) a deadline still leaves
+// the time the turn allows, rather than having passed, or never coming.
+func (s *Server) wall(t time.Time) time.Time {
+	return time.Now().Add(t.Sub(s.cfg.now()))
+}
+
 // answerWithin gives an answer d to be written from now, whatever the
 // server's WriteTimeout: within (replyTime) for most, an upload's check
 // its own (CheckTime), then its answer.
@@ -2962,7 +2972,7 @@ func (s *Server) sendFile(w http.ResponseWriter, path string, deadline time.Time
 		return nil
 	}
 	if !deadline.IsZero() {
-		if err := within(deadline); err != nil {
+		if err := within(s.wall(deadline)); err != nil {
 			return err
 		}
 		_, err = io.Copy(w, f)
