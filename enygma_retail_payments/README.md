@@ -1,7 +1,7 @@
 # Enygma Retail Payments
 
 > **WARNING: Demo purposes only.**
-> `enygmapayment.config.json` contains well-known [Hardhat default private keys](https://hardhat.org/hardhat-network/docs/reference#accounts) that are publicly visible on the internet. Do **not** use these keys on any real network or to hold real funds. Replace them with your own keys before any non-local deployment.
+> `enygmapayment.config.json` contains private keys of this repository's own development mnemonic (the one in `enygma_dvp/hardhat.config.js`; they are not Hardhat's default accounts). They are public because this repository publishes them. Do **not** use these keys on any real network or to hold real funds. Replace them with your own keys before any non-local deployment.
 
 ## Motivation
 

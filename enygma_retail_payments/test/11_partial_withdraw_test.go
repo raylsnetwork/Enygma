@@ -28,7 +28,7 @@ package tests
 // relayer tests the retail relayer with RELAYER_FEE_SPEND_PRIVATE_KEY=123456789
 // and RELAYER_MIN_FEE=1:
 //
-//	cd relayer && RELAYER_PRIVATE_KEY=9883c26cc126a37158c4ffcc9d401d3ffa41187d9b1a18ce4912398d22597cda \ // gitleaks:allow (public Hardhat demo account)
+//	cd relayer && RELAYER_PRIVATE_KEY=9883c26cc126a37158c4ffcc9d401d3ffa41187d9b1a18ce4912398d22597cda \ // gitleaks:allow (public development account, see enygmapayment.config.json)
 //	  RELAYER_API_KEY=test-api-key-dev-only RELAYER_FEE_SPEND_PRIVATE_KEY=123456789 \
 //	  RELAYER_MIN_FEE=1 go run .
 //
