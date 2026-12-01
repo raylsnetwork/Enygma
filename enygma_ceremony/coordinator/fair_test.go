@@ -558,10 +558,13 @@ func stalledUpload(h *harness, name string) time.Duration {
 // holds the turn no longer than -turn.
 func TestUploadEndsAtTheTurnsDeadline(t *testing.T) {
 	h := newHarness(t, Config{Auth: AuthOpen})
-	h.clock.Store(time.Now().Add(-turnTime + time.Second).UnixNano()) // the turn drawn now ends a second from now, in real time
 	h.addrs["holder"] = "192.0.2.1"
 	h.register("holder", Registration{})
 	wantStatus(t, "holder", h.ask("holder"), Go, 0)
+	if code, _ := h.do("holder", http.MethodGet, "/v1/state", nil); code != http.StatusOK {
+		t.Fatalf("holder downloading: %d", code)
+	}
+	h.pass(turnTime-time.Second, "holder") // the turn has a second left
 	if held := stalledUpload(h, "holder"); held > 5*time.Second {
 		t.Fatalf("the upload went on for %s, past the turn's deadline", held)
 	}

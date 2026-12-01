@@ -60,9 +60,6 @@ func slowUploadOverHTTP2(t *testing.T, cut bool) {
 	replyTime = 500 * time.Millisecond
 	t.Cleanup(func() { replyTime = saved })
 	h := newHarness(t, Config{Auth: AuthOpen})
-	if cut { // the turn drawn now ends a second from now, in real time
-		h.clock.Store(time.Now().Add(-turnTime + time.Second).UnixNano())
-	}
 	ts := httptest.NewUnstartedServer(h.srv.Handler())
 	ts.EnableHTTP2 = true
 	ts.Config.WriteTimeout = time.Second
@@ -102,6 +99,12 @@ func slowUploadOverHTTP2(t *testing.T, cut bool) {
 	}
 	_, state := call(http.MethodGet, "/v1/state", s.Token, nil)
 	next := h.contribution(state)
+	if cut { // the turn has a second left, its holder asking all along
+		for d := turnTime - time.Second; d > 0; d -= 20 * time.Second {
+			h.tick(min(20*time.Second, d))
+			call(http.MethodPost, "/v1/turn", s.Token, nil)
+		}
+	}
 	body, upload := io.Pipe()
 	if cut {
 		go func() { _, _ = upload.Write(next[:1]) }() // and then nothing, past the turn's end
