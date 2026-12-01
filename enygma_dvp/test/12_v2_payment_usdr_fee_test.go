@@ -22,7 +22,7 @@ package tests
 //	Terminal 2 (once): CC=/usr/bin/clang go build -C scripts -o /tmp/init_payment ./cmd/init_payment && /tmp/init_payment
 //	Terminal 3: cd gnark_circuits && go run ./cmd/server
 //	Terminal 4: cd relayer && \
-//	              RELAYER_PRIVATE_KEY=9883c26cc126a37158c4ffcc9d401d3ffa41187d9b1a18ce4912398d22597cda \ // gitleaks:allow (public Hardhat demo account, see enygmadvp.config.json)
+//	              RELAYER_PRIVATE_KEY=9883c26cc126a37158c4ffcc9d401d3ffa41187d9b1a18ce4912398d22597cda \ // gitleaks:allow (public development account, see enygmadvp.config.json)
 //	              RELAYER_API_KEY=test-api-key-dev-only \
 //	              RELAYER_DVP_ADDR=<from build/payment_receipts.json> \
 //	              RELAYER_RECEIPTS_PATH=../build/payment_receipts.json \

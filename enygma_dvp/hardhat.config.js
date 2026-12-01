@@ -21,7 +21,8 @@ try {
       timeout: 10000000,
       chainId: 1337,
       accounts: {
-        // WARNING: This mnemonic is the well-known Hardhat default and is for demo/local development only.
+        // WARNING: This mnemonic is this repository's own development mnemonic, not Hardhat's default
+        // one. It is public because it is committed here, and is for demo/local development only.
         // Never use it on any public or production network. Do not send real funds to these addresses.
         mnemonic:
           "federal unhappy avoid mistake life barrel beauty raccoon recycle unknown review link",

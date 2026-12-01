@@ -18,3 +18,8 @@ e12d736271a4e8afc458fe6ddce226fd23d32445:enygma_ceremony/cmd/ceremony/seal.go:ge
 # the PR branch's commit, no longer match main's history.
 26ed95461f661bbc08fdafc6b448459bbe19d50f:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:547
 26ed95461f661bbc08fdafc6b448459bbe19d50f:enygma_ceremony/cmd/ceremony/seal.go:generic-api-key:550
+
+# enygma_payments/demo_instructions.md, line 109 at 3d269145: a deployed token
+# contract's address in an example log ("token_address = 0x…"), no secret. The
+# line is gone from the file; .gitleaks.toml used to allowlist the whole path.
+3d269145c7892e078f36d9d542b1f361256f7cbc:enygma_payments/demo_instructions.md:generic-api-key:109
