@@ -93,20 +93,23 @@ nor from the coordinator.
    most 5 turns, and is told it is its turn at most 20 times, then stops: an honest coordinator
    gives one turn, and another or two after one lost to a network or a slow machine, and each
    turn draws new randomness on a state it hands over.
-4. **On your turn** it downloads the latest state and says what it is: the Phase 2's name, its
-   SRS and each circuit's constraint system, by sha256: compare them with the announcement. It
-   takes a Phase 2 only on the SRS of Hermez's powers of tau imported (`version` prints its
-   sha256), and stops before drawing any randomness if the state is on another. Then it adds your
-   randomness and uploads the result: about 11 s on a 10-core laptop, a minute on one core, with
-   a 40 MB state each way. (A rehearsal's Phase 2 on another SRS
-   runs as `join -srs-sha256 <its sha256, as announced>`, and the program then warns that it is
-   not Hermez's. `contribute`, by hand, takes a Phase 2 on Hermez's import alone too, and the same
-   flag.)
+4. **Before contributing** the program verifies the production Phase 2 from the pinned opening
+   through the exact state offered for your turn. The opening binds the imported Hermez SRS and
+   the 12 release circuits. Compare the opening and SRS digests printed by `version` with the
+   announcement. The client downloads public states and checks each contribution in order.
+   Each state is about 40 MB, so joining after 100 contributions can require about 4 GB of
+   downloads before your turn can complete. The default limit for history is 64 GiB. For a
+   longer announced ceremony, `join -max-bytes N` raises the limit to N bytes.
+   An unavailable or invalid chain stops the contribution
+   before any contribution randomness is drawn. The program then adds your randomness and uploads
+   the next state. For a rehearsal on another SRS, use `join -srs-sha256 <its announced sha256>`.
 5. **You get a receipt:** your contribution's sha256, printed as soon as the coordinator accepts
    your contribution. Publish it yourself, somewhere the coordinator has no say. A release built
    for the coordinator's signing key (`version` names it) takes the coordinator's acceptance only
    signed with that key, the one announced, and prints it, one line of JSON: keep that line in a
-   file. It shows anyone the coordinator accepted your contribution, as number so-and-so of this
+   file. On a new contribution it checks the signed attribution against the name you supplied
+   in open mode or the account you signed into on GitHub. It also checks the published entry
+   against the signed acceptance. The signature shows anyone the coordinator accepted your contribution, as number so-and-so of this
    run of the phase: the run its drand round names, which the program prints to compare with the
    announcement (`join -drand <the round announced>` refuses, before anything is sent, a
    coordinator signing for another).
@@ -409,8 +412,9 @@ in:
     for an app with access to the participant's repositories, and ask for that code too (audit
     L16). The filter is best-effort (a code in lower case, or without its dash, passes); the
     program's own line is the rule: one code.
-  - The program then sends the token it was granted to the coordinator, which reads the
-    account's login, id and age with it. So the coordinator sees each participant's token.
+  - The program reads the account's login and numeric ID directly from GitHub. It then sends
+    the token to the coordinator, which checks the account and its age. The coordinator sees
+    each participant's token.
   - The program sends only an OAuth app's token (`gho_`) granted with no scope, which opens
     nothing but the public profile. It refuses, before sending, one granted with a scope (the
     coordinator named an app the participant once gave more), and one of a GitHub App (`ghu_`),
@@ -633,7 +637,8 @@ start its Phase 2 from Hermez's import, and use the release's line as it is.)
      seal nothing: the queue is open to anyone, and a chain without
      them is one nobody you trust contributed to. Rerun the phase, or stop the coordinator, have a
      lined-up contributor contribute by hand on the latest state (`rayls-ceremony contribute -in <latest>
-     -out <next> -prev <its sha256>`, `<next>` outside the phase's directory), and add it with
+     -out <next> -prev <its sha256>`, `<next>` outside the phase's directory;
+     add `-transcript <dir>` for a later production Phase 2 state), and add it with
      `rayls-ceremony append -dir <dir> -in <next> -name <their name> -sign-key <the key file>`, which
      checks it on top of the
      latest, writes it and its entry as an upload would be (`hand:<its sha256, cut short>` for
@@ -805,9 +810,13 @@ Other commands:
 - `rayls-ceremony info <state>` says what a state file holds.
 - `rayls-ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
-- `rayls-ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a rehearsal's announced SRS>]`
-  checks a private copy of A before contributing: a Phase 2 only on Hermez's import, but given
-  `-srs-sha256`. The final name B is published in one
+- `rayls-ceremony contribute -in A -out B [-transcript DIR] [-prev <A's sha256>] [-srs-sha256 <a rehearsal's announced SRS>]`
+  checks a private copy of A before contributing. For the production opening, its pinned digest
+  suffices. For any later production state N, give `-transcript DIR` containing `state-0`
+  through `state-N`. The command checks every transition and requires the last state to match A.
+  Use `-max-bytes N` for an archive larger than the default 64 GiB.
+  The optional `-prev` additionally pins A to a digest you obtained independently.
+  A rehearsal on another SRS uses `-srs-sha256`. The final name B is published in one
   operation and must be unused. Allow two state-sized files for the private input and
   contribution, plus one beside B when publication requires a copy. When the output volume cannot enforce private permissions, the private
   files reside in the user's temporary directory. Use an output directory whose writers
@@ -969,10 +978,10 @@ Anyone can check a ceremony without trusting the coordinator:
   beacon is a drand round out after the close and the last contribution, which the seals check.
   Someone who reseals with the announced head and round, and compares the keys, would see a
   coordinator or sealer who did otherwise.
-- **It could serve a Phase 2 from an SRS of its own,** whose α and β it knows, and forge proofs
-  with the keys however many contributed. A Phase 2 starts only from the SRS whose sha256 is
-  given (`-srs-sha256`), and the page and every Phase 2 receipt show that sha256: it must be the
-  one announced, which independent resealers of Phase 1 confirmed.
+- **It can mislabel the state it serves.** The production participant checks the complete
+  opening digest and every public transition through its input before drawing randomness.
+  Reviewers derive that opening independently from the Hermez import and the release circuits
+  before the participant binary is tagged.
 - **It can leave someone out,** by refusing or reordering turns, and it can tell someone it left
   out that they are in: everything the program checks of its contribution, the coordinator
   answers, and it could serve each participant a chain of their own. So a contribution counts only

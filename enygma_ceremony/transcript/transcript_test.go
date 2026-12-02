@@ -455,6 +455,45 @@ func TestCheckPhase2Start(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("authenticate the exact offered prefix", func(t *testing.T) {
+		genesis, err := ceremony.Inspect(Path(dir, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tip, err := ceremony.Inspect(Path(dir, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPhase2Prefix("", genesis, genesis.Hash, DefaultMaxBytes); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPhase2Prefix(dir, tip, genesis.Hash, DefaultMaxBytes); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPhase2Prefix(dir, tip, genesis.Hash, 1); err == nil {
+			t.Fatal("verified a prefix exceeding its byte budget")
+		}
+		if err := CheckPhase2Prefix(dir, tip, other.SHA256, DefaultMaxBytes); err == nil {
+			t.Fatal("verified a chain whose start differs from the pin")
+		}
+		// A second, independently valid contribution at position one. Its
+		// immediate successor must not be accepted atop the original one.
+		sibling, err := ceremony.Contribute(Path(dir, 0), p("sibling"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPhase2Prefix(dir, sibling.Info, genesis.Hash, DefaultMaxBytes); err == nil {
+			t.Fatal("verified a sibling whose digest differs from the stored tip")
+		}
+		wrongBranch, err := ceremony.Contribute(p("sibling"), Path(dir, 2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(Path(dir, 2))
+		if err := CheckPhase2Prefix(dir, wrongBranch.Info, genesis.Hash, DefaultMaxBytes); err == nil {
+			t.Fatal("verified a contribution through a different predecessor")
+		}
+	})
 
 	tr, err := Check(dir, io.Discard)
 	if !errors.Is(err, ErrStartNotChecked) || len(tr.Contributions) != 1 {

@@ -141,6 +141,9 @@ type Client struct {
 	// MaxState is the most to download as one state; ceremony.DefaultMaxState
 	// when zero. A coordinator sending more is refused before it is decoded.
 	MaxState int64
+	// MaxBytes bounds the total history downloaded to authenticate a Phase 2
+	// turn. Zero uses transcript.DefaultMaxBytes.
+	MaxBytes int64
 	// GitHubApp is the client ID of the ceremony's GitHub OAuth app, as the
 	// release was built with it: a coordinator naming another for a GitHub
 	// phase is refused before anything is asked of GitHub (audit M4). Empty
@@ -161,6 +164,9 @@ type Client struct {
 	// the one the program pins, Hermez's import (ADR 0010), when no SRS was
 	// announced to it. A Phase 1, a rehearsal's alone, passes it.
 	Phase2SRS *[32]byte
+	// Phase2Start authenticates a production Phase 2 by its state-0 digest
+	// and the cryptographic updates through the exact bytes offered.
+	Phase2Start *[32]byte
 	// Round, when not zero, is the drand round announced for the phase: a
 	// coordinator signing for another round is refused before anything is
 	// uploaded, and an acceptance of another is not taken, as it is of
@@ -168,7 +174,12 @@ type Client struct {
 	// Zero checks nothing, and the program prints the round to compare.
 	Round uint64
 
+	githubAPI   string      // test override for GitHub's /user endpoint
+	account     attribution // independently read from GitHub for githubToken
+	registered  attribution // public attribution for the current registration
 	cfg         coordinator.ClientConfig
+	prefix      *ceremony.Phase2Prefix
+	prefixBytes int64
 	made        []made                                     // every contribution this run made, uploaded or not
 	refused     [][32]byte                                 // those of made the coordinator refused outright (unheard)
 	session     string                                     // the token the coordinator knows this participant by
@@ -185,7 +196,19 @@ type Client struct {
 // (audit I15).
 type made struct {
 	ceremony.Receipt
-	phase string
+	phase      string
+	registered attribution // registration under which this contribution was made
+}
+
+type attribution struct {
+	name string
+	id   string
+}
+
+// matches checks the fields this run can establish. A previous run's
+// display name and open registration ID cannot be recovered from its hash.
+func (a attribution) matches(name, id string) bool {
+	return (a.name == "" || a.name == name) && (a.id == "" || a.id == id)
 }
 
 // Result is the participant's contribution, as the coordinator recorded it.
@@ -252,6 +275,26 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		// As often as the coordinator asks, within bounds (audit R-059).
 		c.Heartbeat = min(max(time.Duration(c.cfg.Heartbeat*float64(time.Second)), 10*time.Millisecond), time.Minute)
 	}
+	var stopPrefetch func() error
+	if c.Phase2Start != nil {
+		if c.MaxBytes < 0 {
+			return Result{}, fmt.Errorf("the Phase 2 history's byte limit must be positive")
+		}
+		c.prefix = ceremony.NewPhase2Prefix(*c.Phase2Start)
+		c.prefixBytes = c.MaxBytes
+		if c.prefixBytes == 0 {
+			c.prefixBytes = transcript.DefaultMaxBytes
+		}
+		defer func() {
+			if stopPrefetch != nil {
+				stopPrefetch()
+			}
+			c.prefix = nil
+		}()
+		if err := c.prefetchPhase2(ctx); err != nil {
+			return Result{}, err
+		}
+	}
 	err := c.join(ctx)
 	if c.cfg.Auth == coordinator.AuthGitHub {
 		c.notice() // after the sign-in, whatever came of it
@@ -311,10 +354,20 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		case coordinator.Queued:
 			rejoined, lastTurn = 0, "" // queued again, the next go is another turn
 			c.waiting(r)
+			if c.prefix != nil && stopPrefetch == nil {
+				stopPrefetch = c.followPhase2WhileQueued(ctx)
+			}
 			if err := c.wait(ctx, pollFor(r.Poll)); err != nil {
 				return Result{}, err
 			}
 		case coordinator.Go:
+			if stopPrefetch != nil {
+				err := stopPrefetch()
+				stopPrefetch = nil
+				if err != nil {
+					return Result{}, err
+				}
+			}
 			// A coordinator can hand out turn after turn, each a download
 			// and a contribution: a run takes only so many turns, and so
 			// many goes in all, a turn asked again after a dropped network
@@ -586,7 +639,11 @@ func (c *Client) join(ctx context.Context) error {
 		if c.Name == "" && c.AskName != nil && !c.nameAsked {
 			c.Name, c.nameAsked = c.AskName(), true
 		}
-		return c.register(ctx, coordinator.Registration{Name: c.Name})
+		name, err := coordinator.OpenName(c.Name)
+		if err != nil {
+			return err
+		}
+		return c.register(ctx, coordinator.Registration{Name: name}, attribution{name: name})
 	case coordinator.AuthGitHub:
 		// A client ID is letters, digits, dots, dashes and underscores: one
 		// that is anything else is no app's, and could carry a message.
@@ -602,16 +659,20 @@ func (c *Client) join(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			c.githubToken = token
+			account, err := c.githubIdentity(ctx, token)
+			if err != nil {
+				return fmt.Errorf("checking your account with GitHub before registration: %w", err)
+			}
+			c.githubToken, c.account = token, account
 		}
-		return c.register(ctx, coordinator.Registration{GitHubToken: c.githubToken})
+		return c.register(ctx, coordinator.Registration{GitHubToken: c.githubToken}, c.account)
 	}
 	return fmt.Errorf("the coordinator admits participants by %q, which this program does not know: is it out of date?", fromCoordinator(string(c.cfg.Auth)))
 }
 
 // register registers with the coordinator, waiting while it takes no more
 // registrations from this network address.
-func (c *Client) register(ctx context.Context, reg coordinator.Registration) error {
+func (c *Client) register(ctx context.Context, reg coordinator.Registration, want attribution) error {
 	body, err := json.Marshal(reg)
 	if err != nil {
 		return err
@@ -632,6 +693,16 @@ func (c *Client) register(ctx context.Context, reg coordinator.Registration) err
 		if err != nil {
 			return fmt.Errorf("joining: %w", err)
 		}
+		if !want.matches(s.Participant, s.Identity) {
+			return errors.New("the coordinator registered a different participant name or account")
+		}
+		if c.cfg.Auth == coordinator.AuthOpen {
+			handle, open := strings.CutPrefix(s.Identity, "open:")
+			if !open || handle == "" || len(s.Identity) > transcript.MaxIdentity {
+				return errors.New("the coordinator supplied no valid public open registration identity")
+			}
+		}
+		c.registered = attribution{name: s.Participant, id: s.Identity}
 		c.session = s.Token
 		name := fromCoordinator(s.Participant)
 		fmt.Fprintf(c.Out, "Joined as %s.\n", name)
@@ -777,6 +848,12 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 		return Result{}, fmt.Errorf("the coordinator handed over %s, not one on the SRS of Hermez's powers of tau, of sha256 %x, that this program takes: "+
 			"stopping before any randomness is drawn (a rehearsal's participant gives its SRS with -srs-sha256)", phaseOf(info), *c.Phase2SRS)
 	}
+	if c.Phase2Start != nil && info.Kind == ceremony.KindPhase2 {
+		if err := c.verifyPhase2Turn(ctx, info, state, turn); err != nil {
+			c.unheard()
+			return Result{}, fmt.Errorf("stopping before drawing contribution randomness: %w", err)
+		}
+	}
 	fmt.Fprintf(c.Out, "It is %s; compare with the announcement.\n%s", phaseOf(info), ceremony.Circuits(info, circuitLines))
 	fmt.Fprintln(c.Out, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
 	c.event(Event{Stage: StageContributing})
@@ -806,7 +883,7 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	phase := transcript.Phase(info)
 	// Kept before the upload: if its answer is lost, the coordinator's later
 	// "done" is checked against this, not taken on its word.
-	c.made = append(c.made, made{Receipt: receipt, phase: phase})
+	c.made = append(c.made, made{Receipt: receipt, phase: phase, registered: c.registered})
 	state = nil // the next state is all an upload needs
 	fmt.Fprintln(c.Out, "Uploading; the coordinator checks your contribution before answering.")
 	r, err := c.upload(ctx, next.Bytes())
@@ -840,7 +917,7 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 		return Result{}, fmt.Errorf("the coordinator recorded contribution %d sha256 %x, but yours is %d sha256 %x",
 			r.Index, got, receipt.Index, receipt.Hash)
 	}
-	return c.accepted(ctx, r, receipt.Index, receipt.Hash, &receipt.In, receipt.Info, phase, false)
+	return c.accepted(ctx, r, receipt.Index, receipt.Hash, &receipt.In, receipt.Info, phase, c.registered, false)
 }
 
 // circuitLines is the most circuits a turn lists, a line each: a protocol
@@ -865,14 +942,27 @@ func phaseOf(i ceremony.Info) string {
 // contributor with none. Then the transcript is read back: one that cannot
 // be read leaves the receipt standing, unconfirmed; one read that does not
 // hold it, or is no chain, is the coordinator contradicting itself.
-func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, phase string, already bool) (Result, error) {
+func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, phase string, want attribution, already bool) (Result, error) {
+	description := "your contribution"
+	if already {
+		description = "the contribution matching your saved hash"
+		if want.id == "" {
+			fmt.Fprintln(c.Out, "Your saved hash identifies the contribution. This run cannot check the earlier participant name or identity from that hash.")
+		} else {
+			fmt.Fprintln(c.Out, "This run can check the contribution's GitHub account ID. Your saved hash does not identify its earlier display name.")
+		}
+	}
 	if c.SignKey == nil {
-		fmt.Fprintf(c.Out, "The coordinator accepted your contribution as number %d: sha256 %x\n", index, hash)
+		if e := r.Entry; e == nil || e.Index != index || e.SHA256 != hex.EncodeToString(hash[:]) ||
+			prev != nil && e.Prev != hex.EncodeToString(prev[:]) || !want.matches(e.Participant, e.Identity) {
+			return Result{}, fmt.Errorf("the coordinator supplied no matching entry with the expected participant name and identity. Keep contribution sha256 %x", hash)
+		}
+		fmt.Fprintf(c.Out, "The coordinator accepted %s as number %d: sha256 %x\n", description, index, hash)
 	} else {
 		// Its word, until its signature checks: someone between the
 		// program and the coordinator, without its key, can say as much.
-		fmt.Fprintf(c.Out, "The coordinator says it accepted your contribution as number %d: sha256 %x. Checking its signature.\n", index, hash)
-		if err := c.signed(r, index, hash, prev, phase); err != nil {
+		fmt.Fprintf(c.Out, "The coordinator says it accepted %s as number %d: sha256 %x. Checking its signature.\n", description, index, hash)
+		if err := c.signed(r, index, hash, prev, phase, want); err != nil {
 			return Result{}, err
 		}
 	}
@@ -880,7 +970,7 @@ func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32
 	if prev != nil {
 		res.Prev = *prev
 	}
-	switch err := c.confirm(ctx, index, hash, prev); {
+	switch err := c.confirm(ctx, index, hash, prev, r); {
 	case err != nil && unreachable(ctx, err):
 		c.retrying("Could not read the coordinator's transcript back", err, "check your contribution is in it after the close")
 	case err != nil:
@@ -898,7 +988,7 @@ func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32
 // is signed with the key announced (Client.SignKey; ADR 0009), and prints it
 // for the participant to keep: should the chain announced at the close not
 // hold their contribution, it shows the coordinator accepted it.
-func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, phase string) error {
+func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, phase string, want attribution) error {
 	var err error
 	switch e := r.Entry; {
 	case e == nil:
@@ -925,13 +1015,17 @@ func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *
 		return fmt.Errorf("the coordinator's acceptance cannot be written out (%v): take your contribution as not accepted, "+
 			"publish its sha256 %x all the same, and tell the organizers", err, hash)
 	}
+	if !want.matches(r.Entry.Participant, r.Entry.Identity) {
+		fmt.Fprintf(c.Out, "The coordinator signed a different attribution. Keep this signed record as evidence:\n%s\n", line)
+		return fmt.Errorf("the signed entry names a different participant or identity. Keep contribution sha256 %x and tell the organizers", hash)
+	}
 	if phase == "" {
 		// An earlier run's contribution: this run downloaded no state of
 		// the phase to check the one it names against.
 		fmt.Fprintln(c.Out, "This run made no contribution, so it could not check the phase the acceptance names against one it contributed to: compare it with the announcement yourself.")
 	}
 	fmt.Fprintf(c.Out, "The coordinator signed its acceptance with the key announced, for drand round %d of %s: check they are the round "+
-		"and the phase announced. Keep this line, in a file: should the chain announced at the close not hold your contribution, it shows the "+
+		"and the phase announced. Keep this line, in a file: should the chain announced at the close not hold this contribution, it shows the "+
 		"coordinator accepted it (rayls-ceremony verify ... -accepted <the file>):\n%s\n", r.Entry.Round, printable(r.Phase), line)
 	return nil
 }
@@ -966,7 +1060,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 		if m.Hash == h && m.Index == r.Index {
 			// This run's, its upload's answer lost: as contribute would have
 			// reported it.
-			return c.accepted(ctx, r, m.Index, m.Hash, &m.In, m.Info, m.phase, false)
+			return c.accepted(ctx, r, m.Index, m.Hash, &m.In, m.Info, m.phase, m.registered, false)
 		}
 	}
 	if c.Mine != "" {
@@ -975,7 +1069,13 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 			return Result{}, fmt.Errorf("%q is not a sha256 of a contribution", c.Mine)
 		}
 		if mine == h {
-			return c.accepted(ctx, r, r.Index, h, nil, ceremony.Info{}, "", true)
+			// The login may have changed since the prior contribution. Only
+			// GitHub's numeric ID persists across separate registrations.
+			var want attribution
+			if c.cfg.Auth == coordinator.AuthGitHub {
+				want.id = c.account.id
+			}
+			return c.accepted(ctx, r, r.Index, h, nil, ceremony.Info{}, "", want, true)
 		}
 	}
 	return Result{}, fmt.Errorf("the coordinator says you have contributed already, as contribution %d with sha256 %x, "+
@@ -990,7 +1090,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 // one (audit H2, L10): an entry at a time, and as a chain from its start.
 // Whether the contribution is in the chain announced at the close is for
 // verify -head to check, from a copy the coordinator does not serve.
-func (c *Client) confirm(ctx context.Context, index uint32, hash [32]byte, prev *[32]byte) error {
+func (c *Client) confirm(ctx context.Context, index uint32, hash [32]byte, prev *[32]byte, r coordinator.Reply) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.URL, "/")+"/v1/transcript", nil)
 	if err != nil {
 		return err
@@ -1020,6 +1120,14 @@ func (c *Client) confirm(ctx context.Context, index uint32, hash [32]byte, prev 
 		}
 		if !strings.EqualFold(e.SHA256, want) || (prev != nil && !strings.EqualFold(e.Prev, hex.EncodeToString(prev[:]))) {
 			break
+		}
+		if c.SignKey != nil {
+			if err := e.CheckSig(c.SignKey, r.Phase); err != nil {
+				return fmt.Errorf("the coordinator's public transcript entry for your contribution has an invalid signature: %w", err)
+			}
+		}
+		if !transcript.SameEntry(e, *r.Entry) {
+			return errors.New("the coordinator's public transcript entry differs from its acceptance of your contribution")
 		}
 		return nil
 	}

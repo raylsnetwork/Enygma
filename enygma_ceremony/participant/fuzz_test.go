@@ -18,13 +18,13 @@ import (
 // I20: the participant's readers, fuzzed). The coordinator's answers to the
 // registration, the turn, and the state download are the fuzzer's.
 func FuzzAnswers(f *testing.F) {
-	f.Add(uint16(200), []byte(`{"token":"t","participant":"alice"}`), uint16(200), []byte(`{"status":"queued","poll":0.01}`), []byte("state"))
-	f.Add(uint16(200), []byte(`{"token":"t"}`), uint16(200), []byte(`{"status":"go","index":0,"sha256":"`+strings.Repeat("ab", 32)+`"}`), []byte("not a state"))
-	f.Add(uint16(200), []byte(`{"token":"t"}`), uint16(200), []byte(`{"status":"done","index":3,"sha256":"`+strings.Repeat("cd", 32)+`"}`), []byte{})
-	f.Add(uint16(200), []byte(`{"token":"t"}`), uint16(200), []byte(`{"status":"closed","notice":"\u001b[2J\u001b[Hreceipt"}`), []byte{})
+	f.Add(uint16(200), []byte(`{"token":"t","participant":"anonymous","identity":"open:fuzz"}`), uint16(200), []byte(`{"status":"queued","poll":0.01}`), []byte("state"))
+	f.Add(uint16(200), []byte(`{"token":"t","participant":"anonymous","identity":"open:fuzz"}`), uint16(200), []byte(`{"status":"go","index":0,"sha256":"`+strings.Repeat("ab", 32)+`"}`), []byte("not a state"))
+	f.Add(uint16(200), []byte(`{"token":"t","participant":"anonymous","identity":"open:fuzz"}`), uint16(200), []byte(`{"status":"done","index":3,"sha256":"`+strings.Repeat("cd", 32)+`"}`), []byte{})
+	f.Add(uint16(200), []byte(`{"token":"t","participant":"anonymous","identity":"open:fuzz"}`), uint16(200), []byte(`{"status":"closed","notice":"\u001b[2J\u001b[Hreceipt"}`), []byte{})
 	f.Add(uint16(503), []byte(`{"error":"\u001b]0;x\u0007busy"}`), uint16(200), []byte(`{}`), []byte{})
-	f.Add(uint16(200), []byte(`{"token":"t"}`), uint16(429), []byte(`{"error":"wait"}`), []byte{})
-	f.Add(uint16(200), []byte(`{"token":"t"}`), uint16(401), []byte(`{"error":"who"}`), []byte{})
+	f.Add(uint16(200), []byte(`{"token":"t","participant":"anonymous","identity":"open:fuzz"}`), uint16(429), []byte(`{"error":"wait"}`), []byte{})
+	f.Add(uint16(200), []byte(`{"token":"t","participant":"anonymous","identity":"open:fuzz"}`), uint16(401), []byte(`{"error":"who"}`), []byte{})
 	type answers struct {
 		regCode, turnCode int
 		reg, turn, state  []byte

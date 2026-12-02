@@ -513,7 +513,7 @@ func checkStep(dir string, e Entry, out io.Writer) error {
 	if err := ceremony.Check(Path(dir, e.Index-1), Path(dir, e.Index)); err != nil {
 		return fmt.Errorf("contribution %d (%q): %w", e.Index, e.Participant, err)
 	}
-	fmt.Fprintf(out, "state-%d: a valid contribution by %q%s, sha256 %s\n", e.Index, e.Participant, e.Account(), e.SHA256)
+	fmt.Fprintf(out, "state-%d: a valid contribution, attributed by the coordinator to %q%s, sha256 %s\n", e.Index, e.Participant, e.Account(), e.SHA256)
 	return nil
 }
 

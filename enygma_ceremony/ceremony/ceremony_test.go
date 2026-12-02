@@ -57,7 +57,7 @@ func newFixture(t testing.TB) *fixture {
 	}
 	f.p1 = f.chain(t, "p1", 2, func(out string) (Receipt, error) { return NewPhase1(out, 64) })
 	f.srs = f.path("srs")
-	if _, err := SealPhase1(f.srs, Beacon{Value: beaconA}, chainOf(t, f.p1[1:])); err != nil {
+	if _, err := SealPhase1(f.srs, Beacon{Value: beaconA}, chainOf(t, f.p1)); err != nil {
 		t.Fatal(err)
 	}
 	f.p2 = f.chain(t, "p2", 3, func(out string) (Receipt, error) { return NewPhase2(out, "test", rehearsal(t, f.srs), f.circuits) })
@@ -115,7 +115,7 @@ func (f *fixture) rewritePhase2(t *testing.T, path, name string, edit func(*phas
 // seal seals the fixture's Phase 2 with beacon into a new keys directory name.
 func (f *fixture) seal(t *testing.T, name string, beacon []byte) string {
 	t.Helper()
-	if _, err := SealPhase2(f.path(name), "test", rehearsal(t, f.srs), f.circuits, beacon, chainOf(t, f.p2[1:])); err != nil {
+	if _, err := SealPhase2(f.path(name), "test", rehearsal(t, f.srs), f.circuits, beacon, chainOf(t, f.p2)); err != nil {
 		t.Fatal(err)
 	}
 	return f.path(name)
@@ -261,7 +261,7 @@ func TestCheck(t *testing.T) {
 			prev: fixed(f.p2[0]),
 			next: func(t *testing.T) string {
 				srs := f.path("srs-other")
-				if _, err := SealPhase1(srs, Beacon{Value: beaconB}, chainOf(t, f.p1[1:])); err != nil {
+				if _, err := SealPhase1(srs, Beacon{Value: beaconB}, chainOf(t, f.p1)); err != nil {
 					t.Fatal(err)
 				}
 				return f.chain(t, "p2-srs-other", 1, func(out string) (Receipt, error) {
@@ -310,7 +310,7 @@ func TestSealPhase2Refuses(t *testing.T) {
 	f := newFixture(t)
 
 	t.Run("a short beacon", func(t *testing.T) {
-		_, err := SealPhase2(f.path("keys-short"), "test", rehearsal(t, f.srs), f.circuits, beaconA[:MinBeacon-1], chainOf(t, f.p2[1:]))
+		_, err := SealPhase2(f.path("keys-short"), "test", rehearsal(t, f.srs), f.circuits, beaconA[:MinBeacon-1], chainOf(t, f.p2))
 		if !errors.Is(err, ErrBeacon) {
 			t.Fatalf("SealPhase2: %v, want %v", err, ErrBeacon)
 		}
@@ -322,7 +322,7 @@ func TestSealPhase2Refuses(t *testing.T) {
 		if f.circuits[0].Name != "Committed" || f.circuits[1].Name != "Cubic" {
 			t.Fatalf("circuits %v, want Committed then Cubic", f.circuits)
 		}
-		_, err := SealPhase2(f.path("keys-swapped"), "test", rehearsal(t, f.srs), swapped, beaconB, chainOf(t, f.p2[1:]))
+		_, err := SealPhase2(f.path("keys-swapped"), "test", rehearsal(t, f.srs), swapped, beaconB, chainOf(t, f.p2))
 		if !errors.Is(err, ErrMismatch) {
 			t.Fatalf("SealPhase2: %v, want %v", err, ErrMismatch)
 		}
@@ -338,7 +338,7 @@ func TestSealPhase2Refuses(t *testing.T) {
 		if err := os.WriteFile(taken, []byte("an old key"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, err := SealPhase2(keys, "test", rehearsal(t, f.srs), f.circuits, beaconA, chainOf(t, f.p2[1:]))
+		_, err := SealPhase2(keys, "test", rehearsal(t, f.srs), f.circuits, beaconA, chainOf(t, f.p2))
 		if err == nil || !strings.Contains(err.Error(), "a key is there already") {
 			t.Fatalf("SealPhase2: %v, want a key already in place refused", err)
 		}
@@ -381,7 +381,7 @@ func TestKeyManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		keys := f.path("manifest-keys")
-		if _, err := SealPhase2(keys, "test", rehearsal(t, f.srs), circuits, beaconA, chainOf(t, f.p2[1:])); err != nil {
+		if _, err := SealPhase2(keys, "test", rehearsal(t, f.srs), circuits, beaconA, chainOf(t, f.p2)); err != nil {
 			t.Fatal(err)
 		}
 		if err := testcircuits.CheckKeys(keys, dir); err != nil {
@@ -416,7 +416,7 @@ func TestNewPhase2RefusesCircuitTooLargeForSRS(t *testing.T) {
 	f := newFixture(t)
 	p1 := f.chain(t, "p1-small", 1, func(out string) (Receipt, error) { return NewPhase1(out, 8) })
 	srs := f.path("srs-small")
-	if _, err := SealPhase1(srs, Beacon{Value: beaconA}, chainOf(t, p1[1:])); err != nil {
+	if _, err := SealPhase1(srs, Beacon{Value: beaconA}, chainOf(t, p1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewPhase2(f.path("p2-small"), "test", rehearsal(t, srs), f.circuits); !errors.Is(err, ErrTooLarge) {
@@ -664,13 +664,11 @@ func TestStatesSurviveShortReads(t *testing.T) {
 // fixed returns a test step that yields path.
 func fixed(path string) func(*testing.T) string { return func(*testing.T) string { return path } }
 
-// chainOf is the chain of paths, ending at the last's sha256, as a seal of
-// them up to the head announced would be given it, each held to its own
-// sha256 as a transcript's entries would give it.
+// chainOf takes the start followed by each contribution, as a transcript would.
 func chainOf(t testing.TB, paths []string) Chain {
 	t.Helper()
-	c := Chain{Paths: paths, Head: sha256.Sum256(readFile(t, paths[len(paths)-1]))}
-	for _, p := range paths {
+	c := Chain{Start: sha256.Sum256(readFile(t, paths[0])), Paths: paths[1:], Head: sha256.Sum256(readFile(t, paths[len(paths)-1]))}
+	for _, p := range c.Paths {
 		c.Digests = append(c.Digests, sha256.Sum256(readFile(t, p)))
 	}
 	return c
@@ -701,7 +699,7 @@ func TestNewPhase2RefusesTooManyCommitments(t *testing.T) {
 	f := newFixture(t)
 	p1 := f.chain(t, "p1-wide", 1, func(out string) (Receipt, error) { return NewPhase1(out, 1024) })
 	srs := f.path("srs-wide")
-	if _, err := SealPhase1(srs, Beacon{Value: beaconA}, chainOf(t, p1[1:])); err != nil {
+	if _, err := SealPhase1(srs, Beacon{Value: beaconA}, chainOf(t, p1)); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -738,7 +736,7 @@ func TestSRSNamesItsPhase1(t *testing.T) {
 	}
 	drand := Beacon{Value: beaconB, DrandRound: 12345, CloseAt: time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)}
 	other := f.path("srs-drand")
-	if _, err := SealPhase1(other, drand, chainOf(t, f.p1[1:])); err != nil {
+	if _, err := SealPhase1(other, drand, chainOf(t, f.p1)); err != nil {
 		t.Fatal(err)
 	}
 	if i, err := Inspect(other); err != nil || i.Origin.Phase1.Beacon.DrandRound != drand.DrandRound || !i.Origin.Phase1.Beacon.CloseAt.Equal(drand.CloseAt) {
@@ -776,7 +774,7 @@ func TestSRSNamesItsPhase1(t *testing.T) {
 // than written with the wrong length.
 func TestSealPhase1RefusesALongBeacon(t *testing.T) {
 	f := newFixture(t)
-	if _, err := SealPhase1(f.path("srs-long"), Beacon{Value: bytes.Repeat([]byte{1}, 256)}, chainOf(t, f.p1[1:])); err == nil {
+	if _, err := SealPhase1(f.path("srs-long"), Beacon{Value: bytes.Repeat([]byte{1}, 256)}, chainOf(t, f.p1)); err == nil {
 		t.Fatal("SealPhase1 took a beacon of 256 bytes")
 	}
 }
@@ -789,7 +787,7 @@ func TestSealPhase1RefusesALongBeacon(t *testing.T) {
 func TestPhase2StartsOnlyFromTheAnnouncedSRS(t *testing.T) {
 	f := newFixture(t)
 	other := f.path("srs-other")
-	if _, err := SealPhase1(other, Beacon{Value: beaconB}, chainOf(t, f.p1[1:])); err != nil {
+	if _, err := SealPhase1(other, Beacon{Value: beaconB}, chainOf(t, f.p1)); err != nil {
 		t.Fatal(err)
 	}
 	announced := rehearsal(t, f.srs)
@@ -797,7 +795,7 @@ func TestPhase2StartsOnlyFromTheAnnouncedSRS(t *testing.T) {
 	if _, err := NewPhase2(f.path("p2-other"), "test", substituted, f.circuits); !errors.Is(err, ErrSRS) {
 		t.Fatalf("NewPhase2 from another SRS: %v, want %v", err, ErrSRS)
 	}
-	if _, err := SealPhase2(f.path("keys-other"), "test", substituted, f.circuits, beaconB, chainOf(t, f.p2[1:])); !errors.Is(err, ErrSRS) {
+	if _, err := SealPhase2(f.path("keys-other"), "test", substituted, f.circuits, beaconB, chainOf(t, f.p2)); !errors.Is(err, ErrSRS) {
 		t.Fatalf("SealPhase2 from another SRS: %v, want %v", err, ErrSRS)
 	}
 	notRehearsal := announced
@@ -805,7 +803,7 @@ func TestPhase2StartsOnlyFromTheAnnouncedSRS(t *testing.T) {
 	if _, err := NewPhase2(f.path("p2-rehearsal"), "test", notRehearsal, f.circuits); !errors.Is(err, ErrSRS) {
 		t.Fatalf("NewPhase2 from a rehearsal's SRS, not told so: %v, want %v", err, ErrSRS)
 	}
-	sealed, err := SealPhase2(f.path("keys"), "test", announced, f.circuits, beaconB, chainOf(t, f.p2[1:]))
+	sealed, err := SealPhase2(f.path("keys"), "test", announced, f.circuits, beaconB, chainOf(t, f.p2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,7 +891,7 @@ func TestCircuitsInListsByName(t *testing.T) {
 // the head, and every receipt it must include must be among them.
 func TestSealHoldsTheChain(t *testing.T) {
 	f := newFixture(t)
-	c := chainOf(t, f.p1[1:])
+	c := chainOf(t, f.p1)
 	other := c
 	other.Head = sha256.Sum256(readFile(t, f.p1[1]))
 	if _, err := SealPhase1(f.path("srs-head"), Beacon{Value: beaconA}, other); err == nil || !strings.Contains(err.Error(), "not the announced head") {
@@ -904,7 +902,7 @@ func TestSealHoldsTheChain(t *testing.T) {
 	if _, err := SealPhase1(f.path("srs-missing"), Beacon{Value: beaconA}, missing); !errors.Is(err, ErrNotIncluded) {
 		t.Fatalf("SealPhase1 told to include a contribution not in the chain: %v, want %v", err, ErrNotIncluded)
 	}
-	p2missing := chainOf(t, f.p2[1:])
+	p2missing := chainOf(t, f.p2)
 	p2missing.Include = [][32]byte{sha256.Sum256(readFile(t, f.p1[1]))}
 	if _, err := SealPhase2(f.path("keys-missing-2"), "test", rehearsal(t, f.srs), f.circuits, beaconA, p2missing); !errors.Is(err, ErrNotIncluded) {
 		t.Fatalf("SealPhase2 told to include a contribution not in the chain: %v, want %v", err, ErrNotIncluded)
@@ -913,6 +911,40 @@ func TestSealHoldsTheChain(t *testing.T) {
 	included.Include = [][32]byte{sha256.Sum256(readFile(t, f.p1[1]))}
 	if _, err := SealPhase1(f.path("srs-included"), Beacon{Value: beaconA}, included); err != nil {
 		t.Fatalf("SealPhase1 told to include a contribution in the chain: %v", err)
+	}
+}
+
+func TestSealHoldsTheArchivedStart(t *testing.T) {
+	f := newFixture(t)
+	for _, tc := range []struct {
+		name   string
+		states []string
+		seal   func(string, Chain) error
+	}{
+		{"Phase1", f.p1, func(out string, c Chain) error {
+			_, err := SealPhase1(out, Beacon{Value: beaconA}, c)
+			return err
+		}},
+		{"Phase2", f.p2, func(out string, c Chain) error {
+			_, err := SealPhase2(out, "test", rehearsal(t, f.srs), f.circuits, beaconA, c)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := chainOf(t, tc.states)
+			c.Start[0] ^= 1
+			out := filepath.Join(t.TempDir(), "sealed")
+			if err := tc.seal(out, c); !errors.Is(err, ErrMismatch) {
+				t.Fatalf("different archived start: %v", err)
+			}
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("genesis mismatch left an output: %v", err)
+			}
+			c.NoEntries, c.Digests = true, nil
+			if err := tc.seal(out, c); err != nil {
+				t.Fatalf("raw rehearsal contributions: %v", err)
+			}
+		})
 	}
 }
 
@@ -931,26 +963,26 @@ func TestSealHoldsEachFileToItsEntry(t *testing.T) {
 		}
 		return c
 	}
-	if _, err := SealPhase1(f.path("srs-entry"), Beacon{Value: beaconA}, entries(f.p1[1:], 0)); err == nil || !strings.Contains(err.Error(), "contribution 1 (") ||
+	if _, err := SealPhase1(f.path("srs-entry"), Beacon{Value: beaconA}, entries(f.p1, 0)); err == nil || !strings.Contains(err.Error(), "contribution 1 (") ||
 		!strings.Contains(err.Error(), "not the file the entry was accepted for") {
 		t.Errorf("SealPhase1 of a file that is not its entry's: %v, want it refused, naming contribution 1", err)
 	}
 	last := len(f.p2) - 2
-	if _, err := SealPhase2(f.path("keys-entry"), "test", rehearsal(t, f.srs), f.circuits, beaconA, entries(f.p2[1:], last)); err == nil ||
+	if _, err := SealPhase2(f.path("keys-entry"), "test", rehearsal(t, f.srs), f.circuits, beaconA, entries(f.p2, last)); err == nil ||
 		!strings.Contains(err.Error(), fmt.Sprintf("contribution %d (", last+1)) || !strings.Contains(err.Error(), "not the file the entry was accepted for") {
 		t.Errorf("SealPhase2 of a file that is not its entry's: %v, want it refused, naming contribution %d", err, last+1)
 	}
-	short := entries(f.p1[1:], -1)
+	short := entries(f.p1, -1)
 	short.Digests = short.Digests[1:]
 	if _, err := SealPhase1(f.path("srs-short"), Beacon{Value: beaconA}, short); err == nil || !strings.Contains(err.Error(), "entries' sha256s for") {
 		t.Errorf("SealPhase1 with a digest missing: %v, want it refused", err)
 	}
-	long := entries(f.p2[1:], -1)
+	long := entries(f.p2, -1)
 	long.Digests = append(long.Digests, long.Digests[0])
 	if _, err := SealPhase2(f.path("keys-long"), "test", rehearsal(t, f.srs), f.circuits, beaconA, long); err == nil || !strings.Contains(err.Error(), "entries' sha256s for") {
 		t.Errorf("SealPhase2 with a digest too many: %v, want it refused", err)
 	}
-	if _, err := SealPhase1(f.path("srs-entries"), Beacon{Value: beaconA}, entries(f.p1[1:], -1)); err != nil {
+	if _, err := SealPhase1(f.path("srs-entries"), Beacon{Value: beaconA}, entries(f.p1, -1)); err != nil {
 		t.Errorf("SealPhase1 of files that are their entries': %v", err)
 	}
 }

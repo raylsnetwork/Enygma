@@ -44,9 +44,10 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
+	maxBytes := fs.Int64("max-bytes", transcript.DefaultMaxBytes, "the most to download to verify the Phase 2 history, in bytes")
 	return func(args []string, w io.Writer) error {
-		if *url == "" || len(args) != 0 || *maxState < 1 {
-			return fmt.Errorf("%w: join takes -url, and a positive -max-state", errUsage)
+		if *url == "" || len(args) != 0 || *maxState < 1 || *maxBytes < 1 {
+			return fmt.Errorf("%w: join takes -url, a positive -max-state and a positive -max-bytes", errUsage)
 		}
 		if err := emptyGiven(fs, "srs-sha256", "mine"); err != nil {
 			return err
@@ -66,7 +67,7 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *round != 0 && key == nil {
 			return fmt.Errorf("%w: -drand takes the key announced (-sign-key, or the one this program was built for)", errUsage)
 		}
-		c := &participant.Client{URL: *url, Name: *name, MaxState: *maxState, GitHubApp: *githubApp, SignKey: key, Round: *round}
+		c := &participant.Client{URL: *url, Name: *name, MaxState: *maxState, MaxBytes: *maxBytes, GitHubApp: *githubApp, SignKey: key, Round: *round}
 		if len(receipts) == 1 {
 			c.Mine = hex.EncodeToString(receipts[0][:])
 		}
@@ -76,6 +77,10 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		} else {
 			hermez := pinnedSRS
 			c.Phase2SRS = &hermez
+		}
+		if len(pin) == 0 || pin[0] == pinnedSRS {
+			start := pinnedPhase2Start
+			c.Phase2Start = &start
 		}
 		if isTerminal(os.Stdin) {
 			c.AskName = askName(bufio.NewReader(os.Stdin), w)
@@ -93,7 +98,8 @@ func joinDefault(stdout, stderr io.Writer) int {
 	interactive := isTerminal(os.Stdin)
 	in := bufio.NewReader(os.Stdin)
 	hermez := pinnedSRS
-	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp, Phase2SRS: &hermez}
+	start := pinnedPhase2Start
+	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp, Phase2SRS: &hermez, Phase2Start: &start}
 	if interactive {
 		c.AskName = askName(in, stdout)
 	}
@@ -148,7 +154,7 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 		return err
 	}
 	if r.Already {
-		fmt.Fprintf(w, "You have contributed already: contribution %d, sha256 %x\n", r.Index, r.SHA256)
+		fmt.Fprintf(w, "The coordinator reports contribution %d with the sha256 you supplied, %x\n", r.Index, r.SHA256)
 		fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind, c.SignKey))
 		return nil
 	}
@@ -423,7 +429,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				missing = append(missing, h)
 				continue
 			}
-			fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q%s, accepted %s.\n", e.Index, h, e.Participant, e.Account(), e.At.Format(time.RFC3339))
+			fmt.Fprintf(w, "Contribution %d is sha256 %s. The coordinator accepted it at %s and attributes it to %q%s.\n", e.Index, h, e.At.Format(time.RFC3339), e.Participant, e.Account())
 		}
 		if len(missing) > 0 {
 			return fmt.Errorf("not in the chain checked: %s", strings.Join(missing, ", "))
@@ -682,7 +688,7 @@ func checkAccepted(t transcript.Transcript, key ed25519.PublicKey, phase string,
 			return fmt.Errorf("-accepted: the chain checked holds another contribution %d than the one accepted:\n%s",
 				e.Index, transcript.Evidence(phase, e, t.Contributions[e.Index-1]))
 		}
-		fmt.Fprintf(w, "Contribution %d is sha256 %s, by %q%s, accepted and signed %s: in the chain checked.\n", e.Index, e.SHA256, e.Participant, e.Account(), e.At.Format(time.RFC3339))
+		fmt.Fprintf(w, "Contribution %d is sha256 %s. The coordinator accepted and signed this entry at %s and attributes it to %q%s. It is in the chain checked.\n", e.Index, e.SHA256, e.At.Format(time.RFC3339), e.Participant, e.Account())
 	}
 	return nil
 }
@@ -814,6 +820,7 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 			fmt.Fprintf(w, "built for the signing key %s\n", defaultSignKey)
 		}
 		fmt.Fprintf(w, "takes a Phase 2 only on the SRS of sha256 %x, Hermez's powers of tau imported (but in a rehearsal)\n", pinnedSRS)
+		fmt.Fprintf(w, "checks the enygma Phase 2 from the pinned start of sha256 %x before contributing\n", pinnedPhase2Start)
 		return nil
 	}
 }

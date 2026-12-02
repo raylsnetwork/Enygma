@@ -160,12 +160,11 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
         announcement gives: the release's notes can be edited, and hold no commands; the announcement is what counts.
         Then, in a terminal (PowerShell on Windows), run its first command for your system: it downloads the program
         and checks its sha256 against the release. Compare that sha256 with the announcement too, then run the second
-        command (for a Phase 2, the line given for one, adding the SRS's sha256 the announcement gives). It waits for your turn by itself; leave it running until it says you are done, then publish the
+        command. The production program verifies the history from its pinned Phase 2 opening. Leave it running until it says you are done, then publish the
         receipt it prints.</li>
       <li>Or build it from source, with the command <code>COMMANDS.txt</code> gives for your shell: it clones the
         commit the announcement names into a new directory, builds there, and runs what it built, passing it the
-        coordinator's address, the signing key and the GitHub app the release was built with. For a Phase 2, run the
-        line given for one, adding the SRS's sha256 the announcement gives. Compare the commit it prints with the
+        coordinator's address, the signing key and the GitHub app the release was built with. Compare the commit it prints with the
         announcement. This page gives no command to join with: take them from that file alone, whose sha256 the
         announcement gives.</li>
     </ol>

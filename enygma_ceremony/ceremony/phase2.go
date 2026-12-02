@@ -551,6 +551,9 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 	if err != nil {
 		return Sealed{}, err
 	}
+	if err := chain.checkStart(KindPhase2, prev); err != nil {
+		return Sealed{}, err
+	}
 	replayed := make([][32]byte, len(chain.Paths))
 	for i, path := range chain.Paths {
 		next := new(phase2State)

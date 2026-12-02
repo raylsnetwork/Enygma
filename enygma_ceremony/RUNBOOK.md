@@ -50,6 +50,12 @@ its notice or its status: those come from the party the announcement is there to
      none), and `CEREMONY_GITHUB_APP` against the app; the workflow checks only their form.
 4. **Review the commit, before tagging.** Name at least two reviewers independent of the
    operator, and have them review the commit to be released; run `make ceremony-vulncheck` at it.
+   Have them independently import the verified Hermez file, freshly export both protocols
+   with `make ceremony-r1cs`, and run `phase2-new -ceremony enygma` as described below.
+   Compare the resulting `state-0` SHA-256 with the opening printed by the candidate's
+   `version`. For these 12 circuits it is
+   `60b2726e4909d2d95ef3dba0524a4519dfe34cf60b8b62da4495e28d3e53f947`.
+   A circuit change requires a fresh opening and a reviewed update of the release pin.
    A release, once published, cannot be taken back: review first.
 5. **Release and rebuild.** Tag the reviewed commit, let the `ceremony-release` workflow build and
    publish, and check its run
@@ -79,10 +85,14 @@ its notice or its status: those come from the party the announcement is there to
    sha256 it was built on) through their own channel at once.
 7. **Plan the rescue.** The coordinator draws turns among the least-served networks, so an
    outsider needs many networks to crowd anyone out; still, a lined-up contributor who cannot get a
-   turn contributes by hand, and the operator adds it with `rayls-ceremony append -sign-key <the key
+   turn contributes by hand. Give them the public state files from `state-0` through the
+   offered input; for a later turn they pass that directory to `contribute -transcript`.
+   The operator adds the resulting contribution with `rayls-ceremony append -sign-key <the key
    file>` while the coordinator is stopped (README, Phase 2's other commands).
-8. **The coordinator's host.** Linux (`coordinate` refuses Windows), a DNS name, ports 80 and 443,
-   the disk for every state of the phase, the sample systemd unit with an account of its own.
+8. **The coordinator's host.** Run the coordinator from the same reviewed release as the
+   participants. Their client checks the public identity in its registration reply.
+   Use a Linux host with a DNS name, ports 80 and 443, and disk space for every state of the phase.
+   Run the sample systemd unit under its own account.
    Behind a proxy of your own, give it `-trusted-proxy`. Start it with `-sign-key <the key file>`,
    and with `-deny-file <path>`, a file
    that is there (empty will do): a network can then be denied with a reload, which re-reads only
@@ -203,8 +213,9 @@ with a new round. Choose a later round in advance when the checks below need mor
    served with it (`coordinate -srs … -srs-sha256 … -r1cs …`) and closes as above. Seal with
    `rayls-ceremony phase2-seal -ceremony enygma -srs ceremony.srs -srs-sha256 <announced digest>
    -r1cs <the directory of both protocols' exports> -transcript <phase directory> -head <announced head>
-   -include <lined-up receipts> -key <announced key> -drand <R> -close-at <C> -keys <new directory>`. Its
-   `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
+   -include <lined-up receipts> -key <announced key> -drand <R> -close-at <C> -keys <new directory>`.
+   The seal also checks that the opening it regenerated from the SRS and circuits matches
+   the archived opening linked by the first entry. Its `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
    `"unverified": true`.
 5. Approve the keys as the README says
    ([Approving production keys and verifiers](README.md#approving-production-keys-and-verifiers)):
@@ -233,7 +244,9 @@ users look for them there, not on the coordinator's page.
    phase a host serves passes for the one meant. `-key` and `-drand` check every entry is signed
    with the key announced, for the round announced (a program built for the key takes it as
    `-key`'s default). Contributors do the same
-   for their own, adding `-accepted <the acceptance their program printed>`: if their contribution
+   for their own, adding `-accepted <the acceptance their program printed>`. A signature
+   shows whom the coordinator credited. For a lined-up GitHub contributor, compare the
+   account ID and the receipt obtained through that contributor's own channel. If their contribution
    is missing, publish the evidence JSON (`-evidence FILE`) with the public announcement.
    `rayls-ceremony check-evidence -key <the announced key> FILE` can prove equivocation from the two
    signatures. For LEFT OUT it authenticates the signed statements and exits 1. A third party
