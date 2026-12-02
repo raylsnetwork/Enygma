@@ -33,12 +33,13 @@ paths_payments="$common enygma_payments/* enygma_gnark_shared/* scripts/keys_src
 # enygma_dvp's gnark server compiles retail's Payment-family templates, and
 # make dvp-keygen copies retail's PrivateMint and Payment-family keys.
 # enygma_vkslots is what the dvp and retail stacks' init commands check their
-# keys with.
-paths_dvp="$common enygma_dvp/* enygma_gnark_shared/* enygma_vkslots/* enygma_retail_payments/gnark_circuits/* scripts/keys_src.sh"
+# keys with, and enygma_localchain what their deploy and init commands check
+# their signer and node with.
+paths_dvp="$common enygma_dvp/* enygma_gnark_shared/* enygma_vkslots/* enygma_localchain/* enygma_retail_payments/gnark_circuits/* scripts/keys_src.sh"
 # The retail stack runs enygma_dvp's Hardhat node and deploys its contracts;
 # the retail test module imports enygma_dvp's src and layout.
 dvp_for_retail="enygma_dvp/contracts/* enygma_dvp/src/* enygma_dvp/layout/* enygma_dvp/hardhat.config.js enygma_dvp/package.json enygma_dvp/package-lock.json enygma_dvp/scripts/regen_poseidon.js enygma_dvp/regen_poseidon.mjs enygma_dvp/.nvmrc"
-paths_retail="$common enygma_retail_payments/* enygma_gnark_shared/* enygma_vkslots/* $dvp_for_retail"
+paths_retail="$common enygma_retail_payments/* enygma_gnark_shared/* enygma_vkslots/* enygma_localchain/* $dvp_for_retail"
 
 if [ "${1:-}" = --wiring ]; then
   printf '%s\n' $common

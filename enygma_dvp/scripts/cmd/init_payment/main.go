@@ -31,6 +31,8 @@ import (
 
 	"enygma_vkslots/vkslots"
 
+	"enygma_localchain/localchain"
+
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -178,6 +180,9 @@ func initializePayment() error {
 	auth, err := getPaymentInitTransactOpts(config.Network.Accounts[0].Private, chainID)
 	if err != nil {
 		return fmt.Errorf("failed to create transact opts: %w", err)
+	}
+	if err := localchain.RefuseDevKeyOffLocal(context.Background(), config.Network.Host, client, auth.From); err != nil {
+		return err
 	}
 	owner, err := config.Owner.settings(auth.From)
 	if err != nil {

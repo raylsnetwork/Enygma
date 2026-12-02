@@ -261,6 +261,8 @@ cd scripts && go build -o /tmp/init_contracts ./cmd/init
 cd .. && /tmp/init_contracts
 ```
 
+`scripts/cmd/deploy` and `scripts/cmd/init` (and the Payment deployment's `deploy_payment` and `init_payment`) sign with the config's `network.accounts[0]`. They refuse the committed development accounts, whose keys this repository publishes, unless the node is a local chain: a loopback `host` whose node reports chain id 1337 or 31337. To bridge `EnygmaErc20CoinVault` to an Enygma (institutional payments) contract, name it as the config's `enygma-contract`; with none, init leaves the vault unbridged ([`addEnygma`'s powers](dvp_protocol.md#addenygmas-powers)).
+
 4. Running tests
 
 ```bash

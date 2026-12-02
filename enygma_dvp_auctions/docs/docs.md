@@ -333,6 +333,8 @@ cd scripts && CC=/usr/bin/clang go build -o /tmp/init ./cmd/init
 cd .. && /tmp/init
 ```
 
+Both sign with the config's `network.accounts[0]`, and refuse Hardhat's default accounts that `enygma_auction.config.json` commits unless the node is a local chain: a loopback `host` whose node reports chain id 1337 or 31337.
+
 ### Key files
 | File | Purpose |
 |---|---|

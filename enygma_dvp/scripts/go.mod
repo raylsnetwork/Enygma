@@ -79,6 +79,7 @@ require (
 replace github.com/raylsnetwork/enygma_dvp/src => ../src
 
 require (
+	enygma_localchain v0.0.0
 	enygma_vkslots v0.0.0
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/ProjectZKM/Ziren/crates/go-runtime/zkvm_runtime v0.0.0-20251001021608-1fe7b43fc4d6 // indirect
@@ -115,3 +116,5 @@ require (
 replace enygma_vkslots => ../../enygma_vkslots
 
 replace enygma_dvp/layout => ../layout
+
+replace enygma_localchain => ../../enygma_localchain

@@ -511,8 +511,9 @@ deployment](#init-for-the-payment-deployment)).
 3. `registerNewVerificationKey` for each key, then `registerPrivateMintVerifier`.
 4. `registerVault` for each vault, then `registerAssetGroup`, the group pairs
    and `addVaultToGroup`.
-5. `EnygmaErc20CoinVault.addEnygma`, **once** (see below), then
-   `registerRelayer` if one is configured.
+5. `EnygmaErc20CoinVault.addEnygma`, only when the config names an
+   `enygma-contract` (see below), then `registerRelayer` if one is
+   configured.
 
 Never call `registerEnygmaAuction`: the auction in this module is legacy, and
 the maintained one is [`enygma_dvp_auctions`](../enygma_dvp_auctions), which
@@ -536,21 +537,27 @@ that moment to the vault's `initializeVault`, which runs only once.
 
 ### `addEnygma`'s powers
 
-`EnygmaErc20CoinVault.addEnygma(addr)` is owner-only, but nothing stops a
-second call. Each call:
+`EnygmaErc20CoinVault.addEnygma(addr)` is owner-only and succeeds once per
+vault; a second call reverts with `EnygmaAlreadyAdded`. The call:
 
-- grants `addr` the vault's `DEFAULT_ENYGMA_ROLE`. Earlier holders keep the
-  role, and no account can revoke it, because the vault has no role admin
-  (only a holder can renounce its own role).
-- rewrites the vault's asset address to `addr`. The asset address is an input
-  to the note's unique id, so notes the vault inserts after the call have
-  different unique ids from the notes inserted before it.
+- grants `addr` the vault's `DEFAULT_ENYGMA_ROLE`. No account can revoke it,
+  because the vault has no role admin (only a holder can renounce its own
+  role).
+- sets the vault's asset address to `addr`. The asset address is an input to
+  the note's unique id.
 
-Every holder of the role can call `depositThroughEnygma`, which inserts a
+The holder of the role can call `depositThroughEnygma`, which inserts a
 bridge note for any amount and key without moving any tokens, and
-`withdrawThroughEnygma`, which spends one. So the role should be held only by
-the Enygma (institutional payments) contract: call `addEnygma` once per vault,
-with that contract's address, as `scripts/cmd/init` does.
+`withdrawThroughEnygma`, which spends one. So the role belongs to the Enygma
+(institutional payments) contract of the same deployment, and a vault whose
+first `addEnygma` named another address has to be replaced.
+
+`scripts/cmd/init` takes that address from the config's top-level
+`enygma-contract` (a 0x address; a mixed-case one must pass its EIP-55
+checksum). It has no default: with none named, init makes no `addEnygma`
+call and the vault stays unbridged, so the owner can make the one call later.
+Before it sends anything, init refuses an `enygma-contract` with no code on
+the chain.
 
 ### Who holds the owner role
 
