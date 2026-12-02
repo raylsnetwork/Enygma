@@ -74,6 +74,50 @@ func nullifierKey(vault common.Address, tree, nullifier *big.Int) string {
 	return "nf:" + vault.Hex() + ":" + tree.String() + ":" + nullifier.String()
 }
 
+// noteOfClaim is the vault, tree number and nullifier of a nullifierKey
+// claim; ok is false for any other claim.
+func noteOfClaim(key string) (vault common.Address, tree, nullifier *big.Int, ok bool) {
+	parts := strings.Split(key, ":")
+	if len(parts) != 4 || parts[0] != "nf" || !common.IsHexAddress(parts[1]) {
+		return common.Address{}, nil, nil, false
+	}
+	tree, okTree := new(big.Int).SetString(parts[2], 10)
+	nullifier, okNf := new(big.Int).SetString(parts[3], 10)
+	return common.HexToAddress(parts[1]), tree, nullifier, okTree && okNf
+}
+
+// answerReverted answers a request whose transaction reverted on-chain. If
+// the vaults now show notes it spends as spent, another transaction spent
+// them first: a copy of this one, say, which anyone can send and which
+// then settled the same payment. The answer says so, so that a client reads
+// the vault rather than taking the payment as failed. keys are the
+// request's claims; a vault it cannot read gets the bare answer.
+func (h *Handler) answerReverted(c *gin.Context, keys []string) {
+	spent, notes := 0, 0
+	for _, k := range keys {
+		vault, tree, nullifier, ok := noteOfClaim(k)
+		if !ok {
+			continue
+		}
+		notes++
+		var out []interface{}
+		v := bind.NewBoundContract(vault, h.vaultABI, h.client, h.client, h.client)
+		if err := v.Call(&bind.CallOpts{}, &out, "nullifiers", tree, nullifier); err != nil || len(out) != 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "transaction reverted on-chain"})
+			return
+		}
+		if isSpent, _ := out[0].(bool); isSpent {
+			spent++
+		}
+	}
+	if spent == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "transaction reverted on-chain"})
+		return
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf(
+		"transaction reverted on-chain: another transaction spent %d of the %d notes it spends first; if that was a copy of this one, the payment settled", spent, notes)})
+}
+
 // tagKey and channelKey are the in-flight claims for a tag publication and a
 // channel setup. Each kind of claim has its own prefix (notes use "nf:"), so
 // a caller-supplied value can never name another kind's claim.
@@ -434,7 +478,7 @@ func (h *Handler) submitToDvp(c *gin.Context, keys []string, pending bool, fee *
 		return
 	}
 	if txReceipt.Status == types.ReceiptStatusFailed {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "transaction reverted on-chain"})
+		h.answerReverted(c, keys)
 		return
 	}
 	if fee != nil {
@@ -943,7 +987,7 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 		return
 	}
 	if txReceipt.Status == types.ReceiptStatusFailed {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "transaction reverted on-chain"})
+		h.answerReverted(c, nfKeys)
 		return
 	}
 	h.recordFeeNoteMined(method, p.vaultId, cmtRelayer, txReceipt)

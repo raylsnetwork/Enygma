@@ -98,6 +98,9 @@ type feeNode struct {
 	sentCount       int    // transactions sent
 	pending         bool
 	dropOn          string
+	// copyLandsFirst makes a copy of each transaction sent land before it:
+	// nullifier 55 becomes spent and the transaction's receipt reverted.
+	copyLandsFirst bool
 }
 
 // step names a request to the node: the vault or registry view an eth_call
@@ -208,15 +211,22 @@ func (n *feeNode) serve(t *testing.T) *httptest.Server {
 			n.sent = tx.Data()
 			n.sentCount++
 			n.mu.Unlock()
+			if n.copyLandsFirst {
+				n.spentNullifiers = map[uint64]bool{55: true}
+			}
 			resp["result"] = tx.Hash().Hex()
 		case "eth_getTransactionReceipt":
 			if n.pending {
 				resp["result"] = nil
 				break
 			}
+			status := "0x1"
+			if n.copyLandsFirst {
+				status = "0x0"
+			}
 			resp["result"] = map[string]interface{}{
 				"transactionHash": zero32, "transactionIndex": "0x0", "blockHash": zero32, "blockNumber": "0x2",
-				"cumulativeGasUsed": "0x5208", "gasUsed": "0x5208", "status": "0x1",
+				"cumulativeGasUsed": "0x5208", "gasUsed": "0x5208", "status": status,
 				"logs": []interface{}{}, "logsBloom": "0x" + strings.Repeat("00", 256), "type": "0x2",
 				"effectiveGasPrice": "0x1", "contractAddress": nil,
 			}

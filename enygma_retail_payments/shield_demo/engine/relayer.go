@@ -14,6 +14,8 @@ import (
 	"enygma_retail_payments/layout"
 	tags "github.com/raylsnetwork/enygma_retail_payments/private_tags/src"
 	rpcore "github.com/raylsnetwork/enygma_retail_payments/src/core"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // relayer is a client for the retail relayer's HTTP API.
@@ -166,13 +168,35 @@ func newRelayRequest(res *rpcore.PaymentResult, ch *tags.ChannelPayment, fee *us
 	return relayRequest{"/relay/payment_usdr_fee", relayUsdrFeeRequest{main, leg}}, nil
 }
 
+// relayPending is the relayer's 202: it sent transaction hash and gave up
+// waiting for it to be mined.
+type relayPending struct {
+	url  string
+	hash common.Hash
+}
+
+func (p *relayPending) Error() string {
+	return fmt.Sprintf("POST %s: 202: transaction %s sent, not mined yet", p.url, p.hash.Hex())
+}
+
 // relay submits req and returns once the relayer reports its transaction
-// mined.
+// mined. For the relayer's 202 it fails with a *relayPending naming the
+// transaction. The http hop detail is that of the answered request, also
+// when it fails.
 func (r *relayer) relay(ctx context.Context, req relayRequest) (*relayTxResponse, HopDetail, error) {
 	var out relayTxResponse
 	ex, err := r.post(ctx, req.path, req.body, &out)
+	var he *httpError
+	if errors.As(err, &he) && he.status == http.StatusAccepted {
+		var pending struct {
+			TxHash string `json:"txHash"`
+		}
+		if json.Unmarshal(he.body, &pending) == nil && common.IsHexHash(pending.TxHash) {
+			return nil, ex, &relayPending{url: he.url, hash: common.HexToHash(pending.TxHash)}
+		}
+	}
 	if err != nil {
-		return nil, HopDetail{}, err
+		return nil, ex, err
 	}
 	return &out, ex, nil
 }
@@ -237,11 +261,13 @@ func (r *relayer) post(ctx context.Context, path string, body, result any) (HopD
 	}
 }
 
-// httpError is a non-200 response to postJSON.
+// httpError is a non-200 response to postJSON: its status, its "error"
+// field or body, and its body.
 type httpError struct {
 	url    string
 	status int
 	msg    string
+	body   []byte
 }
 
 func (e *httpError) Error() string {
@@ -277,7 +303,7 @@ func postJSON(ctx context.Context, client *http.Client, url string, headers map[
 		if json.Unmarshal(raw, &e) != nil || e.Error == "" {
 			e.Error = string(raw)
 		}
-		return &httpError{url: url, status: resp.StatusCode, msg: e.Error}
+		return &httpError{url: url, status: resp.StatusCode, msg: e.Error, body: raw}
 	}
 	return json.Unmarshal(raw, result)
 }
