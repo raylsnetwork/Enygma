@@ -2,7 +2,7 @@ module enygma_payments/gnark-server
 
 go 1.26.0
 
-toolchain go1.26.6
+toolchain go1.26.11
 
 require (
 	enygma_gnark_shared v0.0.0

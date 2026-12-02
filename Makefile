@@ -101,7 +101,7 @@ TRACKED_KEYS := \
 	dvp-chain dvp-deploy dvp-init dvp-gnark dvp-keygen dvp-stack dvp-stack-stop dvp-test \
 	retail-setup retail-gnark retail-keygen retail-keys-check retail-test retail-tags-test shield-test shield-stack shield-stack-stop primer-refresh shield-fixtures shield-demo-restart shield-demo-stale shield-gnark-restart \
 	payments-burn-keygen payments-keygen payments-keys-check payments-stack payments-stack-stop payments-test \
-	auctions-gnark auctions-keygen ceremony-dist ceremony-repro ceremony-fuzz ceremony-vulncheck
+	auctions-gnark auctions-keygen ceremony-dist ceremony-repro ceremony-fuzz ceremony-vulncheck vulncheck
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -200,6 +200,8 @@ page-check: $(PAGE_DEPS) ## Fail on a bad inline <script>, a duplicated <style> 
 	@node --test scripts/test_git.test.js >/dev/null || node --test scripts/test_git.test.js
 	@# test_stack.js's service-list reader yields only pids safe to signal; its liveness checks count a zombie as gone.
 	@node --test scripts/test_stack.test.js >/dev/null || node --test scripts/test_stack.test.js
+	@# vulncheck.sh, make vulncheck, fails on an advisory a module's code reaches at the oldest go its go.mod allows, unless VULNCHECK_ACCEPT names it, and on a govulncheck run it cannot read.
+	@node --test scripts/vulncheck.test.js >/dev/null || node --test scripts/vulncheck.test.js
 	@# dev_hardening.test.js: the stacks keep their state in a private per-user directory, and no tracked file builds, writes or runs a fixed path in the shared temp directory (deploy.sh and init.sh build in a private one they remove).
 	@node --test scripts/dev_hardening.test.js >/dev/null || node --test scripts/dev_hardening.test.js
 	@# hardhat-check expects tests in each project unless its compilation is the only check.
@@ -627,7 +629,8 @@ FUZZTIME ?= 1m
 # inputs in 5 minutes, against 32,000 in one minute at 1 s.
 FUZZMINIMIZE ?= 1s
 
-# govulncheck, pinned: Go's vulnerability database, checked against the
+# govulncheck, pinned (make vulncheck and ceremony-vulncheck): Go's
+# vulnerability database, checked against the
 # ceremony's code and the dependencies it calls, for each target the release
 # builds (what is reachable differs by system), with the toolchain and the
 # environment it builds with (its standard library is the one the programs
@@ -647,6 +650,17 @@ ceremony-vulncheck: ## Check the ceremony's code and dependencies against Go's v
 		PATH="$$goroot/bin:$$PATH" GOTOOLCHAIN=$(CEREMONY_TOOLCHAIN) $(CEREMONY_ENV) GOOS=$$os GOARCH=$$arch \
 			"$$bin/govulncheck" -C enygma_ceremony ./... || exit 1; \
 	done
+
+# Advisories make vulncheck accepts where a module's code reaches them, each
+# with no fixed release to move to. scripts/vulncheck.sh fails on an entry no
+# module's code reaches any more, when it scans every module.
+#   GO-2026-6278  gorilla/websocket 1.5.3, through go-ethereum's RPC client:
+#                 weak random frame masks. Only a ws:// or wss:// RPC URL
+#                 reaches it, and its fix is in no tagged release.
+VULNCHECK_ACCEPT ?= GO-2026-6278
+
+vulncheck: ## Check every module (or MODULE=) against Go's vulnerability database (govulncheck, pinned), at the oldest go its go.mod allows; needs the network
+	@scripts/vulncheck.sh $(if $(MODULE)$(SKIP_MODULES),,--all) $(GOVULNCHECK) "$(VULNCHECK_ACCEPT)" $(MODULES)
 
 ceremony-fuzz: ## Fuzz the ceremony's readers of untrusted input, FUZZTIME (1m) per target
 	@for t in $(CEREMONY_FUZZ); do \
