@@ -35,3 +35,11 @@ jobs:
         run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
       - name: Scan
         run: gitleaks detect --source . --config .gitleaks.toml --redact -v
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      # The config flags what it is for: a private key saved as *.key outside
+      # the circuits' key directories, and the ceremony's signing key. Needs
+      # gitleaks and git-lfs (on the runner), no npm packages.
+      - name: The gitleaks config finds stray keys
+        run: node --test scripts/gitleaks_rules.test.js

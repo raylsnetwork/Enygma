@@ -169,8 +169,9 @@ the release to the deployed keys, the announcements, and what each check does an
 ### Quick start
 
 1. On the Unix coordinator host, make the signing key with the program built from the commit to release
-   (`go build` in `enygma_ceremony/cmd/ceremony`): `./ceremony signing-key -out sign.key` writes the
-   key and prints its public half. Set the repository variables
+   (`go -C enygma_ceremony build -o /path/to/ceremony ./cmd/ceremony`):
+   `/path/to/ceremony signing-key -out /srv/ceremony/sign.key` writes the key outside the checkout,
+   where step 4's coordinator reads it, and prints its public half. Set the repository variables
    `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>` (a
    ceremony's release is refused without it; a rehearsal's, tagged `ceremony-v1-rehearsal`, may
    have none), and push a tag `ceremony-v1`. The `ceremony-release` workflow builds the program, with the key built in,

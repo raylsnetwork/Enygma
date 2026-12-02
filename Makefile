@@ -88,8 +88,16 @@ ERRCHECK_SKIP_MODULES ?= \
 	enygma_payments/test enygma_retail_payments/demo enygma_retail_payments/gnark_circuits \
 	enygma_retail_payments/private_tags/src enygma_retail_payments/private_tags/test \
 	enygma_retail_payments/src
+# The *.key files git tracks: the circuits' committed proving and verifying
+# keys, in Git LFS (.gitattributes). make tracked-keys-check fails on any
+# other tracked *.key, and on an entry git does not track or LFS does not
+# store. A keygen that adds a circuit adds its keys here.
+TRACKED_KEYS := \
+	$(foreach k,Payment Payment2in PaymentFee PaymentRelayerFeePublic PrivateMint UsdrFee,enygma_retail_payments/gnark_circuits/scripts/keys/$(k)PK.key enygma_retail_payments/gnark_circuits/scripts/keys/$(k)VK.key) \
+	$(foreach k,Enygma EnygmaFee Usdr,enygma_payments/gnark-server/keys/$(k)Pk.key enygma_payments/gnark-server/keys/$(k)Vk.key) \
+	$(foreach k,DepositPk DepositVk WithdrawPk6 WithdrawVk6,enygma_payments/gnark-server/keys/zkdvp/$(k).key)
 
-.PHONY: help modules hooks hooks-check fmt fmt-check go-min-check known-red-check errcheck-skip-check test-name-skip-check page-check primer-from-disk moments-fit build vet errcheck check test-unit hardhat-check ci \
+.PHONY: help modules hooks hooks-check fmt fmt-check go-min-check tracked-keys-check known-red-check errcheck-skip-check test-name-skip-check page-check primer-from-disk moments-fit build vet errcheck check test-unit hardhat-check ci \
 	dvp-chain dvp-deploy dvp-init dvp-gnark dvp-keygen dvp-stack dvp-stack-stop dvp-test \
 	retail-setup retail-gnark retail-keygen retail-keys-check retail-test retail-tags-test shield-test shield-stack shield-stack-stop primer-refresh shield-fixtures shield-demo-restart shield-demo-stale shield-gnark-restart \
 	payments-burn-keygen payments-keygen payments-keys-check payments-stack payments-stack-stop payments-test \
@@ -160,6 +168,10 @@ page-check: $(PAGE_DEPS) ## Fail on a bad inline <script>, a duplicated <style> 
 	@node --test scripts/check_hooks_installed.test.js >/dev/null || node --test scripts/check_hooks_installed.test.js
 	@# ceremony_release.sh, which the ceremony's release workflow runs, and ceremony-dist take the tag and the coordinator's address as data, and publish only while the tag names the commit built.
 	@node --test scripts/ceremony_release.test.js >/dev/null || node --test scripts/ceremony_release.test.js
+	@# dependabot_gomod_check.sh, CI's discover job's check, fails on a Go module Dependabot's gomod entry does not name.
+	@node --test scripts/dependabot_gomod_check.test.js >/dev/null || node --test scripts/dependabot_gomod_check.test.js
+	@# tracked_keys_check.sh, make check's tracked-keys-check, fails on a tracked *.key TRACKED_KEYS leaves out; .gitattributes and .gitignore keep other keys out of LFS and out of git.
+	@node --test scripts/tracked_keys_check.test.js >/dev/null || node --test scripts/tracked_keys_check.test.js
 	@# check_in_ci.test.js: every target make check runs, some ci.yml job runs too (CI never runs make check whole).
 	@node --test scripts/check_in_ci.test.js >/dev/null || node --test scripts/check_in_ci.test.js
 	@# suite_result.sh, the on-chain suites' verdict, fails a failed test or an unlisted skip.
@@ -216,7 +228,10 @@ go-min-check: ## Fail when a tracked go.mod declares a go below GO_MIN (or none)
 	if [ -n "$$bad" ]; then echo "go below GO_MIN $(GO_MIN), which the pinned errcheck needs, in:$$bad"; exit 1; fi; \
 	echo "go.mod go lines: all >= $(GO_MIN)"
 
-check: hooks-check fmt-check go-min-check retail-keys-check payments-keys-check page-check build vet errcheck known-red-check errcheck-skip-check test-name-skip-check ## Static checks, and that each known-red package still fails its tests and each errcheck-skipped module still has findings; and that each skip entry names a module, or a test
+check: hooks-check fmt-check go-min-check tracked-keys-check retail-keys-check payments-keys-check page-check build vet errcheck known-red-check errcheck-skip-check test-name-skip-check ## Static checks, and that each known-red package still fails its tests and each errcheck-skipped module still has findings; and that each skip entry names a module, or a test
+
+tracked-keys-check: ## Fail when git tracks a *.key that TRACKED_KEYS does not list (a private key committed by mistake), or a TRACKED_KEYS entry is not tracked or not in Git LFS; no LFS fetch
+	@scripts/tracked_keys_check.sh $(TRACKED_KEYS)
 
 hooks-check: ## Fail when a git hook type .pre-commit-config.yaml installs is missing from this clone (skipped in CI)
 	@scripts/check_hooks_installed.sh
