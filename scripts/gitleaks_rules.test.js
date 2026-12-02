@@ -3,7 +3,7 @@
 // gitleaks workflow run it: a private key saved as *.key outside the
 // circuits' key directories is committed as itself, not as a Git LFS
 // pointer, so both runs read it; and the setup ceremony's signing key
-// (`ceremony signing-key`'s file) is flagged by its own rule. Every key is
+// (`rayls-ceremony signing-key`'s file) is flagged by its own rule. Every key is
 // made here, in a scratch repo or dir, and removed with it.
 //
 //   node --test scripts/gitleaks_rules.test.js   (the gitleaks workflow)
@@ -50,7 +50,7 @@ function gitleaks(dir, ...args) {
   }
 }
 
-// signingKey returns a key file's text as `ceremony signing-key` writes it.
+// signingKey returns a key file's text as `rayls-ceremony signing-key` writes it.
 const signingKey = () => `ed25519-seed:${crypto.randomBytes(32).toString('hex')}\n`;
 
 test('a private key force-added as *.key outside the key directories is committed as itself, and both gitleaks runs report it', (t) => {

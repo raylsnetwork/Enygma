@@ -164,7 +164,7 @@ func TestCheckAdvice(t *testing.T) {
 		0:                   {false, true},
 	} {
 		got := checkAdvice(h, kind, nil)
-		command := got[strings.Index(got, "ceremony verify"):]
+		command := got[strings.Index(got, "rayls-ceremony verify"):]
 		command = command[:strings.Index(command, "\n")]
 		if strings.Contains(command, "-srs-sha256") != want[0] || strings.Contains(got, "(for a Phase 2") != want[1] || !strings.Contains(command, "-head <the announced head>") {
 			t.Errorf("kind %d: %q", kind, got)

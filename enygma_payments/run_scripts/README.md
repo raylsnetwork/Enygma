@@ -23,7 +23,7 @@ Follow the [ceremony release procedure](../../enygma_ceremony/README.md#approvin
 for all six payments circuits. Install the approved keys under `gnark-server/`
 at the paths in the export's `keys.json`, with `ceremony-seal.json` at the root
 of that directory. Before starting a production prover check that exact key
-directory with `ceremony verify-keys` and keep it read-only to the service.
+directory with `rayls-ceremony verify-keys` and keep it read-only to the service.
 
 Both deployment scripts require the following settings outside local Hardhat.
 

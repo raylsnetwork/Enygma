@@ -923,7 +923,7 @@ func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *
 	}
 	fmt.Fprintf(c.Out, "The coordinator signed its acceptance with the key announced, for drand round %d of %s: check they are the round "+
 		"and the phase announced. Keep this line, in a file: should the chain announced at the close not hold your contribution, it shows the "+
-		"coordinator accepted it (ceremony verify ... -accepted <the file>):\n%s\n", r.Entry.Round, printable(r.Phase), line)
+		"coordinator accepted it (rayls-ceremony verify ... -accepted <the file>):\n%s\n", r.Entry.Round, printable(r.Phase), line)
 	return nil
 }
 
@@ -971,7 +971,7 @@ func (c *Client) done(ctx context.Context, r coordinator.Reply) (Result, error) 
 	}
 	return Result{}, fmt.Errorf("the coordinator says you have contributed already, as contribution %d with sha256 %x, "+
 		"but this program made no such contribution: if you contributed in an earlier run, "+
-		"give the sha256 it printed (ceremony join -mine <sha256>), and do not publish this one", r.Index, h)
+		"give the sha256 it printed (rayls-ceremony join -mine <sha256>), and do not publish this one", r.Index, h)
 }
 
 // confirm checks that the coordinator's transcript holds contribution index

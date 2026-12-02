@@ -1102,7 +1102,7 @@ func TestPage(t *testing.T) {
 	if got := h.status().ReleaseURL; got != release {
 		t.Fatalf("status gives release %q, want %q", got, release)
 	}
-	for _, path := range []string{"/web/worker.js", "/web/heartbeat.js", "/web/ceremony.wasm", "/download/ceremony-linux-amd64", "/download/SHA256SUMS"} {
+	for _, path := range []string{"/web/worker.js", "/web/heartbeat.js", "/web/ceremony.wasm", "/download/rayls-ceremony-linux-amd64", "/download/SHA256SUMS"} {
 		if resp, _ := h.get(path, nil); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: %d, want 404: the coordinator serves no participant code", path, resp.StatusCode)
 		}

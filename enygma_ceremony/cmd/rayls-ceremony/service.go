@@ -99,7 +99,7 @@ func joinDefault(stdout, stderr io.Writer) int {
 		err = joinAndReport(c, stdout)
 	}
 	if err != nil {
-		printError(stderr, "ceremony", err)
+		printError(stderr, "rayls-ceremony", err)
 		code = 1
 	}
 	if interactive {
@@ -186,7 +186,7 @@ func checkAdvice(mine [32]byte, kind ceremony.Kind, key ed25519.PublicKey) strin
 	return "That is the coordinator's word, which it could give you alone. Your contribution counts only if it is in the\n" +
 		"chain that ends at the head announced at the close. Then check that, from a copy of the phase the coordinator\n" +
 		"does not serve to you alone:\n" +
-		fmt.Sprintf("  ceremony verify -static <the phase's published copy> -dir <a new directory> -head <the announced head>%s%s -mine %x\n", also, signature, mine) + note
+		fmt.Sprintf("  rayls-ceremony verify -static <the phase's published copy> -dir <a new directory> -head <the announced head>%s%s -mine %x\n", also, signature, mine) + note
 }
 
 // isTerminal reports whether f is a terminal, as when the program was started
@@ -498,7 +498,7 @@ func publishProof(proof *transcript.ProofError, w io.Writer, path string) error 
 		publish = "publish it with the head announced, for others to check the chain at that head themselves"
 	} else {
 		fmt.Fprintf(w, "The evidence, whole, as one line of JSON, which anyone checks with the key alone "+
-			"(ceremony check-evidence -key <the key announced> FILE):\n%s\n", line)
+			"(rayls-ceremony check-evidence -key <the key announced> FILE):\n%s\n", line)
 	}
 	where := "printed above, as one line of JSON"
 	if path != "" {
@@ -871,7 +871,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	away := fs.Duration("away", 10*time.Minute, "how long a queued participant may go quiet and keep their place")
 	poll := fs.Duration("poll", 5*time.Second, "how often queued participants ask")
 	closeAt := fs.String("close-at", "", "when to stop handing out turns, RFC 3339 (2026-12-01T15:00:00Z); a phase closed at its time stays closed. "+
-		"The last turn may run -turn past it: announce the drand round ceremony beacon -close-at … -turn … names, and give it as -drand")
+		"The last turn may run -turn past it: announce the drand round rayls-ceremony beacon -close-at … -turn … names, and give it as -drand")
 	drandRound := fs.Uint64("drand", 0, "with -close-at, the drand quicknet round announced as the beacon: refused unless out after the close, a -turn, "+
 		coordinator.CheckBudget.String()+" to check the last upload and "+coordinator.AnnounceMargin.String()+" to announce the head; no contribution is "+
 		"committed less than "+coordinator.AnnounceMargin.String()+" before it. The phase's directory keeps the close and the round "+
@@ -914,7 +914,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			// A close with no round announced cuts no contribution off before
 			// a round, so a late check could settle the head after the one
 			// chosen (audit L12, rerun against the remediation).
-			return fmt.Errorf("%w: -close-at takes -drand, the beacon round announced for it, which ceremony beacon names "+
+			return fmt.Errorf("%w: -close-at takes -drand, the beacon round announced for it, which rayls-ceremony beacon names "+
 				"(a rehearsal with no round: -rehearsal)", errUsage)
 		case *githubMinAge <= 0, *maxQueue < 1, *maxTurns < 1, *ipv6Prefix < 1, *ipv6Prefix > 128:
 			return fmt.Errorf("%w: -github-min-age, -max-queue and -max-turns are positive, and -ipv6-prefix from 1 to 128", errUsage)
@@ -1224,12 +1224,12 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			fmt.Fprintf(w, "  head sha256 %s (contribution %d)\n"+
 				"%s: find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
 				"this replays nothing, each contribution checked as it came in, and reads every state once:\n"+
-				"  ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
+				"  rayls-ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 				"If one is missing, announce nothing and seal nothing: see the README, on running a ceremony.\n"+
 				"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
-				"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
+				"  rayls-ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 				"and seal, with the round you announced and their receipts:\n"+
-				"  ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
+				"  rayls-ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
 				head, contributions, check, *dir, head, quickFlags(start), signFlags, *dir, head, phaseFlags(start, announcedSRS), signFlags,
 				sealCommand(start, announcedSRS), sealKey, *dir, head)
 			return nil

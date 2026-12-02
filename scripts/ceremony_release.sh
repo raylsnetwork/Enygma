@@ -41,7 +41,7 @@ check() {
   # in: one with none takes an unsigned coordinator's, and a rebuild from
   # the same variables reproduces it (the second review, 18).
   [[ -n "${CEREMONY_SIGN_KEY:-}" || "$TAG" == *-rehearsal ]] ||
-    die "a ceremony's release is built for its signing key: set the repository variable CEREMONY_SIGN_KEY to the public half ceremony signing-key printed (a rehearsal's release, which checks no signature, is tagged ceremony-v<number>-rehearsal)"
+    die "a ceremony's release is built for its signing key: set the repository variable CEREMONY_SIGN_KEY to the public half rayls-ceremony signing-key printed (a rehearsal's release, which checks no signature, is tagged ceremony-v<number>-rehearsal)"
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     die "GITHUB_REPOSITORY is no owner/repository"
   [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -49,11 +49,11 @@ check() {
 }
 
 # The files the release holds, one per system.
-FILES=(ceremony-darwin-arm64 ceremony-darwin-amd64 ceremony-linux-amd64 ceremony-linux-arm64
-  ceremony-windows-amd64.exe ceremony-windows-arm64.exe)
+FILES=(rayls-ceremony-darwin-arm64 rayls-ceremony-darwin-amd64 rayls-ceremony-linux-amd64 rayls-ceremony-linux-arm64
+  rayls-ceremony-windows-amd64.exe rayls-ceremony-windows-arm64.exe)
 
 # sums writes DIST/SHA256SUMS, the sha256 of each program in DIST
-# (ceremony-*), with sha256sum, or with shasum where there is none (most
+# (rayls-ceremony-*), with sha256sum, or with shasum where there is none (most
 # minimal Linux images have no shasum, macOS before 14 no sha256sum), and
 # prints it. It fails when hashing fails, and unless SHA256SUMS then holds
 # one sha256 for each of FILES and nothing else (check_sums): a hashing
@@ -63,7 +63,7 @@ FILES=(ceremony-darwin-arm64 ceremony-darwin-amd64 ceremony-linux-amd64 ceremony
 sums() {
   local dist=$1 tool=(sha256sum)
   command -v sha256sum >/dev/null || tool=(shasum -a 256)
-  (cd "$dist" && "${tool[@]}" ceremony-*) > "$dist/SHA256SUMS" ||
+  (cd "$dist" && "${tool[@]}" rayls-ceremony-*) > "$dist/SHA256SUMS" ||
     die "hashing the programs in $dist with ${tool[*]} failed"
   check_sums "$dist"
   cat "$dist/SHA256SUMS"
@@ -100,12 +100,12 @@ notes() {
   # comment: interactive zsh, macOS's shell, runs a pasted "#" line as a
   # command.
   local systems=(
-    "macOS (Apple silicon)|ceremony-darwin-arm64|shasum -a 256"
-    "macOS (Intel)|ceremony-darwin-amd64|shasum -a 256"
-    "Linux (x86-64)|ceremony-linux-amd64|sha256sum"
-    "Linux (ARM64)|ceremony-linux-arm64|sha256sum"
-    "Windows (x86-64)|ceremony-windows-amd64.exe|"
-    "Windows (ARM64)|ceremony-windows-arm64.exe|"
+    "macOS (Apple silicon)|rayls-ceremony-darwin-arm64|shasum -a 256"
+    "macOS (Intel)|rayls-ceremony-darwin-amd64|shasum -a 256"
+    "Linux (x86-64)|rayls-ceremony-linux-amd64|sha256sum"
+    "Linux (ARM64)|rayls-ceremony-linux-arm64|sha256sum"
+    "Windows (x86-64)|rayls-ceremony-windows-amd64.exe|"
+    "Windows (ARM64)|rayls-ceremony-windows-arm64.exe|"
   )
   # printf, not echo, for each command: a PowerShell one holds ".\c",
   # which an echo that reads escapes (sh, on macOS) takes as "stop here".
@@ -136,8 +136,8 @@ notes() {
   [[ -n "${CEREMONY_SIGN_KEY:-}" ]] && app_flag+=" -sign-key '$CEREMONY_SIGN_KEY'"
   # Single-quoted pieces, and the values (plain, as check holds them)
   # quoted between them: the same in every bash.
-  local from_source_unix='d="$(mktemp -d)" && git clone --quiet --no-checkout '"'$repo.git'"' "$d/src" && git -C "$d/src" checkout --quiet --detach '"'$GITHUB_SHA'"' && [ "$(git -C "$d/src" rev-parse HEAD)" = '"'$GITHUB_SHA'"' ] && go -C "$d/src/enygma_ceremony" build -o "$d/ceremony" ./cmd/ceremony && "$d/ceremony" join -url '"'$CEREMONY_URL'$app_flag"
-  local from_source_windows='$d = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()); git clone --quiet --no-checkout '"'$repo.git'"' "$d\src"; if ($LASTEXITCODE -ne 0) { throw "the clone failed" }; git -C "$d\src" checkout --quiet --detach '"'$GITHUB_SHA'"'; if ($LASTEXITCODE -ne 0) { throw "the checkout failed" }; if ((git -C "$d\src" rev-parse HEAD) -ne '"'$GITHUB_SHA'"') { throw "this is not the commit announced" }; go -C "$d\src\enygma_ceremony" build -o "$d\ceremony.exe" ./cmd/ceremony; if ($LASTEXITCODE -ne 0) { throw "the build failed" }; & "$d\ceremony.exe" join -url '"'$CEREMONY_URL'$app_flag"
+  local from_source_unix='d="$(mktemp -d)" && git clone --quiet --no-checkout '"'$repo.git'"' "$d/src" && git -C "$d/src" checkout --quiet --detach '"'$GITHUB_SHA'"' && [ "$(git -C "$d/src" rev-parse HEAD)" = '"'$GITHUB_SHA'"' ] && go -C "$d/src/enygma_ceremony" build -o "$d/rayls-ceremony" ./cmd/rayls-ceremony && "$d/rayls-ceremony" join -url '"'$CEREMONY_URL'$app_flag"
+  local from_source_windows='$d = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()); git clone --quiet --no-checkout '"'$repo.git'"' "$d\src"; if ($LASTEXITCODE -ne 0) { throw "the clone failed" }; git -C "$d\src" checkout --quiet --detach '"'$GITHUB_SHA'"'; if ($LASTEXITCODE -ne 0) { throw "the checkout failed" }; if ((git -C "$d\src" rev-parse HEAD) -ne '"'$GITHUB_SHA'"') { throw "this is not the commit announced" }; go -C "$d\src\enygma_ceremony" build -o "$d\rayls-ceremony.exe" ./cmd/rayls-ceremony; if ($LASTEXITCODE -ne 0) { throw "the build failed" }; & "$d\rayls-ceremony.exe" join -url '"'$CEREMONY_URL'$app_flag"
   # A Phase 2's pin, which no release can know: the participant adds the
   # SRS's sha256 the announcement gives after it. Pasted as it is, the
   # program stops, the flag given no value.
@@ -251,7 +251,7 @@ publish() {
   # so the tag is checked again before and after (audit M10).
   gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
     --title "Enygma setup ceremony $TAG" --notes-file "$dist/notes.md" \
-    "$dist"/ceremony-* "$dist/SHA256SUMS" "$dist/BUILD" "$dist/COMMANDS.txt" ||
+    "$dist"/rayls-ceremony-* "$dist/SHA256SUMS" "$dist/BUILD" "$dist/COMMANDS.txt" ||
     die "the draft release of $TAG was not made whole: a draft may be left, unpublished: delete it (gh release delete $TAG), then run the workflow again"
   at=$(tag_commit "a draft release of $TAG is left, unpublished: delete it (gh release delete $TAG), then run the workflow again")
   if [[ "$at" != "$GITHUB_SHA" ]]; then

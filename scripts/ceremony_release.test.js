@@ -28,8 +28,8 @@ const GOOD = {
   GITHUB_REPOSITORY: 'owner/repo',
   GITHUB_SHA: SHA,
 };
-const FILES = ['ceremony-darwin-arm64', 'ceremony-darwin-amd64', 'ceremony-linux-amd64', 'ceremony-linux-arm64',
-  'ceremony-windows-amd64.exe', 'ceremony-windows-arm64.exe'];
+const FILES = ['rayls-ceremony-darwin-arm64', 'rayls-ceremony-darwin-amd64', 'rayls-ceremony-linux-amd64', 'rayls-ceremony-linux-arm64',
+  'rayls-ceremony-windows-amd64.exe', 'rayls-ceremony-windows-arm64.exe'];
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ceremony-release-'));
@@ -88,20 +88,20 @@ test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origi
   }
   // The download and its check, then, apart, the run, which checks again: a
   // pasted block never runs a program that fails the check.
-  assert.match(commands, /1\. Download and check:\ncurl -fsSLO '[^']+\/ceremony-darwin-arm64' && echo '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c\n2\. Compare [0-9a-f]{64} with the announcement, then run, for Phase 1:\necho '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'ceremony-darwin-arm64' && '\.\/ceremony-darwin-arm64'\n/);
-  assert.match(commands, /\nif \(\(Get-FileHash 'ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -ne '[0-9a-f]{64}'\) \{ throw '[^\n]*' \}; & '\.\\ceremony-windows-amd64\.exe'\n/);
+  assert.match(commands, /1\. Download and check:\ncurl -fsSLO '[^']+\/rayls-ceremony-darwin-arm64' && echo '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c\n2\. Compare [0-9a-f]{64} with the announcement, then run, for Phase 1:\necho '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'rayls-ceremony-darwin-arm64' && '\.\/rayls-ceremony-darwin-arm64'\n/);
+  assert.match(commands, /\nif \(\(Get-FileHash 'rayls-ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -ne '[0-9a-f]{64}'\) \{ throw '[^\n]*' \}; & '\.\\rayls-ceremony-windows-amd64\.exe'\n/);
   // A Phase 2's run takes the SRS's sha256 the participant adds; pasted as
   // it is, the program stops for want of it (the second review, 17).
-  assert.match(commands, /a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end:\necho '[0-9a-f]{64}  ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'ceremony-darwin-arm64' && '\.\/ceremony-darwin-arm64' join -srs-sha256\n/);
+  assert.match(commands, /a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end:\necho '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'rayls-ceremony-darwin-arm64' && '\.\/rayls-ceremony-darwin-arm64' join -srs-sha256\n/);
   // The run last on its line, so the sha256 added at its end is the flag's.
-  assert.match(commands, /\}; & '\.\\ceremony-windows-amd64\.exe' join -srs-sha256\n/);
-  assert.match(commands, /Get-FileHash 'ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -eq '[0-9a-f]{64}'\) \{ 'ceremony-windows-amd64\.exe matches this release' \} else \{ throw/);
+  assert.match(commands, /\}; & '\.\\rayls-ceremony-windows-amd64\.exe' join -srs-sha256\n/);
+  assert.match(commands, /Get-FileHash 'rayls-ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -eq '[0-9a-f]{64}'\) \{ 'rayls-ceremony-windows-amd64\.exe matches this release' \} else \{ throw/);
   // From source, one line each, every step only on the one before it, in
   // a new directory, and the program built there run (the second review, 13).
   const sources = commands.split('\n').filter((l) => l.includes('--no-checkout'));
   assert.strictEqual(sources.length, 4, 'not two lines from source for each shell');
   assert.ok(sources[0].startsWith('d="$(mktemp -d)" && git clone --quiet --no-checkout \'https://github.com/owner/repo.git\' "$d/src" && '), sources[0]);
-  assert.ok(sources[0].endsWith(` && "$d/ceremony" join -url 'https://ceremony.example.org:8443' -sign-key '${KEY}'`), sources[0]);
+  assert.ok(sources[0].endsWith(` && "$d/rayls-ceremony" join -url 'https://ceremony.example.org:8443' -sign-key '${KEY}'`), sources[0]);
   assert.strictEqual(sources[1], sources[0] + ' -srs-sha256');
   // PowerShell: each git and go run is checked before the next step.
   for (const line of sources.slice(2)) {
@@ -112,7 +112,7 @@ test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origi
       }
     }
     assert.match(line, /if \(\(git -C "\$d\\src" rev-parse HEAD\) -ne 'f{40}'\) \{ throw /);
-    assert.match(line, /& "\$d\\ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}'( -srs-sha256)?$/);
+    assert.match(line, /& "\$d\\rayls-ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}'( -srs-sha256)?$/);
     assert.ok(!/(^|; )cd /.test(line), 'a PowerShell line changes into a directory');
   }
   // No command is a comment, which interactive zsh would run as one.
@@ -169,7 +169,7 @@ test('notes name the GitHub app, when the release has one', () => {
 
 test('notes refuse a dist without each sha256, or plain values', () => {
   const dir = dist();
-  fs.writeFileSync(path.join(dir, 'SHA256SUMS'), `${'0'.repeat(64)}  ceremony-darwin-arm64\n`);
+  fs.writeFileSync(path.join(dir, 'SHA256SUMS'), `${'0'.repeat(64)}  rayls-ceremony-darwin-arm64\n`);
   assert.notStrictEqual(run(['notes', dir], GOOD).status, 0);
   assert.notStrictEqual(run(['notes', dist()], { ...GOOD, TAG: 'ceremony-v1;id' }).status, 0);
 });
@@ -365,7 +365,7 @@ test('the command from source runs only the program it built, at the commit anno
   const checkout = tmp();
   fs.mkdirSync(path.join(checkout, '.git'));
   fs.writeFileSync(path.join(checkout, 'changed.go'), 'package main\n');
-  fs.writeFileSync(path.join(checkout, 'ceremony'), '#!/bin/sh\necho "OLD $*" >> "$LOG"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(checkout, 'rayls-ceremony'), '#!/bin/sh\necho "OLD $*" >> "$LOG"\n', { mode: 0o755 });
   const attempt = (line, env) => {
     const log = path.join(tmp(), 'log');
     fs.writeFileSync(log, '');
@@ -414,7 +414,7 @@ test('make ceremony-dist takes CEREMONY_URL, CEREMONY_GITHUB_APP and CEREMONY_SI
 });
 
 test('the ceremony checks out with LF line endings everywhere', () => {
-  for (const f of ['enygma_ceremony/coordinator/page.html', 'enygma_ceremony/cmd/ceremony/main.go', 'enygma_ceremony/go.mod']) {
+  for (const f of ['enygma_ceremony/coordinator/page.html', 'enygma_ceremony/cmd/rayls-ceremony/main.go', 'enygma_ceremony/go.mod']) {
     assert.strictEqual(git(ROOT, 'check-attr', 'eol', '--', f), `${f}: eol: lf`);
   }
 });

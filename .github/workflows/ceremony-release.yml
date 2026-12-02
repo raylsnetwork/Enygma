@@ -24,7 +24,7 @@
 #   and, for a phase that signs in with GitHub, CEREMONY_GITHUB_APP to the
 #   ceremony's OAuth app's client ID: the binaries refuse a coordinator naming
 #   another; and CEREMONY_SIGN_KEY to the public half of the coordinator's
-#   signing key (ceremony signing-key): the binaries take no acceptance not
+#   signing key (rayls-ceremony signing-key): the binaries take no acceptance not
 #   signed with it. No attestation covers any of them: the rebuild does.
 # - turn on immutable releases (organization-enforced, if you can), so assets
 #   and tags cannot change once published; the notes can still be edited.
@@ -96,7 +96,7 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/ceremony-*
+            dist/rayls-ceremony-*
             dist/COMMANDS.txt
       - name: Publish, while the tag names the commit built
         run: scripts/ceremony_release.sh publish dist

@@ -43,7 +43,7 @@ func sealKeyFlag(key ed25519.PrivateKey) string {
 // lock, as a coordinator does, so it refuses a directory one is serving.
 func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 	dir := fs.String("dir", "", "the phase's directory, which no coordinator is serving")
-	in := fs.String("in", "", "the contribution, made with ceremony contribute on the phase's latest state")
+	in := fs.String("in", "", "the contribution, made with rayls-ceremony contribute on the phase's latest state")
 	name := fs.String("name", "", "the contributor's name, as the transcript shows it")
 	signKeyIn := signingKeyFlag(fs)
 	return func(args []string, w io.Writer) error {
@@ -100,11 +100,11 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		fmt.Fprintf(w, "Added %s's contribution as state %d of %s, on top of %s:\n"+
 			"  head sha256 %s (contribution %d)\n"+
 			"Find every contributor you lined up for this phase in this chain, %s:\n"+
-			"  ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
+			"  rayls-ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"Before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
-			"  ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
+			"  rayls-ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 			"and seal with their receipts:\n"+
-			"  ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
+			"  rayls-ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
 			e.Participant, e.Index, *dir, e.Prev, e.SHA256, e.Index, announce, *dir, e.SHA256, quickFlags(start), signFlags(e, signKey), *dir, e.SHA256, phaseFlags(start, ""), signFlags(e, signKey), sealCommand(start, ""), sealKeyFlag(signKey), *dir, e.SHA256)
 		if signKey != nil {
 			line, err := transcript.Acceptance{Phase: transcript.Phase(start), Entry: e}.Line()

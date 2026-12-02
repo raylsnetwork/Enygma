@@ -87,7 +87,7 @@ regexes = [
 ]
 
 # The setup ceremony's signing key, as `ceremony signing-key` writes it
-# (enygma_ceremony/cmd/ceremony/signing.go): whoever holds it signs
+# (enygma_ceremony/cmd/rayls-ceremony/signing.go): whoever holds it signs
 # acceptances as the coordinator. No built-in rule knows its format.
 # scripts/gitleaks_rules.test.js (the gitleaks workflow) checks it flags one.
 [[rules]]

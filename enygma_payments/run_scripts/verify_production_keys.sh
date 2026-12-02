@@ -11,7 +11,7 @@ r1cs="$(mktemp -d)"
 trap 'rm -rf "$r1cs"' EXIT
 
 go -C "$gnark" run ./cmd/export_r1cs -out "$r1cs"
-go -C "$root/enygma_ceremony" run ./cmd/ceremony verify-keys \
+go -C "$root/enygma_ceremony" run ./cmd/rayls-ceremony verify-keys \
     -ceremony enygma_payments -srs "$CEREMONY_SRS" -r1cs "$r1cs" -keys "$gnark" \
     -phase1-seal-sha256 "$CEREMONY_PHASE1_SEAL_SHA256" -phase2-seal-sha256 "$CEREMONY_PHASE2_SEAL_SHA256"
 go -C "$gnark" run ./cmd/verify_deployed_verifier -vk keys/EnygmaVk.key -artifact "$1"
