@@ -42,6 +42,10 @@ type mockNode struct {
 	// callReply, if set, answers eth_call for the calldata it recognises
 	// (ok=true); anything else gets the default empty result.
 	callReply func(data []byte) (result string, ok bool)
+	// drop, if set, picks the requests (by method, and calldata for an
+	// eth_call) on which the node drops the connection, as an unreachable
+	// node would.
+	drop func(method string, data []byte) bool
 }
 
 func (m *mockNode) setUnmined(v bool) {
@@ -81,6 +85,23 @@ func (m *mockNode) serve(t *testing.T) *httptest.Server {
 		m.mu.Lock()
 		m.calls = append(m.calls, req.Method)
 		m.mu.Unlock()
+		if m.drop != nil {
+			var data []byte
+			if req.Method == "eth_call" && len(req.Params) > 0 {
+				var msg struct {
+					Data  string `json:"data"`
+					Input string `json:"input"`
+				}
+				_ = json.Unmarshal(req.Params[0], &msg)
+				data = common.FromHex(msg.Input + msg.Data)
+			}
+			if m.drop(req.Method, data) {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+		}
 
 		reply := func(result interface{}) {
 			out, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": result})

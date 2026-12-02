@@ -61,6 +61,13 @@ func TestFeeNoteStore_AppendsOpeningsReadableOnlyByTheRelayer(t *testing.T) {
 	}
 }
 
+// capsuleHex and sealedHex stand in for a payment's capsule and sealed note,
+// at the sizes a real payment publishes (checkNoteCiphertexts).
+var (
+	capsuleHex = "0x" + strings.Repeat("ab", capsuleLen)
+	sealedHex  = "0x" + strings.Repeat("cd", 92)
+)
+
 // feeRelayFixture is a /relay/payment_relayer_fee request whose fee note is
 // addressed to the handler's fee key, against a node that accepts it.
 type feeRelayFixture struct {
@@ -125,7 +132,7 @@ func newFeeRelayFixture(t *testing.T, notesPath string) *feeRelayFixture {
 			Proof:        [8]string{"1", "2", "3", "4", "5", "6", "7", "8"},
 			PublicSignal: signal, NumberOfInputs: 1, NumberOfOutputs: 3,
 		},
-		CipherText: "0x00", EncTxData: "0x00", FeeSalt: salt.String(), TokenId: tokenId.String(),
+		CipherText: capsuleHex, EncTxData: sealedHex, FeeSalt: salt.String(), TokenId: tokenId.String(),
 	})
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

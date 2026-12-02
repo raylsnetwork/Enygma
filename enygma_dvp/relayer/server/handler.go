@@ -73,6 +73,8 @@ type Handler struct {
 	// feeNotes keeps the opening of every fee note this relayer is paid with
 	// (see feeNoteStore); set whenever feeSpendPubKey is.
 	feeNotes *feeNoteStore
+	// lastHealth is /health's last chain check (see health).
+	lastHealth healthCache
 }
 
 // NewHandler wires up the handler from config.
@@ -142,12 +144,37 @@ func NewHandler(cfg *config.Config) (*Handler, error) {
 	}, nil
 }
 
-// health reports RPC reachability and keeps upstream diagnostics out of the response.
+// healthTTL is how long /health answers from its last chain check. /health
+// needs no key and has no rate limit, so without it every request to it
+// would be one call to the relayer's RPC endpoint.
+const healthTTL = 5 * time.Second
+
+// healthCache is /health's last chain check and when it was made.
+type healthCache struct {
+	mu        sync.Mutex
+	checkedAt time.Time
+	reachable bool
+}
+
+// chainReachable answers from the last chain check while it is under
+// healthTTL old, and makes a new one otherwise. Concurrent callers wait for
+// the check in progress and share its result.
+func (hc *healthCache) chainReachable(client *ethclient.Client) bool {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if hc.checkedAt.IsZero() || time.Since(hc.checkedAt) >= healthTTL {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err := client.BlockNumber(ctx)
+		cancel()
+		hc.reachable, hc.checkedAt = err == nil, time.Now()
+	}
+	return hc.reachable
+}
+
+// health reports RPC reachability, checked at most once per healthTTL, and
+// keeps upstream diagnostics out of the response.
 func (h *Handler) health(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
-	defer cancel()
-	_, err := h.client.BlockNumber(ctx)
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "chainReachable": err == nil})
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "chainReachable": h.lastHealth.chainReachable(h.client)})
 }
 
 // Info handles GET /relay/info — public, no auth required.
@@ -179,9 +206,9 @@ func (h *Handler) RelayPayment(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse receipt: %s", err)})
 		return
 	}
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid vaultId: %q", req.VaultId)})
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	ctBytes, err := decodeHex(req.CipherText, "cipherText")
@@ -191,6 +218,10 @@ func (h *Handler) RelayPayment(c *gin.Context) {
 	}
 	encBytes, err := decodeHex(req.EncTxData, "encTxData")
 	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := checkNoteCiphertexts("cipherText", "encTxData", ctBytes, encBytes, false); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -261,19 +292,19 @@ func (h *Handler) RelayPaymentRelayerFee(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse receipt: %s", err)})
 		return
 	}
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid vaultId: %q", req.VaultId)})
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	feeSalt, ok := new(big.Int).SetString(req.FeeSalt, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid feeSalt: %q", req.FeeSalt)})
+	feeSalt, err := parseUint("feeSalt", req.FeeSalt, snarkScalarField)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	tokenId, ok := new(big.Int).SetString(req.TokenId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid tokenId: %q", req.TokenId)})
+	tokenId, err := parseUint("tokenId", req.TokenId, snarkScalarField)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	ctBytes, err := decodeHex(req.CipherText, "cipherText")
@@ -283,6 +314,10 @@ func (h *Handler) RelayPaymentRelayerFee(c *gin.Context) {
 	}
 	encBytes, err := decodeHex(req.EncTxData, "encTxData")
 	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := checkNoteCiphertexts("cipherText", "encTxData", ctBytes, encBytes, false); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -375,9 +410,9 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("StMessage is %s; a withdrawal proof must carry %d", msg, withdrawMessage)})
 		return
 	}
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid vaultId: %q", req.VaultId)})
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	if !common.IsHexAddress(req.Recipient) {
@@ -385,19 +420,19 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 		return
 	}
 	recipient := common.HexToAddress(req.Recipient)
-	amount, ok := new(big.Int).SetString(req.Amount, 10)
-	if !ok || amount.Sign() <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid amount: %q (must be a positive integer)", req.Amount)})
+	amount, err := parseUint("amount", req.Amount, snarkScalarField)
+	if err != nil || amount.Sign() == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid amount: %q (must be a positive integer below the field order)", req.Amount)})
 		return
 	}
-	tokenId, ok := new(big.Int).SetString(req.TokenId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid tokenId: %q", req.TokenId)})
+	tokenId, err := parseUint("tokenId", req.TokenId, snarkScalarField)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	feeSalt, ok := new(big.Int).SetString(req.FeeSalt, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid feeSalt: %q", req.FeeSalt)})
+	feeSalt, err := parseUint("feeSalt", req.FeeSalt, snarkScalarField)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	ctBytes, err := decodeHex(req.CipherText, "cipherText")
@@ -407,6 +442,10 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 	}
 	encBytes, err := decodeHex(req.EncTxData, "encTxData")
 	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := checkNoteCiphertexts("cipherText", "encTxData", ctBytes, encBytes, false); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -515,19 +554,19 @@ func (h *Handler) RelayPaymentUsdrFee(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse usdrReceipt: %s", err)})
 		return
 	}
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid vaultId: %q", req.VaultId)})
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	usdrVaultId, ok := new(big.Int).SetString(req.UsdrVaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid usdrVaultId: %q", req.UsdrVaultId)})
+	usdrVaultId, err := parseUint("usdrVaultId", req.UsdrVaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	usdrFeeSalt, ok := new(big.Int).SetString(req.UsdrFeeSalt, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid usdrFeeSalt: %q", req.UsdrFeeSalt)})
+	usdrFeeSalt, err := parseUint("usdrFeeSalt", req.UsdrFeeSalt, snarkScalarField)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	ctBytes, err := decodeHex(req.CipherText, "cipherText")
@@ -540,6 +579,10 @@ func (h *Handler) RelayPaymentUsdrFee(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if err := checkNoteCiphertexts("cipherText", "encTxData", ctBytes, encBytes, false); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	usdrCtBytes, err := decodeHex(req.UsdrCipherText, "usdrCipherText")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -547,6 +590,10 @@ func (h *Handler) RelayPaymentUsdrFee(c *gin.Context) {
 	}
 	usdrEncBytes, err := decodeHex(req.UsdrEncTxData, "usdrEncTxData")
 	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := checkNoteCiphertexts("usdrCipherText", "usdrEncTxData", usdrCtBytes, usdrEncBytes, true); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -627,14 +674,14 @@ func (h *Handler) RelaySwap(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse deliveryReceipt: %s", err)})
 		return
 	}
-	payVaultId, ok := new(big.Int).SetString(req.PaymentVaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid paymentVaultId: %q", req.PaymentVaultId)})
+	payVaultId, err := parseUint("paymentVaultId", req.PaymentVaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	delVaultId, ok := new(big.Int).SetString(req.DeliveryVaultId, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid deliveryVaultId: %q", req.DeliveryVaultId)})
+	delVaultId, err := parseUint("deliveryVaultId", req.DeliveryVaultId, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -697,14 +744,14 @@ func (h *Handler) RelayExchange(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse receipt2: %s", err)})
 		return
 	}
-	vaultId1, ok := new(big.Int).SetString(req.VaultId1, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid vaultId1: %q", req.VaultId1)})
+	vaultId1, err := parseUint("vaultId1", req.VaultId1, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	vaultId2, ok := new(big.Int).SetString(req.VaultId2, 10)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid vaultId2: %q", req.VaultId2)})
+	vaultId2, err := parseUint("vaultId2", req.VaultId2, uint256Limit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -773,7 +820,7 @@ func (h *Handler) resolveVault(vaultId *big.Int) (common.Address, error) {
 	dvp := bind.NewBoundContract(h.dvpAddr, h.dvpABI, h.client, h.client, h.client)
 	var result []interface{}
 	if err := dvp.Call(&bind.CallOpts{}, &result, "vaultById", vaultId); err != nil {
-		return common.Address{}, fmt.Errorf("vaultById(%s): %w", vaultId, err)
+		return common.Address{}, chainError(fmt.Sprintf("vaultById(%s)", vaultId), err)
 	}
 	addr, ok := result[0].(common.Address)
 	if !ok {
@@ -796,7 +843,7 @@ func (h *Handler) validateReceipt(vaultAddr common.Address, p *parsedReceipt) er
 
 		var rootResult []interface{}
 		if err := vault.Call(&bind.CallOpts{}, &rootResult, "rootHistory", treeNum, root); err != nil {
-			return fmt.Errorf("rootHistory check (input %d): %w", i, err)
+			return chainError(fmt.Sprintf("rootHistory check (input %d)", i), err)
 		}
 		if known, ok := rootResult[0].(bool); !ok || !known {
 			return fmt.Errorf("input %d: Merkle root is not a known vault root", i)
@@ -804,7 +851,7 @@ func (h *Handler) validateReceipt(vaultAddr common.Address, p *parsedReceipt) er
 
 		var nfResult []interface{}
 		if err := vault.Call(&bind.CallOpts{}, &nfResult, "nullifiers", treeNum, nullifier); err != nil {
-			return fmt.Errorf("nullifiers check (input %d): %w", i, err)
+			return chainError(fmt.Sprintf("nullifiers check (input %d)", i), err)
 		}
 		if spent, ok := nfResult[0].(bool); !ok {
 			return fmt.Errorf("input %d: unexpected type from nullifiers()", i)
@@ -825,29 +872,21 @@ type parsedReceipt struct {
 
 // parseReceipt parses r as a statement with whichever accepted layout its
 // numberOfInputs/numberOfOutputs name. A publicSignal that is not that
-// layout's statement length is refused before anything else is parsed.
+// layout's statement length is refused before anything else is parsed. The
+// proof's coordinates must be below q and the signals below r (parseUint).
 func parseReceipt(r *ReceiptPayload, accepted ...statementLayout) (*parsedReceipt, error) {
 	c, err := layoutFor(r.NumberOfInputs, r.NumberOfOutputs, len(r.PublicSignal), accepted...)
 	if err != nil {
 		return nil, err
 	}
 
-	var proof [8]*big.Int
-	for i, s := range r.Proof {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid proof[%d]: %q", i, s)
-		}
-		proof[i] = n
+	proof, err := parseProof("proof", r.Proof)
+	if err != nil {
+		return nil, err
 	}
-
-	sig := make([]*big.Int, len(r.PublicSignal))
-	for i, s := range r.PublicSignal {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid publicSignal[%d]: %q", i, s)
-		}
-		sig[i] = n
+	sig, err := parseSignals("publicSignal", r.PublicSignal)
+	if err != nil {
+		return nil, err
 	}
 
 	return &parsedReceipt{proof: proof, signal: sig, layout: c}, nil
@@ -894,6 +933,9 @@ type nullifierClaim struct {
 // pathIndex) and so produce the identical nullifier value in both. Without
 // the vault in the key, two legitimate, unrelated concurrent relay calls
 // against different vaults could spuriously reject each other with 409.
+//
+// The tree numbers and nullifiers are parsed below r (parseReceipt), so one
+// note has one key.
 func (h *Handler) claimNullifiers(claims ...nullifierClaim) ([]string, error) {
 	var claimed []string
 	for _, c := range claims {
@@ -1064,7 +1106,7 @@ func (h *Handler) transactWith(w http.ResponseWriter, to common.Address, contrac
 		if isRevertError(err) {
 			return nil, &errWouldRevert{cause: err}
 		}
-		return nil, fmt.Errorf("simulate %s: %w", method, err)
+		return nil, chainError("simulate "+method, err)
 	}
 	if beforeSend != nil {
 		if err := beforeSend(); err != nil {
@@ -1075,7 +1117,7 @@ func (h *Handler) transactWith(w http.ResponseWriter, to common.Address, contrac
 	target := bind.NewBoundContract(to, contractABI, h.client, h.client, h.client)
 	tx, err := target.Transact(h.auth, method, args...)
 	if err != nil {
-		return nil, err
+		return nil, chainError("submit "+method, err)
 	}
 	// Bounded wait: an unbounded one held txMu forever if the transaction got
 	// stuck (e.g. underpriced), blocking every later submission.
@@ -1086,7 +1128,7 @@ func (h *Handler) transactWith(w http.ResponseWriter, to common.Address, contrac
 		return nil, &errTxPending{tx: tx}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("wait mined: %w", err)
+		return nil, chainError("wait mined", err)
 	}
 	if receipt.Status == types.ReceiptStatusFailed {
 		return nil, fmt.Errorf("transaction reverted on-chain")
