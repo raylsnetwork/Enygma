@@ -2,6 +2,8 @@ module enygma_gnark_shared
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	github.com/consensys/gnark v0.14.0
 	github.com/consensys/gnark-crypto v0.19.1

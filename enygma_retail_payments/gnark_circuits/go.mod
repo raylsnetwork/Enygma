@@ -2,7 +2,7 @@ module enygma_retail_payments/gnark_circuits
 
 go 1.26.0
 
-toolchain go1.26.6
+toolchain go1.26.11
 
 require (
 	github.com/consensys/gnark v0.14.0

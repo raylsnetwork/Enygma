@@ -1,0 +1,53 @@
+name: vulncheck
+
+# Go's vulnerability database against every Go module, at the oldest go each
+# go.mod allows (make vulncheck), and against the ceremony for each target its
+# release builds (make ceremony-vulncheck). Weekly, since advisories are
+# published with no change here, and on a change to a go.mod or go.sum, or to
+# what runs the check.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+      - "Makefile"
+      - "scripts/vulncheck.sh"
+      - ".github/workflows/vulncheck.yml"
+  pull_request:
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+      - "Makefile"
+      - "scripts/vulncheck.sh"
+      - ".github/workflows/vulncheck.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulncheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # No lfs: govulncheck reads Go sources and go.mod files, never a key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Any go that can switch toolchains: both targets run each module's go
+      # (GOTOOLCHAIN), whatever this one is.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "stable"
+          cache: false
+      - run: make vulncheck
+      # Runs after a failed make vulncheck too, so one run reports both.
+      - if: success() || failure()
+        run: make ceremony-vulncheck
