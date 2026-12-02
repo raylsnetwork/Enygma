@@ -119,7 +119,7 @@ func TestAnyoneContributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ceremony.SealPhase1(filepath.Join(t.TempDir(), "srs"), ceremony.Beacon{Value: bytes.Repeat([]byte{1}, 32)}, ceremony.Chain{Paths: states, Head: last.Hash}); err != nil {
+	if _, err := ceremony.SealPhase1(filepath.Join(t.TempDir(), "srs"), ceremony.Beacon{Value: bytes.Repeat([]byte{1}, 32)}, ceremony.Chain{Paths: states, Head: last.Hash, NoEntries: true}); err != nil {
 		t.Fatal(err)
 	}
 }

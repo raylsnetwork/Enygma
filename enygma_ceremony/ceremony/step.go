@@ -40,11 +40,38 @@ type Receipt struct {
 //     proof names the state before it, so the head fixes every one;
 //   - every receipt in Include, the published sha256s of contributors the
 //     organizers lined up, must be one of them (audit H2, H3): a chain
-//     made without them is one whose secret they cannot vouch for.
+//     made without them is one whose secret they cannot vouch for;
+//   - each must have the sha256 its transcript entry gives (Digests), as
+//     read for the replay (audit 2026-12-01): an entry accepted, and
+//     signed, for one file is never sealed as another's. Only a chain of
+//     files with no entries (NoEntries, a rehearsal's) goes without.
 type Chain struct {
 	Paths   []string
 	Head    [32]byte
 	Include [][32]byte
+	// Digests is the sha256 each contribution's transcript entry gives, in
+	// the order of Paths.
+	Digests [][32]byte
+	// NoEntries says the contributions were given as files, with no
+	// transcript entries to hold them to, and Digests is not used.
+	NoEntries bool
+}
+
+// shape checks c has a digest for each path, or says it has no entries.
+func (c Chain) shape() error {
+	if !c.NoEntries && len(c.Digests) != len(c.Paths) {
+		return fmt.Errorf("%d entries' sha256s for %d contributions: a transcript's seal holds each to its entry", len(c.Digests), len(c.Paths))
+	}
+	return nil
+}
+
+// entry checks the i-th contribution, whose bytes hashed to got as the seal
+// read them to replay, against the sha256 its entry gives.
+func (c Chain) entry(i int, got [32]byte) error {
+	if c.NoEntries || got == c.Digests[i] {
+		return nil
+	}
+	return fmt.Errorf("contribution %d (%s) has sha256 %x, but its entry says %x: it is not the file the entry was accepted for", i+1, c.Paths[i], got, c.Digests[i])
 }
 
 // ErrNotIncluded is a receipt a seal was told to find that is not in the

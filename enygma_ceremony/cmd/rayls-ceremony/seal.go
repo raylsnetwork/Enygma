@@ -69,13 +69,15 @@ func circuitsFlags(fs *flag.FlagSet) (*string, func(w io.Writer) ([]ceremony.Cir
 
 // chain lists a seal's contributions, in order.
 type chain struct {
-	paths   []string
-	head    string     // the sha256 of the last, as announced
-	include [][32]byte // receipts that must be among them (-include)
-	last    time.Time  // when the last was accepted, as its entry says; zero for files given by hand
-	closes  time.Time  // when the phase closed, as its closed marker says; zero when none
-	round   uint64     // the drand round the phase closed with, as its closed marker says; zero when none
-	signed  uint64     // the drand round its contributions are signed for (ADR 0009); zero when they are not
+	paths     []string
+	digests   [][32]byte // the sha256 each one's entry gives
+	noEntries bool       // the contributions were given as files, with no entries
+	head      string     // the sha256 of the last, as announced
+	include   [][32]byte // receipts that must be among them (-include)
+	last      time.Time  // when the last was accepted, as its entry says; zero for files given by hand
+	closes    time.Time  // when the phase closed, as its closed marker says; zero when none
+	round     uint64     // the drand round the phase closed with, as its closed marker says; zero when none
+	signed    uint64     // the drand round its contributions are signed for (ADR 0009); zero when they are not
 	// scheduled and scheduledRound are the close and the round the phase was
 	// run to, as its schedule says (coordinator.ScheduleFile); zero when it
 	// has none: a phase stopped before its close has no marker.
@@ -85,7 +87,7 @@ type chain struct {
 
 // sealed is c as the library seals it: up to its head, with its receipts.
 func (c chain) sealed() ceremony.Chain {
-	sc := ceremony.Chain{Paths: c.paths, Include: c.include}
+	sc := ceremony.Chain{Paths: c.paths, Include: c.include, Digests: c.digests, NoEntries: c.noEntries}
 	_, _ = hex.Decode(sc.Head[:], []byte(c.head)) // checked by chainFlags
 	return sc
 }
@@ -169,7 +171,7 @@ func (cc *chainChoice) read(args []string, w io.Writer) (chain, error) {
 	if *cc.dir != "" {
 		c, err = loadChain(*cc.dir, h, w, key, *cc.rehearsal && !*cc.unsigned)
 	} else {
-		c, err = checkChain(chain{paths: args, head: h}, w)
+		c, err = checkChain(chain{paths: args, head: h, noEntries: true}, w)
 	}
 	c.include = receipts
 	if err == nil {
@@ -270,7 +272,12 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, uncheckedRe
 	}
 	c := chain{head: head, closes: closes, round: round, scheduled: scheduled, scheduledRound: scheduledRound}
 	for _, e := range t.Contributions {
+		// The seal holds each file, as it reads it to replay, to the sha256
+		// its entry gives (audit 2026-12-01).
+		var d [32]byte
+		_, _ = hex.Decode(d[:], []byte(e.SHA256)) // a sha256 in hex, as Load checked
 		c.paths = append(c.paths, transcript.Path(dir, e.Index))
+		c.digests = append(c.digests, d)
 		c.last = e.At
 		if e.Index == 1 {
 			c.signed = e.Round
