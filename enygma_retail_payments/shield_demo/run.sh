@@ -106,6 +106,9 @@ wait_port gnark 8082
 
 say "[6/7] starting the relayer…"
 step build-relayer "$ROOT/relayer" go build -o "$BIN_DIR/relayer" .
+# RELAYER_TAG_REGISTRY_ADDR: TagRegistry is unused for shield payments (those
+# settle over the tag channel), but /relay/tag still publishes non-payment
+# messages (dummy tags) through it, so the address stays configured.
 start relayer "$ROOT/relayer" env \
     RELAYER_PRIVATE_KEY="$RELAYER_KEY" \
     RELAYER_API_KEY="$RELAYER_API_KEY" \
