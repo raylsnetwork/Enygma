@@ -58,7 +58,7 @@ func proveChannelFeePayment(t *testing.T, e *pwEnv, circuit pwCircuit, ss []byte
 		t.Fatalf("GenerateProof: %v", err)
 	}
 	treeNumber := big.NewInt(int64(mp.TreeNumber))
-	nullifier, err := core.GetNullifierWithTree(in.spend.PrivateKey, treeNumber, mp.Indices, partialWithdrawDepth)
+	nullifier, err := core.GetNullifierWithTree(in.spend.PrivateKey, treeNumber, mp.Indices, vaultInt(e.vaultAddr), partialWithdrawDepth)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}

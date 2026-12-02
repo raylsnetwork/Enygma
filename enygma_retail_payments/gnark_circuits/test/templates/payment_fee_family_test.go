@@ -65,7 +65,7 @@ func buildFeeFamilyInputFixture(t *testing.T, tokenId int64) *feeFamilyInputFixt
 	f.contractAddress = big.NewInt(0xABCD)
 
 	globalIdx := big.NewInt(0) // treeNumber*2^depth + pathIndices = 0
-	f.nullifier, err = poseidon.Hash([]*big.Int{f.sk, globalIdx})
+	f.nullifier, err = poseidon.Hash([]*big.Int{f.sk, globalIdx, f.contractAddress})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,8 @@ func spendOneNote(t *testing.T, message int, sk, valueIn, pkOut0, out0, salt0, o
 		sibs[i] = s
 		root = boundHash(t, root, s)
 	}
-	nf := boundHash(t, sk, big.NewInt(0))
+	vault := big.NewInt(0xABCD)
+	nf := boundHash(t, sk, big.NewInt(0), vault)
 	if salt1 == nil {
 		salt1 = boundHash(t, sk, nf)
 	}
@@ -63,7 +64,7 @@ func spendOneNote(t *testing.T, message int, sk, valueIn, pkOut0, out0, salt0, o
 	a.StNullifiers[0] = nf
 	a.StCommitmentsOut[0] = boundHash(t, pkOut0, salt0, out0, token)
 	a.StCommitmentsOut[1] = boundHash(t, pkS, salt1, out1, token)
-	a.StContractAddress = big.NewInt(0xABCD)
+	a.StContractAddress = vault
 	a.StCiphertextHash = big.NewInt(0xC1F7)
 	a.WtPrivateKeysIn[0] = sk
 	a.WtValuesIn[0] = valueIn

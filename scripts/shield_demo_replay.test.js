@@ -292,9 +292,9 @@ const ARGUMENT = {
     why: d => new RegExp(`the note is one of the ${d.formula.leaves ? `${d.formula.leaves} ` : ''}leaves of tree ${d.tree}, not which\\. A deeper tree means a larger crowd to hide in`),
   },
   nullifier: {
-    property: 'Unlinkable, spend-once', eq: 'nullifier = Poseidon(sk_spend, tree · 2¹⁶ + leaf index)',
+    property: 'Unlinkable, spend-once', eq: 'nullifier = Poseidon(sk_spend, tree · 2¹⁶ + leaf index, vault)',
     sees: /the nullifier/, private: /sk_spend.*position/,
-    why: /Linking a nullifier to its note needs sk_spend.*same note always gives the same nullifier, so the vault refuses a second spend/,
+    why: /Linking a nullifier to its note needs sk_spend.*same key at the same position of another vault has another nullifier.*same note always gives the same nullifier, so the vault refuses a second spend/,
     // A walkthrough's points at its own replay; a full run's at a walkthrough's.
     note: d => d.formula.chain ? /^The replay shows that refusal: after payment 2/ : /^A walkthrough’s replay shows that refusal: after payment 2/,
   },

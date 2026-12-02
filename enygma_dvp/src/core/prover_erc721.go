@@ -23,7 +23,7 @@ func (c *GnarkClient) Erc721OwnershipProof(
 	}
 
 	// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-	nullifier, err := GetNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
+	nullifier, err := legacyNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute nullifier: %w", err)
 	}
@@ -126,7 +126,7 @@ func (c *GnarkClient) Erc721OwnershipProofFromSalt(
 	}
 
 	// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-	nullifier, err := GetNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
+	nullifier, err := legacyNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute nullifier: %w", err)
 	}

@@ -19,7 +19,7 @@ func TestHandler_ReturnsTheProofsPublicWitness(t *testing.T) {
 	pkPath, vkPath, vk := ht.Keys(t, newTestCircuit())
 	handler := NewHandler(pkPath, vkPath)
 
-	in := ht.NewNote(t, 12345, 100, 7, merkleDepth)
+	in := ht.NewNote(t, 12345, 100, 7, merkleDepth, big.NewInt(0xBEEF))
 	alicePk := ht.Hash(t, big.NewInt(999))
 	saltA, saltB := big.NewInt(444), big.NewInt(333)
 	valueAlice, tokenIdAlice := big.NewInt(50), big.NewInt(9)

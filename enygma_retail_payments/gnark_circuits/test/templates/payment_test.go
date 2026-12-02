@@ -11,10 +11,10 @@
 //   - StTreeNumbers[i] was completely unconstrained (a prover could pick any
 //     tree number independent of which tree their note actually lives in).
 //
-// StTreeNumbers is bound through the tree-bound nullifier, Poseidon(sk,
-// treeNumber*2^depth + pathIndex) — the formula every circuit spending from a
-// vault must share (see TestPaymentCircuit_VaultBoundNullifier_Fails) — and
-// StContractAddress by its own constraint. Each negative test tampers with
+// StTreeNumbers is bound through the nullifier, Poseidon(sk, treeNumber*2^depth
+// + pathIndex, vault) — the formula every circuit spending from a vault must
+// share (see TestPaymentCircuit_NullifierWithoutVault_Fails) — and
+// StContractAddress by the nullifier and its own constraint. Each negative test tampers with
 // exactly ONE field of an otherwise-valid witness; the address test checks the
 // proof itself does not verify with another address.
 package test
@@ -88,7 +88,7 @@ func buildValidPaymentWitness(t *testing.T) *paymentTestWitness {
 
 	// globalIdx = treeNumber*2^depth + pathIndices = 0*4 + 0 = 0
 	globalIdx := big.NewInt(0)
-	w.nullifier, err = poseidon.Hash([]*big.Int{w.sk, globalIdx})
+	w.nullifier, err = poseidon.Hash([]*big.Int{w.sk, globalIdx, w.contractAddress})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,19 +220,52 @@ func TestPaymentCircuit_ZeroContractAddress_Fails(t *testing.T) {
 	assert.ProverFailed(emptyPaymentCircuit(), wc, test.WithCurves(ecc.BN254))
 }
 
-// TestPaymentCircuit_VaultBoundNullifier_Fails locks the nullifier to the
-// formula DvpInitiator/DvpDestination use, Poseidon(sk, globalIdx). The vault
-// records spends by nullifier value only, so a payment nullifier that also
-// hashed the vault address gave one note two unspent nullifiers, and it could
-// be spent once through a payment and again through a DvP proof.
-func TestPaymentCircuit_VaultBoundNullifier_Fails(t *testing.T) {
+// TestPaymentCircuit_NullifierWithoutVault_Fails locks the nullifier to the
+// formula DvpInitiator/DvpDestination use, Poseidon(sk, globalIdx, vault),
+// with the vault the note is spent in (StContractAddress). The vault records
+// spends by nullifier value only, so two formulas would give one note two
+// unspent nullifiers; and without the vault one key's notes at one position of
+// two vaults would share a nullifier, linking their spends.
+func TestPaymentCircuit_NullifierWithoutVault_Fails(t *testing.T) {
 	assert := test.NewAssert(t)
 	w := buildValidPaymentWitness(t)
-	vaultBound, err := poseidon.Hash([]*big.Int{w.sk, big.NewInt(0), w.contractAddress})
+	vaultless, err := poseidon.Hash([]*big.Int{w.sk, big.NewInt(0)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.nullifier = vaultBound
+	w.nullifier = vaultless
+	// The change salt follows the nullifier, so only the nullifier rule fails.
+	if w.saltOut1, err = poseidon.Hash([]*big.Int{w.sk, w.nullifier}); err != nil {
+		t.Fatal(err)
+	}
+	if w.cmt1, err = poseidon.Hash([]*big.Int{w.pkOut1, w.saltOut1, w.valueOut1, w.tokenId}); err != nil {
+		t.Fatal(err)
+	}
+	wc := w.circuit()
+	wc.Config = paymentTestConfig()
+	assert.ProverFailed(emptyPaymentCircuit(), wc, test.WithCurves(ecc.BN254))
+}
+
+// TestPaymentCircuit_AnotherVaultsNullifier_Fails: the same key and position
+// in another vault has another nullifier, and a proof for this vault cannot
+// publish it.
+func TestPaymentCircuit_AnotherVaultsNullifier_Fails(t *testing.T) {
+	assert := test.NewAssert(t)
+	w := buildValidPaymentWitness(t)
+	other, err := poseidon.Hash([]*big.Int{w.sk, big.NewInt(0), new(big.Int).Add(w.contractAddress, big.NewInt(1))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Cmp(w.nullifier) == 0 {
+		t.Fatal("two vaults gave one nullifier")
+	}
+	w.nullifier = other
+	if w.saltOut1, err = poseidon.Hash([]*big.Int{w.sk, w.nullifier}); err != nil {
+		t.Fatal(err)
+	}
+	if w.cmt1, err = poseidon.Hash([]*big.Int{w.pkOut1, w.saltOut1, w.valueOut1, w.tokenId}); err != nil {
+		t.Fatal(err)
+	}
 	wc := w.circuit()
 	wc.Config = paymentTestConfig()
 	assert.ProverFailed(emptyPaymentCircuit(), wc, test.WithCurves(ecc.BN254))

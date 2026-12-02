@@ -1095,7 +1095,7 @@ func TestShieldDemoWalkthrough(t *testing.T) {
 		}
 	})
 
-	t.Run("payment 1's settle hop carries its nullifier formula: Poseidon of the Sender's spend key and the leaf's position, the Nullifier event the receipt logged", func(t *testing.T) {
+	t.Run("payment 1's settle hop carries its nullifier formula: Poseidon of the Sender's spend key, the leaf's position and the vault, the Nullifier event the receipt logged", func(t *testing.T) {
 		f := payment1Formula(t, engine.FormulaNullifier, "settle", engine.NodeRelayer, engine.NodeDvp)
 		in := map[string]string{}
 		var names []string
@@ -1105,7 +1105,7 @@ func TestShieldDemoWalkthrough(t *testing.T) {
 		}
 		// The position's name writes the depth as a superscript: 2¹⁶ for 16.
 		position := "tree · 2" + strings.Map(func(r rune) rune { return []rune("⁰¹²³⁴⁵⁶⁷⁸⁹")[r-'0'] }, fmt.Sprint(layout.MerkleTreeDepth)) + " + leaf index"
-		if want := []string{"sk_spend", "tree", "leaf index", position}; !slices.Equal(names, want) {
+		if want := []string{"sk_spend", "tree", "leaf index", position, "vault"}; !slices.Equal(names, want) {
 			t.Fatalf("inputs %v, want %v", names, want)
 		}
 		req := payment1Request(t)
@@ -1118,12 +1118,16 @@ func TestShieldDemoWalkthrough(t *testing.T) {
 		if decimal(t, in[position]).Cmp(global) != 0 {
 			t.Errorf("%s %s, want %s", position, in[position], global)
 		}
-		want, err := poseidon.Hash([]*big.Int{sk, global})
+		vault := common.HexToAddress(receipts["Erc20CoinVault"].ContractAddress)
+		if in["vault"] != vault.Hex() {
+			t.Errorf("vault %s, want the Erc20CoinVault %s, which payment 1 spends from", in["vault"], vault.Hex())
+		}
+		want, err := poseidon.Hash([]*big.Int{sk, global, new(big.Int).SetBytes(vault.Bytes())})
 		if err != nil {
 			t.Fatalf("poseidon.Hash: %v", err)
 		}
 		if hexField(t, f.Result).Cmp(want) != 0 {
-			t.Errorf("result %s, Poseidon(sk_spend, %s) is 0x%x", f.Result, position, want)
+			t.Errorf("result %s, Poseidon(sk_spend, %s, vault) is 0x%x", f.Result, position, want)
 		}
 		// Payment 1's settlement logged it: the vault's one Nullifier event.
 		var logged []*big.Int

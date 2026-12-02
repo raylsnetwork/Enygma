@@ -277,8 +277,9 @@ type Note struct {
 	ChangeSalt *big.Int
 }
 
-// NewNote builds the note sk owns holding value of tokenId at depth.
-func NewNote(t *testing.T, sk, value, tokenId int64, depth int) Note {
+// NewNote builds the note sk owns holding value of tokenId at depth, at
+// leaf 0 of tree 0 of vault, whose nullifier names the vault.
+func NewNote(t *testing.T, sk, value, tokenId int64, depth int, vault *big.Int) Note {
 	t.Helper()
 	n := Note{
 		Sk:      big.NewInt(sk),
@@ -294,7 +295,7 @@ func NewNote(t *testing.T, sk, value, tokenId int64, depth int) Note {
 		n.Root = Hash(t, n.Root, sibling) // path index 0: the leaf is always left
 	}
 	// Poseidon(sk, treeNumber*2^depth + pathIndex) with tree 0, index 0.
-	n.Nullifier = Hash(t, n.Sk, big.NewInt(0))
+	n.Nullifier = Hash(t, n.Sk, big.NewInt(0), vault)
 	n.ChangeSalt = Hash(t, n.Sk, n.Nullifier)
 	return n
 }

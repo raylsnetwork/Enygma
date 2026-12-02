@@ -4,10 +4,10 @@
     "nPublic is the key's number of public inputs. vkHash is keccak256(abi.encode(vk)) of the key as an IEnygmaDvp.VerifyingKey: the keys in gnark_circuits/scripts/keys are checked in, so a new key (make retail-keygen) changes it here too."
   ],
   "slots": [
-    {"slot": 0, "circuit": "Payment", "nPublic": 8, "vkHash": "0xe41d6ed8f56443961b5e358c00e3789a0936a4c4c78588146635098cb6e35290"},
-    {"slot": 1, "circuit": "Payment2in", "nPublic": 11, "vkHash": "0x057ab47e1bfcbbcc1486d3db2997c670d2783ef316bc04ed1c6df4b4501722be"},
-    {"slot": 2, "circuit": "PaymentFee", "nPublic": 9, "vkHash": "0xdb73218f9e0aee840daccd2cb8978fcb8b4b51ea74fa7df5145551d714a1943c"},
-    {"slot": 3, "circuit": "PaymentRelayerFeePublic", "nPublic": 10, "vkHash": "0x3f15361c04987a9f9b46676450b07b2c757dd33ec35e09e96d944092ef136946"},
-    {"slot": 4, "circuit": "UsdrFee", "nPublic": 10, "vkHash": "0x37c13586668afc21117c43fddc433f32e8110dba3662d4affdd31ba1cb9b2b8d"}
+    {"slot": 0, "circuit": "Payment", "nPublic": 8, "vkHash": "0x83cdd59b48a997ec7a2db2f564d2ed7bdd7214d71c84c6b2624593ab331ce892"},
+    {"slot": 1, "circuit": "Payment2in", "nPublic": 11, "vkHash": "0xc4b740444f355920bf80f06ace772cb7817265af8949cf85c34b02c6561be5fb"},
+    {"slot": 2, "circuit": "PaymentFee", "nPublic": 9, "vkHash": "0xb8e009056b44071a258e0d0e55328fe9d36ac0cac0a5640cedf85d2654740715"},
+    {"slot": 3, "circuit": "PaymentRelayerFeePublic", "nPublic": 10, "vkHash": "0xbb95ce6fe98e488f964a3f5de9578c2089d2f1908e0a65e985cac745387807ac"},
+    {"slot": 4, "circuit": "UsdrFee", "nPublic": 10, "vkHash": "0xe0df1513527990192c0a2e642a5d280795188a26f6c1fa88c46185bd4e2fb29b"}
   ]
 }

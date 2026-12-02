@@ -109,8 +109,8 @@ describe("DvP leg terms: each leg's deadline, group and vault are its proof's", 
     return { alice, bob };
   }
 
-  // nf = Poseidon(sk, treeNumber * 2^depth + leafIndex): NullifierTree.
-  const nullifier = (sk, tree, index) => H(sk, BigInt(tree) * 2n ** BigInt(TREE_DEPTH) + BigInt(index));
+  // nf = Poseidon(sk, treeNumber * 2^depth + leafIndex, vault): NullifierTree.
+  const nullifier = (sk, tree, index, vault) => H(sk, BigInt(tree) * 2n ** BigInt(TREE_DEPTH) + BigInt(index), BigInt(vault.address));
 
   // The swap's two commitments: commitB pays Bob 100 of the ERC-20, commitA
   // gives Alice NFT 42.
@@ -121,7 +121,7 @@ describe("DvP leg terms: each leg's deadline, group and vault are its proof's", 
   // Alice's DvpInitiator statement over her note at (tree 0, leafIndex) of
   // `vault`, paid from the NFT vault.
   async function initiatorLeg(d, alice, t, leafIndex, deadline, vault = d.erc20Vault) {
-    const nf = nullifier(alice.sk, 0, leafIndex);
+    const nf = nullifier(alice.sk, 0, leafIndex, vault);
     const revertCommitA = H(alice.pk, H(alice.sk, nf, 7n), PRICE, 0n);
     // [message, tree, root, nullifier, commitB, commitA, revertCommitA, counterVault, deadline, groupId, vault]
     const leg = receipt([t.commitA, 0, await vault.merkleRoot(), nf, t.commitB, t.commitA, revertCommitA,
@@ -132,7 +132,7 @@ describe("DvP leg terms: each leg's deadline, group and vault are its proof's", 
   // Bob's DvpDestination statement over his NFT note at (tree 0, leaf 0),
   // paid from vault 0, settling up to `deadline` in the non-fungible group.
   async function destinationLeg(d, bob, t, deadline) {
-    const nf = nullifier(bob.sk, 0, 0);
+    const nf = nullifier(bob.sk, 0, 0, d.nftVault);
     // [message, tree, root, nullifier, commitA, counterVault, deadline, groupId, vault]
     const leg = receipt([t.commitB, 0, await d.nftVault.merkleRoot(), nf, t.commitA,
       BigInt(d.erc20Vault.address), deadline, GROUP_NON_FUNGIBLE, BigInt(d.nftVault.address)]);

@@ -284,7 +284,7 @@ func TestScanForErc20NotesWithRejected_ReportsAChangeNoteAsAMismatch(t *testing.
 	owner := newWallet(t)
 	token, change := big.NewInt(0), big.NewInt(35)
 	sk, pk := owner.spend.PrivateKey, owner.spend.PublicKey
-	nf0, err := core.GetNullifierWithTree(sk, big.NewInt(0), big.NewInt(3), 8)
+	nf0, err := core.GetNullifierWithTree(sk, big.NewInt(0), big.NewInt(3), big.NewInt(0xa0), 8)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}

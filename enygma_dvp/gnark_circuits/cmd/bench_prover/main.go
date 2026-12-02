@@ -31,6 +31,12 @@ var (
 	benchVault        = big.NewInt(0x5e110a7c)
 )
 
+// nullifier is a tree-0 note's nullifier, Poseidon(sk, leafIndex, vault).
+func nullifier(sk, leafIndex, vault *big.Int) *big.Int {
+	h, _ := poseidon.Hash([]*big.Int{sk, leafIndex, vault})
+	return h
+}
+
 func poseidon2(a, b *big.Int) *big.Int {
 	h, _ := poseidon.Hash([]*big.Int{a, b})
 	return h.Mod(h, BN254Order)
@@ -119,7 +125,7 @@ func main() {
 		tokenIdIn := big.NewInt(1)
 
 		leafIndex := big.NewInt(0)
-		nfA := poseidon2(spendSkA, leafIndex)
+		nfA := nullifier(spendSkA, leafIndex, benchVault)
 
 		// zero-value used in Merkle tree (keccak256("ZkDvp") % BN254Order)
 		zeroValue, _ := new(big.Int).SetString(
@@ -200,7 +206,7 @@ func main() {
 		tokenIdIn := big.NewInt(2)
 
 		leafIndex := big.NewInt(0)
-		nfB := poseidon2(spendSkB, leafIndex)
+		nfB := nullifier(spendSkB, leafIndex, benchVault)
 
 		zeroValue, _ := new(big.Int).SetString(
 			"21786163348386038604960770631540184405176086071424084281943739401806009032442", 10)

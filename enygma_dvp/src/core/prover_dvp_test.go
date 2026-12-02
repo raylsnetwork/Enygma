@@ -58,7 +58,7 @@ func TestDvPInitiatorRevertSaltIsReturnedAndDerivable(t *testing.T) {
 	value, tokenId := big.NewInt(100), big.NewInt(7)
 	treeNumber, depth, vault, counterVault := big.NewInt(0), 8, big.NewInt(0xf00d), big.NewInt(0xbeef)
 	terms := DvPLegTerms{Deadline: 1_800_000_000, GroupID: 5}
-	nf, err := GetNullifierWithTree(alice.PrivateKey, treeNumber, a.proofs[0].Indices, depth)
+	nf, err := GetNullifierWithTree(alice.PrivateKey, treeNumber, a.proofs[0].Indices, vault, depth)
 	if err != nil {
 		t.Fatal(err)
 	}

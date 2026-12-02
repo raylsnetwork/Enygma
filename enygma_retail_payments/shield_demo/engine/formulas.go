@@ -124,7 +124,8 @@ func merklePathFormula(ctx context.Context, vault *bind.BoundContract, vaultNode
 func nullifierFormula(sk *big.Int, vaultNode string, vaultAddr common.Address, p *rpcore.MerkleProof, i int, receipt *ethtypes.Receipt) (HopDetail, error) {
 	tree := big.NewInt(int64(p.TreeNumber))
 	position := new(big.Int).Add(new(big.Int).Lsh(tree, merkleDepth), p.Indices)
-	nullifier, err := dvpcore.GetNullifierWithTree(sk, tree, p.Indices, merkleDepth)
+	vault := new(big.Int).SetBytes(vaultAddr.Bytes())
+	nullifier, err := dvpcore.GetNullifierWithTree(sk, tree, p.Indices, vault, merkleDepth)
 	if err != nil {
 		return HopDetail{}, err
 	}
@@ -145,6 +146,7 @@ func nullifierFormula(sk *big.Int, vaultNode string, vaultAddr common.Address, p
 			{Name: "tree", Value: tree.String()},
 			{Name: "leaf index", Value: p.Indices.String()},
 			{Name: fmt.Sprintf("tree · 2%s + leaf index", superscript(merkleDepth)), Value: position.String()},
+			{Name: "vault", Value: vaultAddr.Hex()},
 		},
 		Result: result,
 		Chain:  &FormulaValue{Name: fmt.Sprintf("the vault's Nullifier event in the settlement, tx %s", receipt.TxHash.Hex()), Value: chain},

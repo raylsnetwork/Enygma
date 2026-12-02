@@ -74,13 +74,15 @@ func (circuit *PaymentFeeCircuit) Define(api frontend.API) error {
 			api.AssertIsEqual(api.Mul(pkDiff, enable), 0)
 		}
 
-		// The note's nullifier: Poseidon(sk, treeNumber*2^depth + pathIndex), binding
-		// StTreeNumbers. It must be the same formula as every other circuit that
-		// spends from this vault (DvpInitiator, DvpDestination): the vault records
-		// spends by nullifier value only, so two formulas would give one note two
-		// unspent nullifiers and let it be spent once through each. The vault
-		// address is bound separately below, not through the nullifier.
-		nullifier := primitives.NullifierTree(api, circuit.WtPrivateKeysIn[i], circuit.StTreeNumbers[i], circuit.WtPathIndices[i], circuit.Config.TmMerkleTreeDepth)
+		// The note's nullifier: Poseidon(sk, treeNumber*2^depth + pathIndex,
+		// vault), binding StTreeNumbers. It must be the same formula as every
+		// other circuit that spends from this vault (DvpInitiator,
+		// DvpDestination): the vault records spends by nullifier value only, so
+		// two formulas would give one note two unspent nullifiers and let it be
+		// spent once through each. The vault is StContractAddress, which the
+		// vault checks against its own address, so the same key and position in
+		// two vaults give two unrelated nullifiers.
+		nullifier := primitives.NullifierTree(api, circuit.WtPrivateKeysIn[i], circuit.StTreeNumbers[i], circuit.WtPathIndices[i], circuit.StContractAddress, circuit.Config.TmMerkleTreeDepth)
 		nullifierDiff := api.Sub(nullifier, circuit.StNullifiers[i])
 		api.AssertIsEqual(api.Mul(nullifierDiff, enable), 0)
 		api.AssertIsEqual(api.Mul(circuit.StNullifiers[i], isZero), 0)

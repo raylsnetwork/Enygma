@@ -926,13 +926,11 @@ type nullifierClaim struct {
 // caller can release them with defer. Returns an error (HTTP 409) if any
 // nullifier is already in-flight.
 //
-// The dedup key includes the vault address because GetNullifier(WithTree)
-// deliberately has no vault component (nullifiers are scoped per-vault
-// on-chain, in each vault's own nullifiers mapping) — the SAME spend key's
-// first note in two DIFFERENT vaults can land at the same (treeNumber,
-// pathIndex) and so produce the identical nullifier value in both. Without
-// the vault in the key, two legitimate, unrelated concurrent relay calls
-// against different vaults could spuriously reject each other with 409.
+// The dedup key includes the vault address because each vault keeps its own
+// spent-nullifier map on-chain, so in-flight claims are per vault too. The
+// circuits' nullifier also names the vault (core.GetNullifierWithTree), so
+// two vaults' notes do not collide in practice; the key keeps a claim in one
+// vault from ever blocking a relay call against another.
 //
 // The tree numbers and nullifiers are parsed below r (parseReceipt), so one
 // note has one key.

@@ -358,10 +358,10 @@ func (c *GnarkClient) provePayment(
 		} else {
 			wtPathIndices[i] = merkleProofs[i].Indices
 			wtPathElements = append(wtPathElements, merkleProofs[i].Elements...)
-			// nullifier: Poseidon(sk, treeNumber*2^treeDepth+leafIndex), the
-			// formula every circuit spending from this vault uses (the DvP
+			// nullifier: Poseidon(sk, treeNumber*2^treeDepth+leafIndex, vault),
+			// the formula every circuit spending from this vault uses (the DvP
 			// circuits too), so a note has one nullifier however it is spent.
-			nf, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
+			nf, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], contractAddress, merkleDepth)
 			if err != nil {
 				return nil, fmt.Errorf("GetNullifierWithTree input %d: %w", i, err)
 			}
@@ -511,7 +511,7 @@ func (c *GnarkClient) BoundPaymentFeeProof(
 			wtPathElements = append(wtPathElements, merkleProofs[i].Elements...)
 			// The same tree-bound nullifier as every other circuit spending from
 			// this vault (see BoundPaymentProof).
-			nf, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
+			nf, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], contractAddress, merkleDepth)
 			if err != nil {
 				return nil, fmt.Errorf("GetNullifierWithTree input %d: %w", i, err)
 			}

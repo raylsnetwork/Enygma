@@ -829,7 +829,7 @@ func withdrawRevertNote(t *testing.T, tc *dvpTestContext, d *dvpDeposits, p *dvp
 		t.Fatalf("revertCommitA not in the ERC20 tree after claimSwapTimeout: %v", err)
 	}
 	treeNumber := big.NewInt(int64(mp.TreeNumber))
-	nf, err := core.GetNullifierWithTree(sk, treeNumber, mp.Indices, tc.merkleDepth)
+	nf, err := core.GetNullifierWithTree(sk, treeNumber, mp.Indices, vaultInt(tc.erc20VaultAddr), tc.merkleDepth)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}

@@ -107,7 +107,7 @@ func (e *Engine) proveUsdrFee(ctx context.Context, payer *Actor, payment []*big.
 		return nil, fmt.Errorf("merkle proof for %s's USDr note: %w", payer.Name, err)
 	}
 	treeNum := big.NewInt(int64(mp.TreeNumber))
-	nullifier, err := dvpcore.GetNullifierWithTree(payer.Spend.PrivateKey, treeNum, mp.Indices, merkleDepth)
+	nullifier, err := dvpcore.GetNullifierWithTree(payer.Spend.PrivateKey, treeNum, mp.Indices, new(big.Int).SetBytes(c.usdrVaultAddr.Bytes()), merkleDepth)
 	if err != nil {
 		return nil, err
 	}
