@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,6 +87,66 @@ func TestSealsTakeTheAnnounced(t *testing.T) {
 		"-drand", fmt.Sprint(e.Round), "-close-at", "2026-12-08T15:00:00Z", "-out", out()); code == 0 || !strings.Contains(stdout+stderr, "NOT SIGNED") {
 		t.Errorf("phase1-seal -key of a chain with a signature that does not check: exit %d\n%s%s", code, stdout, stderr)
 	}
+}
+
+// TestSealHoldsEachStateToItsEntry (audit 2026-12-01): a transcript's
+// state swapped, after its entry was accepted, for another valid
+// contribution on the same state is refused by the seal, naming it, though
+// it replays and the seal is told its sha256 as the head; in both phases.
+func TestSealHoldsEachStateToItsEntry(t *testing.T) {
+	beacon := strings.Repeat("a5", 32)
+	// swap writes another contribution on state-1 over dir's state-2, after
+	// its entry was accepted, and returns the new file's sha256.
+	swap := func(t *testing.T, dir string) string {
+		other := filepath.Join(t.TempDir(), "other")
+		if code, stdout, stderr := runCommand("contribute", "-in", filepath.Join(dir, "state-1"), "-out", other); code != 0 {
+			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "state-2"), readFile(t, other), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return sha256Hex(t, other)
+	}
+	refused := func(t *testing.T, seal string, code int, stdout, stderr string) {
+		t.Helper()
+		if code == 0 || !strings.Contains(stdout+stderr, "contribution 2 (") || !strings.Contains(stdout+stderr, "not the file the entry was accepted for") {
+			t.Errorf("%s of a state swapped after its entry: exit %d, want it refused, naming contribution 2\n%s%s", seal, code, stdout, stderr)
+		}
+	}
+	p1, srs, srsHash := phase1Transcript(t)
+
+	// A Phase 2 on that SRS, served, with two contributions.
+	r1cs := cubic(t)
+	p2 := t.TempDir()
+	if code, stdout, stderr := runCommand("phase2-new", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal",
+		"-r1cs", r1cs, "-circuits", "Cubic", "-out", filepath.Join(p2, "state-0")); code != 0 {
+		t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
+	}
+	c, err := coordinator.New(coordinator.Config{
+		Dir: p2, Auth: coordinator.AuthOpen, Turn: time.Minute, Presence: 5 * time.Second, Poll: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(c.Handler())
+	for range 2 {
+		if code, stdout, stderr := runCommand("join", "-url", srv.URL, "-srs-sha256", srsHash); code != 0 {
+			t.Fatalf("join: exit %d\n%s%s", code, stdout, stderr)
+		}
+	}
+	srv.Close()
+	c.Release()
+
+	t.Run("phase1-seal", func(t *testing.T) {
+		code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", p1, "-head", swap(t, p1), "-unverified-beacon", beacon,
+			"-out", filepath.Join(t.TempDir(), "srs"))
+		refused(t, "phase1-seal", code, stdout, stderr)
+	})
+	t.Run("phase2-seal", func(t *testing.T) {
+		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs,
+			"-circuits", "Cubic", "-unverified-beacon", beacon, "-transcript", p2, "-head", swap(t, p2), "-keys", filepath.Join(t.TempDir(), "keys"))
+		refused(t, "phase2-seal", code, stdout, stderr)
+	})
 }
 
 // TestCoordinateChecksAPhase2sStart: coordinate serves a Phase 2 only from
@@ -188,7 +249,7 @@ func TestResealHoldsToTheAnnounced(t *testing.T) {
 	}
 	closes := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
 	if _, err := ceremony.SealPhase1(drandSRS, ceremony.Beacon{Value: make([]byte, 32), DrandRound: 34444611, CloseAt: closes},
-		ceremony.Chain{Paths: []string{filepath.Join(p1, "state-1"), filepath.Join(p1, "state-2")}, Head: h}); err != nil {
+		ceremony.Chain{Paths: []string{filepath.Join(p1, "state-1"), filepath.Join(p1, "state-2")}, Head: h, NoEntries: true}); err != nil {
 		t.Fatal(err)
 	}
 	// -phase1-drand and -phase1-close-at go with -phase1.

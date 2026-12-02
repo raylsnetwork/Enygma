@@ -414,6 +414,9 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 	if len(chain.Paths) == 0 {
 		return Sealed{}, errors.New("no contributions to seal")
 	}
+	if err := chain.shape(); err != nil {
+		return Sealed{}, err
+	}
 	for _, c := range circuits { // before the hours a seal can take
 		for _, p := range []string{c.PK, c.VK} {
 			if _, err := os.Lstat(filepath.Join(keysDir, p)); !errors.Is(err, os.ErrNotExist) {
@@ -429,6 +432,9 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 	for i, path := range chain.Paths {
 		next := new(phase2State)
 		if replayed[i], err = open(path, KindPhase2, next); err != nil {
+			return Sealed{}, err
+		}
+		if err := chain.entry(i, replayed[i]); err != nil {
 			return Sealed{}, err
 		}
 		if err := checkPhase2Step(prev, next); err != nil {

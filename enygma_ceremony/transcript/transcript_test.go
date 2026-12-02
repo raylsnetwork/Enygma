@@ -443,7 +443,7 @@ func TestCheckPhase2Start(t *testing.T) {
 		if _, err := ceremony.Contribute(p(name+"-0"), p(name+"-1")); err != nil {
 			t.Fatal(err)
 		}
-		r, err := ceremony.SealPhase1(p(name+".srs"), ceremony.Beacon{Value: beacon}, ceremony.Chain{Paths: []string{p(name + "-1")}, Head: sha256.Sum256(readFile(t, p(name+"-1")))})
+		r, err := ceremony.SealPhase1(p(name+".srs"), ceremony.Beacon{Value: beacon}, ceremony.Chain{Paths: []string{p(name + "-1")}, Head: sha256.Sum256(readFile(t, p(name+"-1"))), NoEntries: true})
 		if err != nil {
 			t.Fatal(err)
 		}

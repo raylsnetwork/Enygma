@@ -657,10 +657,12 @@ in:
    refuses round R unless it came out after the close and after the last contribution, and is
    the round the phase closed with (`<dir>/closed`, when `coordinate` was given `-drand`), then
    fetches it and checks its signature against quicknet's public key (pinned in `drand/`). It
-   replays and checks every contribution up to the head (about 45 s each at 2^18), and writes the
-   SRS. The SRS carries what it was sealed from (the head, the number of contributions, the round,
-   the close and the beacon), so its sha256 names that Phase 1, and so does every Phase 2 receipt
-   built on it. Beside it goes `phase1.srs.json`, the same as a record. A seal checks before its
+   replays and checks every contribution up to the head (about 45 s each at 2^18), each file, as
+   it reads it, holding the sha256 its entry gives (a file swapped after its entry was accepted
+   is refused, naming it), and writes the SRS. `phase2-seal` holds its files to their entries
+   the same way. The SRS carries what it was sealed from (the head, the number of
+   contributions, the round, the close and the beacon), so its sha256 names that Phase 1, and so
+   does every Phase 2 receipt built on it. Beside it goes `phase1.srs.json`, the same as a record. A seal checks before its
    work that neither is there already, and writes the record last, whole, as its mark that the
    seal is done: an SRS or keys with no record beside them are from a seal that did not finish.
    (`phase2-seal` likewise writes the keys, then `ceremony-seal.json`.) A rehearsal, and only one

@@ -650,10 +650,15 @@ func TestStatesSurviveShortReads(t *testing.T) {
 func fixed(path string) func(*testing.T) string { return func(*testing.T) string { return path } }
 
 // chainOf is the chain of paths, ending at the last's sha256, as a seal of
-// them up to the head announced would be given it.
+// them up to the head announced would be given it, each held to its own
+// sha256 as a transcript's entries would give it.
 func chainOf(t testing.TB, paths []string) Chain {
 	t.Helper()
-	return Chain{Paths: paths, Head: sha256.Sum256(readFile(t, paths[len(paths)-1]))}
+	c := Chain{Paths: paths, Head: sha256.Sum256(readFile(t, paths[len(paths)-1]))}
+	for _, p := range paths {
+		c.Digests = append(c.Digests, sha256.Sum256(readFile(t, p)))
+	}
+	return c
 }
 
 // rehearsal names the SRS at path for a Phase 2, as announced by its own
@@ -890,6 +895,45 @@ func TestSealHoldsTheChain(t *testing.T) {
 	included.Include = [][32]byte{sha256.Sum256(readFile(t, f.p1[1]))}
 	if _, err := SealPhase1(f.path("srs-included"), Beacon{Value: beaconA}, included); err != nil {
 		t.Fatalf("SealPhase1 told to include a contribution in the chain: %v", err)
+	}
+}
+
+// TestSealHoldsEachFileToItsEntry (audit 2026-12-01): given the sha256
+// each contribution's entry gives, both seals refuse a file that, as read
+// for the replay, has another, naming it, though it replays and ends at the
+// head; both refuse a list of digests not one for each file, which is how
+// a chain given no entries' sha256s, and not said to have none, reaches
+// them; and the chain whose files are their entries' is sealed.
+func TestSealHoldsEachFileToItsEntry(t *testing.T) {
+	f := newFixture(t)
+	entries := func(paths []string, swapped int) Chain {
+		c := chainOf(t, paths)
+		if swapped >= 0 {
+			c.Digests[swapped][0] ^= 1 // the entry was accepted for another file
+		}
+		return c
+	}
+	if _, err := SealPhase1(f.path("srs-entry"), Beacon{Value: beaconA}, entries(f.p1[1:], 0)); err == nil || !strings.Contains(err.Error(), "contribution 1 (") ||
+		!strings.Contains(err.Error(), "not the file the entry was accepted for") {
+		t.Errorf("SealPhase1 of a file that is not its entry's: %v, want it refused, naming contribution 1", err)
+	}
+	last := len(f.p2) - 2
+	if _, err := SealPhase2(f.path("keys-entry"), "test", rehearsal(t, f.srs), f.circuits, beaconA, entries(f.p2[1:], last)); err == nil ||
+		!strings.Contains(err.Error(), fmt.Sprintf("contribution %d (", last+1)) || !strings.Contains(err.Error(), "not the file the entry was accepted for") {
+		t.Errorf("SealPhase2 of a file that is not its entry's: %v, want it refused, naming contribution %d", err, last+1)
+	}
+	short := entries(f.p1[1:], -1)
+	short.Digests = short.Digests[1:]
+	if _, err := SealPhase1(f.path("srs-short"), Beacon{Value: beaconA}, short); err == nil || !strings.Contains(err.Error(), "entries' sha256s for") {
+		t.Errorf("SealPhase1 with a digest missing: %v, want it refused", err)
+	}
+	long := entries(f.p2[1:], -1)
+	long.Digests = append(long.Digests, long.Digests[0])
+	if _, err := SealPhase2(f.path("keys-long"), "test", rehearsal(t, f.srs), f.circuits, beaconA, long); err == nil || !strings.Contains(err.Error(), "entries' sha256s for") {
+		t.Errorf("SealPhase2 with a digest too many: %v, want it refused", err)
+	}
+	if _, err := SealPhase1(f.path("srs-entries"), Beacon{Value: beaconA}, entries(f.p1[1:], -1)); err != nil {
+		t.Errorf("SealPhase1 of files that are their entries': %v", err)
 	}
 }
 

@@ -155,12 +155,18 @@ func SealPhase1(out string, beacon Beacon, chain Chain) (Receipt, error) {
 	if len(chain.Paths) == 0 {
 		return Receipt{}, errors.New("no contributions to seal")
 	}
+	if err := chain.shape(); err != nil {
+		return Receipt{}, err
+	}
 	var prev *phase1State
 	replayed := make([][32]byte, len(chain.Paths))
 	for i, path := range chain.Paths {
 		next := new(phase1State)
 		var err error
 		if replayed[i], err = open(path, KindPhase1, next); err != nil {
+			return Receipt{}, err
+		}
+		if err := chain.entry(i, replayed[i]); err != nil {
 			return Receipt{}, err
 		}
 		if prev == nil {
