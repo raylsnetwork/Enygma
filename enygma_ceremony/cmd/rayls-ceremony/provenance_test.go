@@ -113,7 +113,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 	t.Run("the seal record names Phase 1", func(t *testing.T) {
 		keys := filepath.Join(t.TempDir(), "keys")
 		next := filepath.Join(p2, "p2-1")
-		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next); code != 0 || !strings.Contains(stdout, "on the SRS of sha256 "+srsHash) {
+		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next, "-srs-sha256", srsHash); code != 0 || !strings.Contains(stdout, "on the SRS of sha256 "+srsHash) {
 			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
 		}
 		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",
@@ -198,7 +198,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		parent := t.TempDir()
 		keys := filepath.Join(parent, "keys")
 		next := filepath.Join(t.TempDir(), "p2-next")
-		if code, out, message := runCommand("contribute", "-in", start, "-out", next); code != 0 {
+		if code, out, message := runCommand("contribute", "-in", start, "-out", next, "-srs-sha256", srsHash); code != 0 {
 			t.Fatalf("contribute: %d\n%s%s", code, out, message)
 		}
 		code, out, message := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",
@@ -220,7 +220,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		t.Cleanup(func() { renameKeys = rename })
 		keys := filepath.Join(t.TempDir(), "keys")
 		next := filepath.Join(t.TempDir(), "p2-1")
-		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next); code != 0 {
+		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next, "-srs-sha256", srsHash); code != 0 {
 			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
 		}
 		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic",

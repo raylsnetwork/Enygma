@@ -561,7 +561,7 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 	if info.Kind != ceremony.KindSRS {
 		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%s holds a %s, not an SRS", *c.path, info.Kind)
 	}
-	fmt.Fprintf(w, "SRS %s: sha256 %x\n  %s\n", *c.path, info.Hash, originOf(info.Origin))
+	fmt.Fprintf(w, "SRS %s: sha256 %x\n  %s\n", *c.path, info.Hash, originOf(info))
 	srs := ceremony.SRS{Path: *c.path, Rehearsal: *c.rehearsal}
 	if ptau == "" {
 		b, err := hex.DecodeString(*c.sha256)
@@ -602,16 +602,23 @@ func reimport(ptau string, rehearsal bool) ([32]byte, error) {
 	return r.Hash, errors.Join(err, os.RemoveAll(tmp))
 }
 
-// originOf says in a line where an SRS's powers come from.
-func originOf(o ceremony.Origin) string {
-	if i := o.Import; i != nil {
-		from := "a powers of tau not Hermez's: a rehearsal's"
-		if *i == ceremony.Hermez() {
-			from = "Hermez's powersOfTau28_hez_final_18.ptau"
-		}
-		return fmt.Sprintf("imported from %s, of sha256 %x\n  and BLAKE2b %x (%d contributions)", from, i.SHA256, i.BLAKE2b, i.Contributions)
+// originOf says in a line where an SRS's powers come from. The import it
+// names is the file's own word: the SRS is Hermez's import only if it is
+// that import's bytes (ceremony.HermezSRS, as the coordinator's status
+// says too), and one that says so but is not is named for what it is.
+func originOf(srs ceremony.Info) string {
+	i := srs.Origin.Import
+	if i == nil {
+		return sealedFrom(*srs.Origin.Phase1)
 	}
-	return sealedFrom(*o.Phase1)
+	from := "imported from a powers of tau not Hermez's: a rehearsal's"
+	if *i == ceremony.Hermez() {
+		from = "imported from Hermez's powersOfTau28_hez_final_18.ptau"
+		if hermez := ceremony.HermezSRS(); srs.Hash != hermez {
+			from = fmt.Sprintf("NOT Hermez's import, the SRS of sha256 %x, though it says it was imported from Hermez's powersOfTau28_hez_final_18.ptau", hermez)
+		}
+	}
+	return fmt.Sprintf("%s, of sha256 %x\n  and BLAKE2b %x (%d contributions)", from, i.SHA256, i.BLAKE2b, i.Contributions)
 }
 
 // sealedFrom says in a line what an SRS was sealed from.

@@ -2896,7 +2896,8 @@ type Phase1 struct {
 }
 
 // Import is the powers of tau a Phase 2's SRS says it was imported from
-// (Status.Import), and whether that is Hermez's file, the one pinned.
+// (Status.Import), and whether the SRS is Hermez's import, the one pinned:
+// that it says so, and is that import's bytes.
 type Import struct {
 	SHA256        string `json:"ptau_sha256"`
 	BLAKE2b       string `json:"ptau_blake2b"`
@@ -2948,7 +2949,7 @@ func (s *Server) status() Status {
 			st.Phase1 = &Phase1{Head: hex.EncodeToString(p.Head[:]), Contributions: p.Contributions, DrandRound: p.Beacon.DrandRound, CloseAt: p.Beacon.CloseAt}
 		}
 		if i := s.cfg.Origin.Import; i != nil {
-			st.Import = &Import{SHA256: hex.EncodeToString(i.SHA256[:]), BLAKE2b: hex.EncodeToString(i.BLAKE2b[:]), Contributions: i.Contributions, Hermez: *i == ceremony.Hermez()}
+			st.Import = &Import{SHA256: hex.EncodeToString(i.SHA256[:]), BLAKE2b: hex.EncodeToString(i.BLAKE2b[:]), Contributions: i.Contributions, Hermez: *i == ceremony.Hermez() && s.start.SRS == ceremony.HermezSRS()}
 		}
 	}
 	if s.turn != nil {

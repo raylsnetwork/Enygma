@@ -23,8 +23,10 @@ each program's sha256, which participants compare before running (below).
   contribution counts for both protocols' keys. DvP and DvP Auctions, which ship later, get a
   Phase 2 of their own then, from the same SRS. "One contributor in each phase" means one of Hermez's contributors and
   one in the Phase 2: a Phase 2 started from any other SRS is only as sound as whoever made it, however many
-  contribute to it. So every Phase 2 command takes the SRS's announced sha256 (`-srs-sha256`), and
-  the SRS says what it was imported from.
+  contribute to it. So the program pins that import's sha256,
+  `982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9`: run by a participant, it
+  contributes to a Phase 2 on no other SRS, with nothing for them to add; `phase2-new` starts one
+  from no other but a rehearsal's; and `verify-keys` approves keys from no other.
 
 The ceremony is always open: anyone with its address can contribute, with no invitation. A
 participant runs one program, `rayls-ceremony`, from a terminal: it waits for their turn, adds the
@@ -55,9 +57,8 @@ nor from the coordinator.
    (`sha256sum COMMANDS.txt` on Linux; PowerShell prints the digits in upper case.) **Compare it
    with the announcement**, and go on only if it matches. Then follow `COMMANDS.txt` for your
    system: its first command downloads the program and checks its sha256 against the release:
-   **compare that sha256 with the announcement** too; then run it with the second, the Phase 1
-   line, or for a Phase 2 the line given for one, adding at its end a space and the SRS's sha256
-   the announcement gives (pasted without it, the program stops at once). Downloaded this
+   **compare that sha256 with the announcement** too; then run it with the second, as it is:
+   there is nothing to add. Downloaded this
    way, with `curl` or `Invoke-WebRequest`, the program raises no operating-system warning, signed
    or not. Or **build it from source**, at the commit announced (not the tag's name, which can be
    moved), the strongest option, since you trust only the code you build:
@@ -70,10 +71,10 @@ nor from the coordinator.
        && "$d/rayls-ceremony" join -url <the coordinator's address> -sign-key <the key announced> -github-app <the app's client ID, as announced>
    ```
 
-   (`-github-app` only for a ceremony that signs in with GitHub; for a Phase 2, add `-srs-sha256
-   <the SRS's sha256, as announced>`.) Built from source, the program knows no key or app but
-   those you pass it: it then refuses a coordinator naming another app, and an acceptance signed
-   with another key. Each step runs only on the one before it, in a new directory: a checkout
+   (`-github-app` only for a ceremony that signs in with GitHub.) Built from source, the program
+   knows no key or app but those you pass it: it then refuses a coordinator naming another app,
+   and an acceptance signed with another key. The SRS it takes a Phase 2 on is in the source, as
+   in the release. Each step runs only on the one before it, in a new directory: a checkout
    already on your machine, or a program built before, is never used. (`COMMANDS.txt` gives the
    same, one line, for each shell, PowerShell's checking each step's exit code, with the address,
    key and app the release was built with filled in: compare them with the announcement before
@@ -92,13 +93,15 @@ nor from the coordinator.
    most 5 turns, and is told it is its turn at most 20 times, then stops: an honest coordinator
    gives one turn, and another or two after one lost to a network or a slow machine, and each
    turn draws new randomness on a state it hands over.
-4. **On your turn** it downloads the latest state, says what it is (Phase 1's size, or a Phase 2's
-   protocol, SRS and each circuit's constraint system, by sha256): compare them with the
-   announcement. Then it adds your randomness and uploads the result: a few minutes at Phase 1's
-   full size, a few seconds in Phase 2. For a Phase 2 it runs as `join -srs-sha256 <the SRS's
-   announced sha256>`, as step 1 says (the program run with no command takes no flags): it then
-   stops before drawing any randomness if the state is on another SRS. `contribute`, by hand,
-   takes the same flag.
+4. **On your turn** it downloads the latest state and says what it is: the Phase 2's name, its
+   SRS and each circuit's constraint system, by sha256: compare them with the announcement. It
+   takes a Phase 2 only on the SRS of Hermez's powers of tau imported (`version` prints its
+   sha256), and stops before drawing any randomness if the state is on another. Then it adds your
+   randomness and uploads the result: about 11 s on a 10-core laptop, a minute on one core, with
+   a 40 MB state each way. (A rehearsal's Phase 2 on another SRS
+   runs as `join -srs-sha256 <its sha256, as announced>`, and the program then warns that it is
+   not Hermez's. `contribute`, by hand, takes a Phase 2 on Hermez's import alone too, and the same
+   flag.)
 5. **You get a receipt:** your contribution's sha256, printed as soon as the coordinator accepts
    your contribution. Publish it yourself, somewhere the coordinator has no say. A release built
    for the coordinator's signing key (`version` names it) takes the coordinator's acceptance only
@@ -114,13 +117,17 @@ nor from the coordinator.
 
    ```bash
    rayls-ceremony verify -static <the phase's published copy> -dir <a new directory> \
-       -head <the announced head> -mine <your receipt> -size <the announced size> \
-       -key <the announced key> -drand <the announced round> -accepted <the file holding your acceptance>
+       -head <the announced head> -mine <your receipt> -key <the announced key> \
+       -drand <the announced round> -accepted <the file holding your acceptance> \
+       -ceremony enygma -srs <the SRS> -srs-sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9 \
+       -r1cs <the circuits' directory>
    ```
 
-   For a Phase 2, in place of `-size`: `-ceremony <the protocol> -srs <the SRS> -srs-sha256 <its
-   announced sha256> -r1cs <the circuits' directory>` (without `-srs` and `-r1cs` it ends NOT
-   VERIFIED: the start is not checked).
+   The SRS is Hermez's powers of tau imported ([§ 3](#3-the-srs-once-for-every-protocol)), and
+   the circuits' directory the export `make ceremony-r1cs` writes at the circuits' commit
+   ([§ 4](#4-phase-2-once-for-the-protocols-shipping-together)). Without `-srs` and `-r1cs` it
+   ends NOT VERIFIED: the start is not checked. (A rehearsal's Phase 1 takes `-size <the
+   announced size>` in their place.)
 
    If your contribution is not there, `-accepted` says what the coordinator did: it signed
    another record as yours (EQUIVOCATION: another contribution, or yours under another name or
@@ -179,11 +186,16 @@ the release to the deployed keys, the announcements, and what each check does an
    ceremony's release is refused without it; a rehearsal's, tagged `ceremony-v1-rehearsal`, may
    have none), and push a tag `ceremony-v1`. The `ceremony-release` workflow builds the program, with the key built in,
    and publishes it as that tag's GitHub release (see "1. Release the participant program" below).
-2. On a server with a DNS name pointing at it (ports 80 and 443 open), with the program from that
-   release, make the phase's start, and choose its close and beacon round:
+2. Import the SRS from Hermez's powers of tau ([§ 3](#3-the-srs-once-for-every-protocol)), export
+   the circuits from a checkout of the commit they are frozen at, and make the Phase 2's start
+   from both ([§ 4](#4-phase-2-once-for-the-protocols-shipping-together)), on any machine, then copy
+   `ceremony.srs`, `r1cs` and `p2` to a server with a DNS name pointing at it (ports 80 and 443
+   open). There, with the program from that release, choose the close and the beacon round:
 
    ```bash
-   ./rayls-ceremony-linux-amd64 phase1-new -size 262144 -out p1/state-0
+   ./rayls-ceremony-linux-amd64 srs-import -ptau powersOfTau28_hez_final_18.ptau -out ceremony.srs
+   make ceremony-r1cs CEREMONY_R1CS=r1cs
+   ./rayls-ceremony-linux-amd64 phase2-new -ceremony enygma -srs ceremony.srs -srs-sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9 -r1cs r1cs -out p2/state-0
    ./rayls-ceremony-linux-amd64 beacon -close-at 2026-12-08T15:00:00Z -turn 60m
    ```
 
@@ -192,15 +204,18 @@ the release to the deployed keys, the announcements, and what each check does an
    (`SHA256SUMS`), the sha256 of its `COMMANDS.txt` (the release job printed it), the coordinator's
    address, the signing key's public half, the turn length, the close (in whole seconds) and its
    drand round. Give the SRS's sha256, the one independent parties got importing Hermez's powers of
-   tau ([§ 3](#3-the-srs-once-for-every-protocol)). For each Phase 2 give the protocol, the circuits'
-   commit, each circuit's R1CS sha256 and the Phase 2 start's sha256. Name the independent reviewers who rebuilt the commit to the published
+   tau ([§ 3](#3-the-srs-once-for-every-protocol)). For the Phase 2 give its name, `enygma`, the
+   protocols it sets up, the circuits' commit, each circuit's R1CS sha256 and the start's sha256.
+   Name the independent reviewers who rebuilt the commit to the published
    hashes. Follow the announcement checklist in the [runbook](RUNBOOK.md#before-any-phase-opens).
 4. Start the coordinator. Ports below 1024 need the right to bind them: as an ordinary user, give
    the program it once (`sudo setcap cap_net_bind_service=+ep ./rayls-ceremony-linux-amd64`), or run it
    as the systemd service below.
 
    ```bash
-   ./rayls-ceremony-linux-amd64 coordinate -dir p1 -acme-domain ceremony.example.org \
+   ./rayls-ceremony-linux-amd64 coordinate -dir p2 -srs ceremony.srs \
+       -srs-sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9 -r1cs r1cs \
+       -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
        -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
    ```
@@ -213,15 +228,17 @@ the release to the deployed keys, the announcements, and what each check does an
 - **A machine:** a Linux VM with 2 vCPUs, 4 GB of memory and 20 GB of disk, reachable on a DNS
   name with ports 80 and 443 open. The coordinator cannot run on a serverless host (Cloudflare
   Pages or Workers, Lambda): it keeps the queue in memory, the transcript on disk, and needs
-  about 600 MB and 45 s of CPU to check each Phase 1 upload. `coordinate` and `append` run on
+  about 500 MB and 22 s of CPU to check each upload of the `enygma` Phase 2. `coordinate` and `append` run on
   Linux, macOS, FreeBSD and DragonFly BSD, and refuse to run elsewhere (Windows): there they
   could not lock a phase's directory, sync it to disk, or tell its free space. The participant's
   program, `verify` and the seals run everywhere, the seals into a directory whose file system
   supports hard links. On Windows use NTFS with persistent ACLs for a Phase 2 key bundle.
-- **Disk:** 50 MB per Phase 1 contribution: 5 GB for 100 participants.
-- **Slow steps:** auctions' Phase 2 start and seal take about 5 minutes and 550 MB each. They
-  need not run on the server; but `coordinate`, given `-srs` and `-r1cs` to check a Phase 2's
-  start, checks it each time it starts, which takes as long.
+- **Disk:** 40 MB per contribution to the `enygma` Phase 2: 4 GB for 100 participants.
+- **Slow steps:** the `enygma` Phase 2's start and seal each take about 19 minutes on a 10-core
+  laptop, 100 minutes of CPU, at about 850 MB. They need not run on the server; but
+  `coordinate`, given `-srs` and `-r1cs` to check the start, checks it each time it starts, which
+  takes as long: close to an hour on 2 vCPUs. Restart it as rarely as you can, or give it more
+  cores.
 
 ### 1. Release the participant program
 
@@ -442,7 +459,10 @@ links it, `powersOfTau28_hez_final_18.ptau` (302,072,984 bytes, sha256
 #### A Phase 1 of your own, for rehearsals
 
 A rehearsal can still run a Phase 1 and seal it. A Phase 2 takes the SRS it seals only with
-`-rehearsal`, and `verify-keys` never.
+`-rehearsal`, and `verify-keys` never. The program takes a Phase 2 on that SRS only when told it:
+the rehearsal's participants run `join -srs-sha256 <its sha256>`, not the release's
+`COMMANDS.txt` line, which takes a Phase 2 on Hermez's import alone. (A rehearsal can instead
+start its Phase 2 from Hermez's import, and use the release's line as it is.)
 
 1. Start Phase 1: `rayls-ceremony phase1-new -size 262144 -out p1/state-0`. The domain must be a power
    of two from 2 to 2^28 (the largest BN254's FFT supports), and at least the largest circuit's
@@ -785,8 +805,9 @@ Other commands:
 - `rayls-ceremony info <state>` says what a state file holds.
 - `rayls-ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
-- `rayls-ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a Phase 2's announced SRS>]`
-  checks a private copy of A before contributing. The final name B is published in one
+- `rayls-ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a rehearsal's announced SRS>]`
+  checks a private copy of A before contributing: a Phase 2 only on Hermez's import, but given
+  `-srs-sha256`. The final name B is published in one
   operation and must be unused. Allow two state-sized files for the private input and
   contribution, plus one beside B when publication requires a copy. When the output volume cannot enforce private permissions, the private
   files reside in the user's temporary directory. Use an output directory whose writers
@@ -1029,6 +1050,11 @@ On an Apple-silicon laptop:
   - the sealed keys pass every retail prove-handler test.
 - **Importing Hermez's powers of tau** (`srs-import`, 2^18): about 4 s on a 10-core laptop, 23 s
   of CPU, writing a 50 MB SRS; most of it is the subgroup checks and `SameRatioMany`.
+- **The `enygma` Phase 2 on that SRS** (retail's six circuits and institutional payments' six,
+  Withdraw6 the largest at 105,371 constraints), on a 10-core laptop:
+  - `phase2-new` takes 19 minutes (1,116 s), 99 minutes of CPU, at about 850 MB.
+  - A contribution takes 11 s (75 s of CPU; 55 s on one core). A check takes 3.6 s, 22 s of CPU,
+    at 505 MB. States are 40 MB.
 - **Phase 1 at 2^18:** states are 50 MB. A contribution takes 75 to 85 s on one core, at 280 MB.
   A check takes 46 s, at 580 MB.
 - **A full rehearsal at the real size,** one native participant and one in the browser (a path

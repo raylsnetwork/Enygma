@@ -111,7 +111,7 @@ func TestPhase2OnAnImportedSRS(t *testing.T) {
 	})
 	t.Run("phase2-seal -ptau, and the seal's record names the import", func(t *testing.T) {
 		next := filepath.Join(t.TempDir(), "p2-1")
-		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next); code != 0 {
+		if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next, "-srs-sha256", srsHash); code != 0 {
 			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
 		}
 		keys := filepath.Join(t.TempDir(), "keys")

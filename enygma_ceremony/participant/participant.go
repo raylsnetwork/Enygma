@@ -157,6 +157,10 @@ type Client struct {
 	// it is refused before any randomness is drawn (audit H1). Nil checks
 	// nothing, and the program prints what it contributes to, to compare.
 	SRS *[32]byte
+	// Phase2SRS, when not nil, is the SRS any Phase 2 handed over must be on:
+	// the one the program pins, Hermez's import (ADR 0010), when no SRS was
+	// announced to it. A Phase 1, a rehearsal's alone, passes it.
+	Phase2SRS *[32]byte
 	// Round, when not zero, is the drand round announced for the phase: a
 	// coordinator signing for another round is refused before anything is
 	// uploaded, and an acceptance of another is not taken, as it is of
@@ -767,6 +771,11 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 		c.unheard()
 		return Result{}, fmt.Errorf("the coordinator handed over %s, not a Phase 2 on the SRS announced, of sha256 %x: "+
 			"stopping before any randomness is drawn (audit H1)", phaseOf(info), *c.SRS)
+	}
+	if c.Phase2SRS != nil && info.Kind == ceremony.KindPhase2 && info.SRS != *c.Phase2SRS {
+		c.unheard()
+		return Result{}, fmt.Errorf("the coordinator handed over %s, not one on the SRS of Hermez's powers of tau, of sha256 %x, that this program takes: "+
+			"stopping before any randomness is drawn (a rehearsal's participant gives its SRS with -srs-sha256)", phaseOf(info), *c.Phase2SRS)
 	}
 	fmt.Fprintf(c.Out, "It is %s; compare with the announcement.\n%s", phaseOf(info), ceremony.Circuits(info, circuitLines))
 	fmt.Fprintln(c.Out, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")

@@ -39,7 +39,7 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
 	signKey := keyFlag(fs, "sign-key", "the key the coordinator signs its acceptances with, as announced: a coordinator naming another, or an acceptance not signed with it, is refused")
-	srsPin := fs.String("srs-sha256", "", "a Phase 2: the sha256 of the SRS announced for it; a state handed over that is not a Phase 2 on that SRS is refused before any randomness is drawn")
+	srsPin := fs.String("srs-sha256", "", "a rehearsal's Phase 2: the sha256 of the SRS announced for it, in place of Hermez's import, which the program takes otherwise; a state handed over that is not a Phase 2 on that SRS is refused before any randomness is drawn")
 	round := fs.Uint64("drand", 0, "the drand round announced for the phase: a coordinator signing for another round, or an acceptance of another, is refused")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
@@ -72,6 +72,10 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		if len(pin) == 1 {
 			c.SRS = &pin[0]
+			fmt.Fprint(w, rehearsalSRS(pin[0]))
+		} else {
+			hermez := pinnedSRS
+			c.Phase2SRS = &hermez
 		}
 		if isTerminal(os.Stdin) {
 			c.AskName = askName(bufio.NewReader(os.Stdin), w)
@@ -88,7 +92,8 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 func joinDefault(stdout, stderr io.Writer) int {
 	interactive := isTerminal(os.Stdin)
 	in := bufio.NewReader(os.Stdin)
-	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp}
+	hermez := pinnedSRS
+	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp, Phase2SRS: &hermez}
 	if interactive {
 		c.AskName = askName(in, stdout)
 	}
@@ -220,7 +225,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	maxBytes := fs.Int64("max-bytes", transcript.DefaultMaxBytes, "-url, -static: the most to download in all")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "-url, -static: the most to download as one state, in bytes")
 	size := fs.Uint64("size", 0, "a Phase 1: the domain size announced; anything else is refused")
-	name := fs.String("ceremony", "", "a Phase 2: its name as announced, enygma for every protocol's circuits (ADR 0011); anything else is refused")
+	name := fs.String("ceremony", "", "a Phase 2: its name as announced, enygma for retail and institutional payments' circuits (ADR 0011); anything else is refused")
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	keyIn, unsigned := verificationKey(fs, srsIn.rehearsal)
@@ -808,6 +813,7 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 		if defaultSignKey != "" {
 			fmt.Fprintf(w, "built for the signing key %s\n", defaultSignKey)
 		}
+		fmt.Fprintf(w, "takes a Phase 2 only on the SRS of sha256 %x, Hermez's powers of tau imported (but in a rehearsal)\n", pinnedSRS)
 		return nil
 	}
 }

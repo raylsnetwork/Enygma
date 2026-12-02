@@ -77,7 +77,7 @@ test('check refuses a tag, an address, a repository or a commit that is not plai
   assert.ok(!fs.existsSync(marker), 'a value ran as code');
 });
 
-test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origin check; the notes give none', () => {
+test('COMMANDS.txt gives two steps for each system, one run line, quoted, and the pinned origin check; the notes give none', () => {
   const dir = dist();
   const r = run(['notes', dir], GOOD);
   assert.strictEqual(r.status, 0, r.stderr);
@@ -88,23 +88,24 @@ test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origi
   }
   // The download and its check, then, apart, the run, which checks again: a
   // pasted block never runs a program that fails the check.
-  assert.match(commands, /1\. Download and check:\ncurl -fsSLO '[^']+\/rayls-ceremony-darwin-arm64' && echo '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c\n2\. Compare [0-9a-f]{64} with the announcement, then run, for Phase 1:\necho '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'rayls-ceremony-darwin-arm64' && '\.\/rayls-ceremony-darwin-arm64'\n/);
+  assert.match(commands, /1\. Download and check:\ncurl -fsSLO '[^']+\/rayls-ceremony-darwin-arm64' && echo '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c\n2\. Compare [0-9a-f]{64} with the announcement, then run:\necho '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'rayls-ceremony-darwin-arm64' && '\.\/rayls-ceremony-darwin-arm64'\n/);
   assert.match(commands, /\nif \(\(Get-FileHash 'rayls-ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -ne '[0-9a-f]{64}'\) \{ throw '[^\n]*' \}; & '\.\\rayls-ceremony-windows-amd64\.exe'\n/);
-  // A Phase 2's run takes the SRS's sha256 the participant adds; pasted as
-  // it is, the program stops for want of it (the second review, 17).
-  assert.match(commands, /a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end:\necho '[0-9a-f]{64}  rayls-ceremony-darwin-arm64' \| shasum -a 256 -c && chmod \+x 'rayls-ceremony-darwin-arm64' && '\.\/rayls-ceremony-darwin-arm64' join -srs-sha256\n/);
-  // The run last on its line, so the sha256 added at its end is the flag's.
-  assert.match(commands, /\}; & '\.\\rayls-ceremony-windows-amd64\.exe' join -srs-sha256\n/);
+  // One run for each system, with nothing to add: the program takes a
+  // Phase 2 only on the SRS it pins, Hermez's import (#565).
+  for (const f of FILES) {
+    const runs = commands.split('\n').filter((l) => l.includes(`'./${f}'`) || l.includes(`& '.\\${f}'`));
+    assert.strictEqual(runs.length, 1, `${f} has ${runs.length} run lines, not one:\n${runs.join('\n')}`);
+  }
+  assert.doesNotMatch(commands, /srs-sha256|Phase [12]/, 'COMMANDS.txt asks for a phase, or a sha256 to add');
   assert.match(commands, /Get-FileHash 'rayls-ceremony-windows-amd64\.exe' -Algorithm SHA256\)\.Hash -eq '[0-9a-f]{64}'\) \{ 'rayls-ceremony-windows-amd64\.exe matches this release' \} else \{ throw/);
   // From source, one line each, every step only on the one before it, in
   // a new directory, and the program built there run (the second review, 13).
   const sources = commands.split('\n').filter((l) => l.includes('--no-checkout'));
-  assert.strictEqual(sources.length, 4, 'not two lines from source for each shell');
+  assert.strictEqual(sources.length, 2, 'not one line from source for each shell');
   assert.ok(sources[0].startsWith('d="$(mktemp -d)" && git clone --quiet --no-checkout \'https://github.com/owner/repo.git\' "$d/src" && '), sources[0]);
   assert.ok(sources[0].endsWith(` && "$d/rayls-ceremony" join -url 'https://ceremony.example.org:8443' -sign-key '${KEY}'`), sources[0]);
-  assert.strictEqual(sources[1], sources[0] + ' -srs-sha256');
   // PowerShell: each git and go run is checked before the next step.
-  for (const line of sources.slice(2)) {
+  for (const line of sources.slice(1)) {
     const steps = line.split('; ');
     for (const [i, step] of steps.entries()) {
       if (/^(git|go) /.test(step)) {
@@ -112,7 +113,7 @@ test('COMMANDS.txt gives two steps for each system, quoted, and the pinned origi
       }
     }
     assert.match(line, /if \(\(git -C "\$d\\src" rev-parse HEAD\) -ne 'f{40}'\) \{ throw /);
-    assert.match(line, /& "\$d\\rayls-ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}'( -srs-sha256)?$/);
+    assert.match(line, /& "\$d\\rayls-ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}'$/);
     assert.ok(!/(^|; )cd /.test(line), 'a PowerShell line changes into a directory');
   }
   // No command is a comment, which interactive zsh would run as one.
@@ -161,7 +162,7 @@ test('notes name the GitHub app, when the release has one', () => {
   assert.match(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), /client ID `Ov23\.ceremony`/);
   // A program built from source checks the app too.
   const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
-  assert.strictEqual(commands.split("join -url 'https://ceremony.example.org:8443' -github-app 'Ov23.ceremony'").length - 1, 4, 'the from-source commands do not pass -github-app');
+  assert.strictEqual(commands.split("join -url 'https://ceremony.example.org:8443' -github-app 'Ov23.ceremony'").length - 1, 2, 'the from-source commands do not pass -github-app');
   const none = dist();
   assert.strictEqual(run(['notes', none], GOOD).status, 0);
   assert.doesNotMatch(fs.readFileSync(path.join(none, 'notes.md'), 'utf8'), /client ID/);
@@ -312,7 +313,7 @@ test('notes name the signing key, when the release has one', () => {
   assert.match(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), new RegExp(`signed with the key \`${key}\``));
   // A program built from source checks the key too.
   const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
-  assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 4, 'the from-source commands do not pass -sign-key');
+  assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 2, 'the from-source commands do not pass -sign-key');
 });
 
 test('a ceremony\'s release is built for its signing key; a rehearsal\'s, tagged so, may be built for none, and says so', () => {
@@ -358,7 +359,7 @@ printf '#!/bin/sh\necho "LAUNCHED $*" >> "$LOG"\n' > "$5" && chmod +x "$5"
 test('the command from source runs only the program it built, at the commit announced, in a new directory', () => {
   const dir = dist();
   assert.strictEqual(run(['notes', dir], GOOD).status, 0);
-  const [phase1, phase2] = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8').split('\n').filter((l) => l.startsWith('d="$(mktemp -d)"'));
+  const [fromSource] = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8').split('\n').filter((l) => l.startsWith('d="$(mktemp -d)"'));
   const tools = fakeTools();
   // Run from an existing checkout at the commit announced, with a change
   // in it, and a program built there before, which is never run.
@@ -375,15 +376,14 @@ test('the command from source runs only the program it built, at the commit anno
     });
     return { status: r.status, log: fs.readFileSync(log, 'utf8') };
   };
-  const ok = attempt(phase1, {});
+  const ok = attempt(fromSource, {});
   assert.strictEqual(ok.status, 0, ok.log);
   assert.match(ok.log, new RegExp(`^LAUNCHED join -url https://ceremony\\.example\\.org:8443 -sign-key ${KEY}$`, 'm'));
   const clone = /^git clone --quiet --no-checkout https:\/\/github\.com\/owner\/repo\.git (\S+)$/m.exec(ok.log);
   assert.ok(clone && !fs.realpathSync(path.dirname(clone[1])).startsWith(fs.realpathSync(checkout)), `cloned into ${clone && clone[1]}, not a new directory`);
-  assert.match(attempt(`${phase2} ${'e'.repeat(64)}`, {}).log, new RegExp(`LAUNCHED join .* -srs-sha256 ${'e'.repeat(64)}$`, 'm'));
   for (const [what, env] of [['a clone that fails', { FAIL_CLONE: '1' }], ['a checkout that fails', { FAIL_CHECKOUT: '1' }],
     ['another commit checked out', { HEAD_SHA: 'e'.repeat(40) }], ['a build that fails', { FAIL_BUILD: '1' }]]) {
-    const r = attempt(phase1, env);
+    const r = attempt(fromSource, env);
     assert.notStrictEqual(r.status, 0, `${what}: the line succeeded`);
     assert.doesNotMatch(r.log, /LAUNCHED|OLD/, `${what}: a program ran\n${r.log}`);
   }

@@ -12,6 +12,7 @@ Phase 1, the powers of τ, is the same for every circuit up to its domain, and p
 - **The import is deterministic**: anyone importing the file gets the same SRS, byte for byte (`982e90fd…` with this program). `verify` and `phase2-seal` take `-ptau FILE` in place of `-srs-sha256`: they import the file again and use the SRS only if the import gives the same file. `-phase1`, the reseal of a Phase 1 transcript, is gone.
 - **`verify-keys` takes only an SRS imported from Hermez's file** (`-srs-record-sha256`, the approved digest of the SRS's record, replacing `-phase1-seal-sha256`), and a Phase 2 record that names the same import. An SRS sealed from the ceremony's own Phase 1 is a rehearsal's.
 - **Before a Phase 2 opens, parties independent of the operator** download the file, check its sha256 and BLAKE2b, run `snarkjs powersoftau verify` on it once, import it, and publish the SRS's sha256 they got. The operator announces that sha256, and every Phase 2 command pins it.
+- **The program pins the SRS too** (`ceremony.HermezSRS`, `982e90fd…`), as the import is deterministic: a participant's program contributes to no Phase 2 on another SRS, with nothing to add to its command (`join -srs-sha256` names a rehearsal's); `phase2-new` starts a production Phase 2 from no other, whatever an SRS file says it was imported from; `verify-keys` takes no other SRS record; and `srs-import` refuses to write an import of Hermez's file that is not those bytes. A test pins a toy import's sha256, so a change to the SRS's encoding fails it before a release.
 
 ## Considered Options
 
