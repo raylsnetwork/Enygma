@@ -52,6 +52,13 @@ func fpHash(t *testing.T, in ...*big.Int) *big.Int {
 	return h
 }
 
+// fpPerSlotNonce is Define()'s perSlotNonce for slot receiverId:
+// Poseidon(nullifier, Poseidon(senderId, receiverId)).
+func fpPerSlotNonce(t *testing.T, nullifier, senderId, receiverId *big.Int) *big.Int {
+	t.Helper()
+	return fpHash(t, nullifier, fpHash(t, senderId, receiverId))
+}
+
 // feeValues is every raw field of one fee-transfer witness.
 type feeValues struct {
 	fingerprints [][]*big.Int
@@ -124,14 +131,17 @@ func buildFeeValues(t *testing.T, secrets []*big.Int, fingerprints [][]*big.Int)
 	for i := range anonymitySet {
 		anonymitySet[i] = big.NewInt(int64(i + 1))
 	}
+	preimage := fpReduce(fpHash(t, s[fpSenderIdx], s[fpSenderIdx]))
+	nullifier := fpHash(t, preimage, blockNumber)
 	hashTag := fpHash(t, big.NewInt(12))
 	hashRandom := fpHash(t, big.NewInt(21))
 	messageTags := make([]*big.Int, k)
 	rVals := make([]*big.Int, k)
 	rSum := big.NewInt(0)
 	for i := 0; i < k; i++ {
-		messageTags[i] = fpReduce(fpHash(t, hashTag, s[i], blockNumber))
-		rVals[i] = fpReduce(fpHash(t, hashRandom, s[i], blockNumber))
+		nonce := fpPerSlotNonce(t, nullifier, anonymitySet[fpSenderIdx], anonymitySet[i])
+		messageTags[i] = fpReduce(fpHash(t, hashTag, s[i], nonce))
+		rVals[i] = fpReduce(fpHash(t, hashRandom, s[i], nonce))
 		if i != fpSenderIdx {
 			rSum = fpReduce(new(big.Int).Add(rSum, rVals[i]))
 		}
@@ -159,11 +169,10 @@ func buildFeeValues(t *testing.T, secrets []*big.Int, fingerprints [][]*big.Int)
 		txCommit[i] = fpPedersen(txValues[i], txRandom[i])
 	}
 
-	preimage := fpReduce(fpHash(t, s[fpSenderIdx], s[fpSenderIdx]))
 	return feeValues{
 		fingerprints: fingerprints, pks: pks, prevCommit: prevCommit, txCommit: txCommit,
 		blockNumber: blockNumber, anonymitySet: anonymitySet, messageTags: messageTags,
-		nullifier: fpHash(t, preimage, blockNumber), fee: fee, secrets: s, sk: sk,
+		nullifier: nullifier, fee: fee, secrets: s, sk: sk,
 		prevBalance: prevBalance, prevR: prevR, txValues: txValues, txRandom: txRandom,
 		amount: amount,
 	}

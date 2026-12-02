@@ -19,10 +19,9 @@ package withdraw
 // circuit-logic bug — the fixed circuit's own Define() was already
 // correct — so this is the first test in this package to build a FULLY
 // VALID witness for the real WithdrawEnygmaCircuit and drive it through
-// the real HTTP handler (mirroring what go_client's
-// tagMessageGen/genCommitmentAndRandom — the "legacy",
-// pre-nullifier-folding formula deposit/withdraw/enygma_fee still use —
-// compute), rather than a minimal standalone mirror circuit. That's
+// the real HTTP handler (with the Poseidon(domain, secret, BlockNumber)
+// tags and blinding factors deposit and withdraw use), rather than a
+// minimal standalone mirror circuit. That's
 // deliberate: the whole point of this fix is that a real, complete
 // request now reaches a satisfiable witness — and a real proof — at all.
 //
@@ -108,12 +107,8 @@ type m03Values struct {
 // honest withdrawal: sender (slot 0 of a 6-slot anonymity set) debits
 // withdrawAmt from a previousBalance opening of (previousBalance, prevR),
 // routed to one deposit slot (of 10) worth exactly withdrawAmt — using the
-// same "legacy" (pre-nullifier-folding) MessageTags/RandomFactor formula
-// deposit/withdraw/enygma_fee all still use: Poseidon(HashTag/HashRandom,
-// secret, BlockNumber) — see
-// go_client/enygma_test/transaction_test.go's legacyTagMessageGen/
-// legacyGenCommitmentAndRandom for the equivalent construction this
-// mirrors.
+// MessageTags/RandomFactor formula deposit and withdraw use:
+// Poseidon(HashTag/HashRandom, secret, BlockNumber).
 func m03BuildValues(t *testing.T, sk, prevR, previousBalance, withdrawAmt, blockNumber *big.Int) m03Values {
 	t.Helper()
 	const k = 6

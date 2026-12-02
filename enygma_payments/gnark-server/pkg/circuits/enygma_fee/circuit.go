@@ -223,10 +223,32 @@ func (circuit *EnygmaFeeCircuit) Define(api frontend.API) error {
 	api.AssertIsEqual(selectedPreviousCommitmentY, computedPreviousCommitment.Y)
 
 	///////////////////////////////////**///////////////////////////////////
-	// Check message tags are well-formed
+	// Nullifier: Poseidon(preimage, blockNumber), with preimage =
+	// Poseidon(secretRemain, secretRemain) mod p computed here rather than
+	// published, so no public signal recomputes the nullifier and picks out
+	// the sender's slot. It is computed before the message tags and the
+	// blinding factors because both derive their per-slot nonce from it.
+	selectedPreImage := utils.ReduceModP(api, pos.Poseidon(api, []frontend.Variable{selectedSecret, selectedSecret}))
+	computedNullifier := pos.Poseidon(api, []frontend.Variable{selectedPreImage, circuit.BlockNumber})
+	api.AssertIsEqual(computedNullifier, circuit.Nullifier)
+
+	///////////////////////////////////**///////////////////////////////////
+	// Check message tags are well-formed: MessageTags[i] =
+	// Poseidon(HashTag, SharedSecrets[i], perSlotNonce) with perSlotNonce =
+	// Poseidon(Nullifier, Poseidon(SenderId, AnonymitySet[i])), as in the
+	// transfer circuit (enygma/circuit.go, H-01). BlockNumber is the epoch
+	// anchor, the same for every write of an epoch, and a pair of banks shares
+	// one secret in both directions; the nullifier changes with every send,
+	// and the ordered (SenderId, AnonymitySet[i]) pair differs by direction,
+	// so no tag repeats across two transfers, whichever of a pair sends. A
+	// receiver recomputes its tag from the public Nullifier and AnonymitySet.
+	// The nonce is folded in with two chained 2-input Poseidon calls because
+	// the Poseidon gadget takes at most 3 inputs per call.
 	HashTag := pos.Poseidon(api, []frontend.Variable{12})
 	for i := 0; i < k; i++ {
-		calculatedMessageTag := pos.Poseidon(api, []frontend.Variable{HashTag, circuit.SharedSecrets[i], circuit.BlockNumber})
+		directionTag := pos.Poseidon(api, []frontend.Variable{circuit.SenderId, circuit.AnonymitySet[i]})
+		perSlotNonce := pos.Poseidon(api, []frontend.Variable{computedNullifier, directionTag})
+		calculatedMessageTag := pos.Poseidon(api, []frontend.Variable{HashTag, circuit.SharedSecrets[i], perSlotNonce})
 		calculatedMessageTagMod := utils.ReduceModP(api, calculatedMessageTag) // Fix C-01
 		api.AssertIsEqual(circuit.MessageTags[i], calculatedMessageTagMod)
 	}
@@ -304,15 +326,6 @@ func (circuit *EnygmaFeeCircuit) Define(api frontend.API) error {
 	api.AssertIsEqual(api.IsZero(api.Add(vGreaterEqualZero, frontend.Variable(1))), frontend.Variable(0))
 
 	///////////////////////////////////**///////////////////////////////////
-	// Nullifier: Poseidon(preimage, blockNumber), with preimage =
-	// Poseidon(secretRemain, secretRemain) mod p computed here rather than
-	// published, so no public signal recomputes the nullifier and picks out
-	// the sender's slot.
-	selectedPreImage := utils.ReduceModP(api, pos.Poseidon(api, []frontend.Variable{selectedSecret, selectedSecret}))
-	computedNullifier := pos.Poseidon(api, []frontend.Variable{selectedPreImage, circuit.BlockNumber})
-	api.AssertIsEqual(computedNullifier, circuit.Nullifier)
-
-	///////////////////////////////////**///////////////////////////////////
 	// Check each TxCommit is the correct Pedersen commitment
 	for i := 0; i < k; i++ {
 		computedPedersenCommitment := utils.PedersenCommitment(api, circuit.TxValues[i], circuit.TxRandomValues[i])
@@ -321,7 +334,12 @@ func (circuit *EnygmaFeeCircuit) Define(api frontend.API) error {
 	}
 
 	///////////////////////////////////**///////////////////////////////////
-	// Check random factors are well-formed (same derivation as base circuit)
+	// Check random factors are well-formed, with the transfer circuit's
+	// derivation (enygma/circuit.go, H-02): slot i's blinding hash is
+	// Poseidon(HashRandom, SharedSecrets[i], perSlotNonce), perSlotNonce as
+	// for the message tags above. A fresh nonce per transfer and direction
+	// means the difference of one slot's commitment deltas across two
+	// transfers keeps a blinding term, so it does not reduce to (v1 - v2)*G.
 	calculatedRandomFactor := make([]frontend.Variable, k)
 	receiverHashesModP := make([]frontend.Variable, k)
 	sumOfReceiverHashes := frontend.Variable(0)
@@ -329,7 +347,9 @@ func (circuit *EnygmaFeeCircuit) Define(api frontend.API) error {
 	HashRandom := pos.Poseidon(api, []frontend.Variable{21})
 
 	for i := 0; i < k; i++ {
-		RandomFactor := pos.Poseidon(api, []frontend.Variable{HashRandom, circuit.SharedSecrets[i], circuit.BlockNumber})
+		randomDirectionTag := pos.Poseidon(api, []frontend.Variable{circuit.SenderId, circuit.AnonymitySet[i]})
+		randomPerSlotNonce := pos.Poseidon(api, []frontend.Variable{computedNullifier, randomDirectionTag})
+		RandomFactor := pos.Poseidon(api, []frontend.Variable{HashRandom, circuit.SharedSecrets[i], randomPerSlotNonce})
 		hashModP := utils.ReduceModP(api, RandomFactor) // Fix C-01
 		receiverHashesModP[i] = hashModP
 

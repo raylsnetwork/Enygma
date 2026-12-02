@@ -295,15 +295,16 @@ func TestFeeTransferFlow(t *testing.T) {
 		big.NewInt(0),
 	}
 
-	// enygma_fee still uses the pre-H-01/H-02 BlockNumber-based formula —
-	// see legacyTagMessageGen/legacyGenCommitmentAndRandom's doc comment.
-	tagMessages := legacyTagMessageGen(secrets, new(big.Int).Set(blockHash))
-	txCommit, txRandom := legacyGenCommitmentAndRandom(
-		senderIdx, big.NewInt(int64(feeTotalSend)), txValues, new(big.Int).Set(blockHash), secrets)
 	// The nullifier's preimage is Poseidon(senderSecret, senderSecret),
 	// computed in-circuit rather than published.
 	preimage, _ := poseidon.Hash([]*big.Int{senderSecret, senderSecret})
 	nullifier, _ := poseidon.Hash([]*big.Int{preimage.Mod(preimage, curveP), blockHash})
+	// enygma_fee derives tags and blinding factors from the per-slot nonce
+	// Poseidon(nullifier, Poseidon(senderId, receiverId)), as the transfer
+	// circuit does, with the same domain constants (12 and 21).
+	tagMessages := tagMessageGen(senderIdx, secrets, nullifier)
+	txCommit, txRandom := genCommitmentAndRandom(
+		senderIdx, big.NewInt(int64(feeTotalSend)), txValues, nullifier, secrets)
 
 	// C-04: transferWithFee requires every pairwise fingerprint the proof
 	// publishes to be confirmed on chain by both banks of the pair.

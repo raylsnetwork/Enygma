@@ -218,65 +218,6 @@ func genCommitmentAndRandom(senderId int, transferValue *big.Int, txValues []*bi
 	return commits, txRandom
 }
 
-// ── Legacy (pre-H-01/H-02) formula, kept for the enygma_fee circuit ──────────
-//
-// H-01/H-02 fixed only gnark-server/pkg/circuits/enygma/circuit.go — the
-// plain transfer circuit the audit's evidence and remediation are scoped
-// to. enygma_fee/deposit/withdraw still use the original
-// Poseidon(domain, secret, BlockNumber) formula (see those circuits'
-// MessageTags/RandomFactor blocks), so fee_transfer_test.go — which
-// targets /proof/enygma_fee, not /proof/enygma — must keep computing tags
-// and random factors the old way rather than picking up
-// tagMessageGen/rValue/genCommitmentAndRandom's new nullifier-based
-// signatures above. Renamed with a legacy* prefix instead of silently
-// changing behavior under the same name.
-
-func legacyTagMessageGen(secrets []*big.Int, blockHash *big.Int) []*big.Int {
-	bh := new(big.Int).Mod(blockHash, curveP)
-	out := make([]*big.Int, len(secrets))
-	for i, s := range secrets {
-		h, _ := poseidon.Hash([]*big.Int{hashTag, s, bh})
-		out[i] = h.Mod(h, curveP)
-	}
-	return out
-}
-
-func legacyRValue(s, blockHash *big.Int) *big.Int {
-	h, _ := poseidon.Hash([]*big.Int{hashRandom, s, blockHash})
-	return h.Mod(h, curveP)
-}
-
-func legacyGenCommitmentAndRandom(senderId int, transferValue *big.Int, txValues []*big.Int, blockHash *big.Int, secrets []*big.Int) ([]enygma.IEnygmaPoint, []*big.Int) {
-	n := len(secrets)
-	rValues := make([]*big.Int, n)
-	rSum := new(big.Int)
-
-	for i := 0; i < n; i++ {
-		r := legacyRValue(secrets[i], blockHash)
-		rValues[i] = r
-		if i != senderId {
-			rSum.Add(rSum, r)
-			rSum.Mod(rSum, curveP)
-		}
-	}
-	rValues[senderId] = rSum
-
-	commits := make([]enygma.IEnygmaPoint, n)
-	txRandom := make([]*big.Int, n)
-	for i := 0; i < n; i++ {
-		var pt *babyjub.Point
-		if i == senderId {
-			pt = pedersenCommitment(negMod(transferValue), rSum)
-			txRandom[i] = rSum
-		} else {
-			pt = pedersenCommitment(txValues[i], negMod(rValues[i]))
-			txRandom[i] = negMod(rValues[i])
-		}
-		commits[i] = enygma.IEnygmaPoint{C1: pt.X, C2: pt.Y}
-	}
-	return commits, txRandom
-}
-
 // tagMessageGenUsdr/rValueUsdr/genCommitmentAndRandomUsdr mirror
 // tagMessageGen/rValue/genCommitmentAndRandom above but use the USDr
 // circuit's domain-separation constants (hashTagUsdr/hashRandomUsdr)
