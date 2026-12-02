@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"enygma_vkslots/keygate"
 	"enygma_vkslots/vkslots"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -90,9 +91,19 @@ type VerifyingKey struct {
 
 var (
 	initProjectRoot string
+	// repoRoot is the repository, the parent of the project root init() finds.
+	repoRoot string
 )
 
+// sealedCircuits are the config's circuits whose keys a setup ceremony seals:
+// Payment (enygma_retail_payments') and DvP's own two. Off a local
+// development chain, gnark_circuits' export_vk_init -sealed-only exports
+// these from the verified keys and gives every other slot its unprovable
+// placeholder, and vk_slots.json must pin each one's vkHash.
+var sealedCircuits = []string{"Payment", "DvPInitiator", "DvPDestination"}
+
 func init() {
+	defer func() { repoRoot = filepath.Dir(initProjectRoot) }()
 	cwd, err := os.Getwd()
 	if err != nil {
 		log.Fatal("Failed to get working directory:", err)
@@ -148,20 +159,16 @@ func initializeDvp() error {
 	}
 
 	// Load verification keys
-	vkeys, err := getVerificationKeys(config.Circom.Circuits)
+	vkeys, err := getVerificationKeys(filepath.Join(initProjectRoot, "build"), config.Circom.Circuits)
 	if err != nil {
 		return fmt.Errorf("failed to load verification keys: %w", err)
 	}
 	fmt.Printf("Loaded %d verification keys\n", len(vkeys))
 	// The vaults, EnygmaDvp and EnygmaAuction name their circuits by slot number, and the Verifier numbers keys in
 	// registration order: vk_slots.json pins which circuit each slot holds.
-	slotKeys := make([]vkslots.Key, len(vkeys))
-	named := make([]vkslots.NamedKey, len(vkeys))
-	for i, vkey := range vkeys {
-		slotKeys[i] = vkey.slotKey()
-		named[i] = vkslots.NamedKey{Circuit: config.Circom.Circuits[i].Filename, Key: slotKeys[i]}
-	}
-	if err := vkslots.CheckFile(filepath.Join(initProjectRoot, "vk_slots.json"), named); err != nil {
+	manifest := filepath.Join(initProjectRoot, "vk_slots.json")
+	slotKeys, named := slotKeysOf(vkeys, config.Circom.Circuits)
+	if err := vkslots.CheckFile(manifest, named); err != nil {
 		return fmt.Errorf("refusing to register the verification keys: %w", err)
 	}
 
@@ -189,6 +196,25 @@ func initializeDvp() error {
 	enygmaDvpABI, err := loadContractABI("core/contracts/EnygmaDvp.sol/EnygmaDvp")
 	if err != nil {
 		return fmt.Errorf("failed to load EnygmaDvp ABI: %w", err)
+	}
+
+	// Off a local development chain, register only the keys the production
+	// key check verified (and placeholders), each sealed one pinned by its
+	// vkHash.
+	vkDir, err := keygate.VerifiedKeys(repoRoot, "enygma_dvp", "export_vk_init", config.Network.Host,
+		func() (*big.Int, error) { return client.ChainID(context.Background()) })
+	if err != nil {
+		return err
+	}
+	if vkDir != "" {
+		defer func() { _ = os.RemoveAll(vkDir) }()
+		if vkeys, err = getVerificationKeys(vkDir, config.Circom.Circuits); err != nil {
+			return fmt.Errorf("failed to load the verified verification keys: %w", err)
+		}
+		slotKeys, named = slotKeysOf(vkeys, config.Circom.Circuits)
+		if err := vkslots.CheckProductionFile(manifest, named, sealedCircuits); err != nil {
+			return fmt.Errorf("refusing to register the verified verification keys: %w", err)
+		}
 	}
 
 	d := &dvpInitializer{
@@ -570,15 +596,31 @@ func getInitTransactOpts(privateKeyHex string, chainID *big.Int) (*bind.Transact
 	return auth, nil
 }
 
-func getVerificationKeys(circuits []struct {
+// initCircuits are the config's circuits, whose keys init registers in order.
+type initCircuits = []struct {
 	ID       int      `json:"id"`
 	Filename string   `json:"filename"`
 	Tags     []string `json:"tags"`
-}) ([]VerifyingKey, error) {
+}
+
+// slotKeysOf returns vkeys as the Verifier stores them, and each named for
+// its circuit: vkeys[i] is circuits[i]'s.
+func slotKeysOf(vkeys []VerifyingKey, circuits initCircuits) ([]vkslots.Key, []vkslots.NamedKey) {
+	slotKeys := make([]vkslots.Key, len(vkeys))
+	named := make([]vkslots.NamedKey, len(vkeys))
+	for i, vkey := range vkeys {
+		slotKeys[i] = vkey.slotKey()
+		named[i] = vkslots.NamedKey{Circuit: circuits[i].Filename, Key: slotKeys[i]}
+	}
+	return slotKeys, named
+}
+
+// getVerificationKeys reads each circuit's VK JSON, <dir>/<circuit>.json.
+func getVerificationKeys(dir string, circuits initCircuits) ([]VerifyingKey, error) {
 	var verificationKeys []VerifyingKey
 
 	for _, circuit := range circuits {
-		filePath := filepath.Join(initProjectRoot, "build", circuit.Filename+".json")
+		filePath := filepath.Join(dir, circuit.Filename+".json")
 		fmt.Println(filePath)
 
 		data, err := os.ReadFile(filePath)

@@ -2,7 +2,10 @@ module enygma_dvp_auctions/scripts
 
 go 1.26.11
 
-require github.com/ethereum/go-ethereum v1.17.10
+require (
+	enygma_vkslots v0.0.0
+	github.com/ethereum/go-ethereum v1.17.10
+)
 
 require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
@@ -36,3 +39,5 @@ require (
 	golang.org/x/sync v0.23.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
+
+replace enygma_vkslots => ../../enygma_vkslots

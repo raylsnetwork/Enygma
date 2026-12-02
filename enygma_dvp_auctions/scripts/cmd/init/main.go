@@ -15,6 +15,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+
+	"enygma_vkslots/keygate"
 )
 
 // VerificationKeyJSON is the circom-format JSON output by export_vk_init_auction.
@@ -63,7 +65,11 @@ type AuctionConfig struct {
 // initProjectRoot is set by init().
 var initProjectRoot string
 
+// repoRoot is the repository, the parent of the project root init() finds.
+var repoRoot string
+
 func init() {
+	defer func() { repoRoot = filepath.Dir(initProjectRoot) }()
 	cwd, err := os.Getwd()
 	if err != nil {
 		log.Fatal("Failed to get working directory:", err)
@@ -125,22 +131,39 @@ func initContracts() error {
 	verifierAddr := common.HexToAddress(receipts["Verifier"])
 	g16Addr := common.HexToAddress(receipts["G16Verifier"])
 
+	// Off a local development chain, register only the keys the production
+	// key check verified and exported; on one, build/'s.
+	vkDir := filepath.Join(initProjectRoot, "build")
+	verified, err := keygate.VerifiedKeys(repoRoot, "enygma_dvp_auctions", "export_vk_init_auction", config.Network.Host,
+		func() (*big.Int, error) { return client.ChainID(context.Background()) })
+	if err != nil {
+		return err
+	}
+	if verified != "" {
+		defer func() { _ = os.RemoveAll(verified) }()
+		vkDir = verified
+	}
+
+	// The 6 VKs in slot order (Lock=0, Bid=1, Batch=2, Final=3, Revert=4,
+	// Withdraw=5), all read before anything is sent.
+	circuitNames := []string{"AuctionLock", "AuctionBid", "AuctionBatch", "AuctionFinal", "AuctionRevert", "AuctionWithdraw"}
+	vks := make([]VerifyingKey, len(circuitNames))
+	for i, name := range circuitNames {
+		if vks[i], err = loadVK(filepath.Join(vkDir, name+".json")); err != nil {
+			return fmt.Errorf("load VK %s: %w", name, err)
+		}
+	}
+
 	// Step 1: wire Verifier → GenericGroth16Verifier
 	fmt.Println("Initializing Verifier with GenericGroth16Verifier...")
 	if _, err := callMethod(client, auth, verifierABI, verifierAddr, "initializeVerifier", g16Addr); err != nil {
 		return fmt.Errorf("initializeVerifier: %w", err)
 	}
 
-	// Step 2: register the 6 VKs in slot order (Lock=0, Bid=1, Batch=2, Final=3, Revert=4, Withdraw=5)
-	circuitNames := []string{"AuctionLock", "AuctionBid", "AuctionBatch", "AuctionFinal", "AuctionRevert", "AuctionWithdraw"}
+	// Step 2: register the 6 VKs in slot order
 	for i, name := range circuitNames {
-		vkPath := filepath.Join(initProjectRoot, "build", name+".json")
-		vk, err := loadVK(vkPath)
-		if err != nil {
-			return fmt.Errorf("load VK %s: %w", name, err)
-		}
 		fmt.Printf("  Registering VK slot %d (%s)...\n", i, name)
-		if _, err := callMethod(client, auth, verifierABI, verifierAddr, "addVerificationKey", vk); err != nil {
+		if _, err := callMethod(client, auth, verifierABI, verifierAddr, "addVerificationKey", vks[i]); err != nil {
 			return fmt.Errorf("addVerificationKey %s: %w", name, err)
 		}
 	}

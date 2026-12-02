@@ -28,6 +28,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+
+	"enygma_vkslots/keygate"
 )
 
 type paymentContractArtifact struct {
@@ -59,7 +61,11 @@ type paymentDeploymentReceipts map[string]paymentReceiptData
 
 var paymentProjectRoot string
 
+// repoRoot is the repository, the parent of the project root init() finds.
+var repoRoot string
+
 func init() {
+	defer func() { repoRoot = filepath.Dir(paymentProjectRoot) }()
 	cwd, err := os.Getwd()
 	if err != nil {
 		log.Fatal("Failed to get working directory:", err)
@@ -97,6 +103,13 @@ func deployPayment() error {
 		return fmt.Errorf("failed to connect to Ethereum client: %w", err)
 	}
 	defer client.Close()
+
+	// Off a local development chain, deploy nothing until the production key
+	// check has verified enygma_dvp's keys against the approved ceremony seals.
+	if err := keygate.Require(repoRoot, "enygma_dvp", config.Network.Host,
+		func() (*big.Int, error) { return client.ChainID(context.Background()) }); err != nil {
+		return err
+	}
 
 	chainID, ok := new(big.Int).SetString(config.Network.ChainID, 10)
 	if !ok {

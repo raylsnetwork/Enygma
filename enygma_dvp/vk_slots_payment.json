@@ -1,13 +1,15 @@
 {
   "about": [
     "Which circuit's verifying key each slot of the Payment-family deployment's Verifier holds (build/payment_receipts.json). Erc20CoinVault names circuits by slot number (VK_ID_*), and the Verifier numbers keys in registration order, so scripts/cmd/init_payment refuses keys that differ from this list and reads every slot back after registering.",
-    "nPublic is the key's number of public inputs. There is no vkHash here: the keys are enygma_retail_payments', which make dvp-keygen copies and export_vk_payment refuses unless they are retail's byte for byte, and enygma_retail_payments/vk_slots.json pins their hashes."
+    "nPublic is the key's number of public inputs. vkHash is keccak256(abi.encode(vk)) of the key as an IEnygmaDvp.VerifyingKey: the keys are enygma_retail_payments' committed ones, which make dvp-keygen copies and export_vk_payment refuses unless they are retail's byte for byte, so each vkHash is the one enygma_retail_payments/vk_slots.json pins (scripts/cmd/init_payment's TestManifestsPinRetailsKeys checks it).",
+    "development: the pins are the development keys' (a single-party make retail-keygen). Off a local development chain init_payment refuses this manifest: it registers only keys the setup ceremony's seals verify (scripts/verify_production_keys.sh), each pinned here by its vkHash, with this mark dropped."
   ],
+  "development": true,
   "slots": [
-    {"slot": 0, "circuit": "Payment", "nPublic": 8},
-    {"slot": 1, "circuit": "Payment2in", "nPublic": 11},
-    {"slot": 2, "circuit": "PaymentFee", "nPublic": 9},
-    {"slot": 3, "circuit": "PaymentRelayerFeePublic", "nPublic": 10},
-    {"slot": 4, "circuit": "UsdrFee", "nPublic": 10}
+    {"slot": 0, "circuit": "Payment", "nPublic": 8, "vkHash": "0xe41d6ed8f56443961b5e358c00e3789a0936a4c4c78588146635098cb6e35290"},
+    {"slot": 1, "circuit": "Payment2in", "nPublic": 11, "vkHash": "0x057ab47e1bfcbbcc1486d3db2997c670d2783ef316bc04ed1c6df4b4501722be"},
+    {"slot": 2, "circuit": "PaymentFee", "nPublic": 9, "vkHash": "0xdb73218f9e0aee840daccd2cb8978fcb8b4b51ea74fa7df5145551d714a1943c"},
+    {"slot": 3, "circuit": "PaymentRelayerFeePublic", "nPublic": 10, "vkHash": "0x3f15361c04987a9f9b46676450b07b2c757dd33ec35e09e96d944092ef136946"},
+    {"slot": 4, "circuit": "UsdrFee", "nPublic": 10, "vkHash": "0x37c13586668afc21117c43fddc433f32e8110dba3662d4affdd31ba1cb9b2b8d"}
   ]
 }

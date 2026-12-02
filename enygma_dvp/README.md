@@ -216,6 +216,9 @@ The initiator statement has ten public signals, including the deadline and
 input vault group. For a new DvP deployment, regenerate development keys with
 `make dvp-keygen` or export the circuit and seal new production keys following
 the [ceremony release procedure](../enygma_ceremony/README.md#approving-production-keys-and-verifiers).
+Off a local development chain, `cmd/deploy`, `cmd/init`, `cmd/deploy_payment` and
+`cmd/init_payment` send nothing until `scripts/verify_production_keys.sh enygma_dvp` has
+checked the keys against the approved seals, and the inits register only its export.
 Deploy the updated contracts and register the new initiator VK in slot 23.
 Register each approved ERC20/ERC721 vault pair on the deployment. Finish or time out any pending swaps on the previous deployment
 before switching clients to the new one. Use the existing deployment's
