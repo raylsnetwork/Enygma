@@ -10,11 +10,14 @@ import (
 	"enygma_retail_payments/gnark_circuits/server/circuits/privateMint"
 	"enygma_retail_payments/gnark_circuits/server/circuits/usdrFee"
 	"enygma_retail_payments/gnark_circuits/server/config"
+
+	"enygma_gnark_shared/proverhttp"
 )
 
 // NewServer wires the proof routes behind the body-size, bearer-token, JSON Content-Type and
-// concurrency checks.
+// concurrency checks, with gnark's logger off so that a failed proof logs no witness value.
 func NewServer(cfg *config.Config) *gin.Engine {
+	proverhttp.SilenceGnarkLog()
 	r := gin.Default()
 	r.Use(maxBodySize(maxRequestBodyBytes))
 	r.Use(bearerToken(cfg.AuthToken))

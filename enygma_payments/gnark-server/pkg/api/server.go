@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 
 	"enygma_payments/gnark-server/config"
 	"enygma_payments/gnark-server/pkg/circuits/burn"
@@ -13,6 +12,8 @@ import (
 	"enygma_payments/gnark-server/pkg/circuits/withdraw"
 	"enygma_payments/gnark-server/utils"
 	"github.com/gin-gonic/gin"
+
+	"enygma_gnark_shared/proverhttp"
 )
 
 // maxRequestBodyBytes bounds every request body read by the proving
@@ -23,7 +24,10 @@ import (
 // while still bounding the worst case.
 const maxRequestBodyBytes = 512 * 1024
 
+// NewServer wires the proof routes, with gnark's logger off so that a failed
+// proof logs no witness value.
 func NewServer(cfg *config.Config) *gin.Engine {
+	proverhttp.SilenceGnarkLog()
 	r := newProofRouter(usdr.NewHandler(cfg.UsdrPk, cfg.UsdrVk))
 
 	r.POST("/proof/enygma", enygma.NewHandler(cfg.EnygmaPk, cfg.EnygmaVk))
@@ -48,29 +52,12 @@ func maxBodySize(n int64) gin.HandlerFunc {
 	}
 }
 
-// requireJSONContentType rejects any request whose Content-Type is not
-// application/json.
-//
-// Fix M-08: "ShouldBindJSON does not consult Content-Type, so every route
-// is drivable from a browser page as a CORS-simple text/plain POST" —
-// text/plain, application/x-www-form-urlencoded and multipart/form-data
-// are the three CORS-simple content types a cross-origin page can send
-// without triggering a preflight (and hence without needing any
-// permissive CORS response from this server, which gin.Default() does
-// not send). Requiring application/json forces the browser to preflight,
-// which this server has no CORS headers to satisfy — so a page on any
-// other origin can no longer drive these routes at all, even against a
-// loopback-only deployment reachable through a victim's own browser.
+// requireJSONContentType answers 415 to a request that is not
+// application/json (proverhttp.RequireJSON says why).
 func requireJSONContentType() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		ct := c.GetHeader("Content-Type")
-		// Allow an optional charset parameter (e.g. "application/json;
-		// charset=utf-8"), matching what real JSON clients commonly send.
-		mediaType := strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
-		if !strings.EqualFold(mediaType, "application/json") {
-			c.AbortWithStatusJSON(http.StatusUnsupportedMediaType, gin.H{
-				"error": "Content-Type must be application/json",
-			})
+		if !proverhttp.RequireJSON(c.Writer, c.Request) {
+			c.Abort()
 			return
 		}
 		c.Next()

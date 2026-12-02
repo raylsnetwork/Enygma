@@ -1,10 +1,18 @@
 package payment
 
 import (
+	"bytes"
+	"encoding/json"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/consensys/gnark/backend/groth16"
+	"github.com/gin-gonic/gin"
+
+	pt "enygma_gnark_shared/proverhttp/proverhttptest"
 
 	ht "enygma_retail_payments/gnark_circuits/server/circuits/internal/handlertest"
 	"enygma_retail_payments/gnark_circuits/templates"
@@ -39,6 +47,41 @@ func TestHandler_ReportsItsStats(t *testing.T) {
 	pkPath, vkPath, _ := keys(t)
 	empty := templates.NewPaymentCircuit(templates.PaymentConfig)
 	ht.AssertStats(t, NewHandler(pkPath, vkPath), paymentCase(t, 555).Request, "Payment", &empty)
+}
+
+// TestHandler_FailedProofQuotesNoWitness sends an honest payment whose change
+// note carries a made-up salt (a wallet bug), with the statement kept
+// consistent with it, so that only the change-salt rule fails. The answer
+// names the failing constraint and quotes neither salt: gnark's own error
+// quotes the derived one, Poseidon(sk, nullifier0), which blinds the change
+// note.
+func TestHandler_FailedProofQuotesNoWitness(t *testing.T) {
+	pkPath, vkPath, _ := keys(t)
+	c := paymentCase(t, 555)
+	request := c.Request.(PaymentRequest)
+	in := ht.NewNote(t, 12345, 100, 7, templates.PaymentConfig.TmMerkleTreeDepth)
+	madeUp := big.NewInt(424242)
+	request.WtSaltsOut[1] = madeUp.String()
+	request.StCommitmentsOut[1] = ht.Commitment(t, in.Pk, madeUp, big.NewInt(40), in.TokenId).String()
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/proof", NewHandler(pkPath, vkPath))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/proof", bytes.NewReader(body)))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("got %d %s, want a proving error (500)", w.Code, w.Body)
+	}
+	pt.AssertUnsatisfied(t, w.Body.Bytes(), "prove: ")
+	for _, v := range []*big.Int{in.ChangeSalt, madeUp} {
+		if strings.Contains(w.Body.String(), v.String()) {
+			t.Errorf("answer %s quotes the witness value %s", w.Body, v)
+		}
+	}
 }
 
 func keys(t *testing.T) (pkPath, vkPath string, vk groth16.VerifyingKey) {

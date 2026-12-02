@@ -6,6 +6,8 @@ All proof endpoints accept a JSON body, compile the circuit on the fly, generate
 
 All numeric values are **decimal strings** (big integers).
 
+Every request, to `/proof/*` and `/util/*` alike, must carry `Content-Type: application/json` (a `charset` parameter may follow); any other content type gets `415`. A witness that does not satisfy the circuit gets `500` with `{"error": "prove: constraint #N is not satisfied"}`: the number of the failing constraint, never the values in it.
+
 ---
 
 ## POST /proof/privateMint

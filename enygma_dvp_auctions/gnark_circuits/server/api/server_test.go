@@ -42,8 +42,7 @@ func TestProofRejectsMalformedWitnessNumber(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest(http.MethodPost, "/proof/"+tc.route, bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
+			req := jsonRequest("/proof/"+tc.route, bytes.NewReader(body))
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 			if w.Code != http.StatusBadRequest || !bytes.Contains(w.Body.Bytes(), []byte("invalid witness number")) {
@@ -84,7 +83,7 @@ func TestProofAPIKey(t *testing.T) {
 		{"test-key", "test-key", http.StatusBadRequest},
 	} {
 		r := NewServer(&config.Config{APIKey: tc.configured})
-		req := httptest.NewRequest(http.MethodPost, "/proof/auctionRevert", strings.NewReader("{}"))
+		req := jsonRequest("/proof/auctionRevert", strings.NewReader("{}"))
 		req.Header.Set("X-Gnark-Key", tc.supplied)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -105,7 +104,7 @@ func TestProofCapsRequestBody(t *testing.T) {
 		{"trailing_data", "{}" + padding},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/proof/auctionRevert", strings.NewReader(tc.body))
+			req := jsonRequest("/proof/auctionRevert", strings.NewReader(tc.body))
 			req.ContentLength = -1 // The limit also applies without a declared length.
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
@@ -127,7 +126,7 @@ func TestConfiguredProofSlotLimit(t *testing.T) {
 
 	held := make(chan int, 1)
 	go func() {
-		req := httptest.NewRequest(http.MethodPost, "/proof/auctionRevert", body)
+		req := jsonRequest("/proof/auctionRevert", body)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		held <- w.Code
@@ -149,7 +148,7 @@ func TestConfiguredProofSlotLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/proof/auctionRevert", strings.NewReader("{")).WithContext(ctx))
+	r.ServeHTTP(w, jsonRequest("/proof/auctionRevert", strings.NewReader("{")).WithContext(ctx))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("while the only slot is occupied, got %d, want 503", w.Code)
 	}
@@ -169,8 +168,16 @@ func TestConfiguredProofSlotLimit(t *testing.T) {
 	next, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/proof/auctionRevert", strings.NewReader("{")).WithContext(next))
+	r.ServeHTTP(w, jsonRequest("/proof/auctionRevert", strings.NewReader("{")).WithContext(next))
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("after the slot is released, got %d, want 400 for invalid JSON", w.Code)
 	}
+}
+
+// jsonRequest is a POST of body to path, as the repository's prover clients
+// send it: Content-Type application/json.
+func jsonRequest(path string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, path, body)
+	req.Header.Set("Content-Type", "application/json")
+	return req
 }

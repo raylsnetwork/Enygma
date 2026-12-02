@@ -31,7 +31,11 @@ import (
 // The DvP integration suite peaked at 2702 bytes on /proof/payment2in.
 const maxRequestBodyBytes = 64 << 10
 
+// NewServer wires the proof and Merkle utility routes behind the API key and
+// JSON Content-Type checks, with gnark's logger off so that a failed proof
+// logs no witness value.
 func NewServer(cfg *config.Config) *gin.Engine {
+	proverhttp.SilenceGnarkLog()
 	r := gin.Default()
 	limitBody := func(c *gin.Context) {
 		if err := proverhttp.BufferBody(c.Writer, c.Request, maxRequestBodyBytes); err != nil {
@@ -53,6 +57,14 @@ func NewServer(cfg *config.Config) *gin.Engine {
 			}
 		})
 	}
+
+	// Every route takes JSON only: a page on another site can send a text/plain
+	// or form POST to this loopback port without a preflight, and is refused.
+	r.Use(func(c *gin.Context) {
+		if !proverhttp.RequireJSON(c.Writer, c.Request) {
+			c.Abort()
+		}
+	})
 
 	slots := proofslots.New()
 	limitProofs := func(c *gin.Context) {

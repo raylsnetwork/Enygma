@@ -17,6 +17,7 @@ import (
 
 	"enygma_dvp/gnark_circuits/templates"
 
+	"enygma_gnark_shared/proverhttp"
 	"enygma_gnark_shared/witnessinput"
 )
 
@@ -60,19 +61,19 @@ func NewHandler(pkPath, vkPath string) gin.HandlerFunc {
 
 		witnessFull, err := frontend.NewWitness(&witness, ecc.BN254.ScalarField())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("build witness: %v", err)})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "build witness: " + proverhttp.WitnessFailure})
 			return
 		}
 
 		proof, err := groth16.Prove(ccs, pk, witnessFull)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("prove: %v", err)})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "prove: " + proverhttp.ProveFailure(err)})
 			return
 		}
 
 		witnessPublic, err := frontend.NewWitness(&witness, ecc.BN254.ScalarField(), frontend.PublicOnly())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("build public witness: %v", err)})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "build public witness: " + proverhttp.WitnessFailure})
 			return
 		}
 		if err := groth16.Verify(proof, vk, witnessPublic); err != nil {
