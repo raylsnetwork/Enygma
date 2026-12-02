@@ -92,7 +92,7 @@ its notice or its status: those come from the party the announcement is there to
 8. **The coordinator's host.** Run the coordinator from the same reviewed release as the
    participants. Their client checks the public identity in its registration reply.
    Use a Linux host with a DNS name, ports 80 and 443, and disk space for every state of the phase.
-   Run the sample systemd unit under its own account.
+   Run the coordinator under its own account using systemd or the Docker deployment below.
    Behind a proxy of your own, give it `-trusted-proxy`. Start it with `-sign-key <the key file>`,
    and with `-deny-file <path>`, a file
    that is there (empty will do): a network can then be denied with a reload, which re-reads only
@@ -144,12 +144,19 @@ docker run --rm --network none --entrypoint /usr/local/bin/rayls-ceremony "$IMAG
 Compare the reported commit, coordinator URL, signing key and opening digest with the
 announcement. The temporary build context contains only the public release asset.
 
-**Run the signed Phase 2.** This example uses a Linux Docker Engine with direct public
-ports 80 and 443, open admission and a 60-minute turn. Set `HOST` to the announced DNS
+For a rehearsal before a release exists, run `make ceremony-dist` in the clean checkout
+with the rehearsal's `CEREMONY_URL` and public `CEREMONY_SIGN_KEY` in the environment.
+Use `$SRC/enygma_ceremony/dist` as the build context in the same Docker build command
+and give the local image a rehearsal tag.
+
+**Run the signed Phase 2.** This example uses rootful Docker Engine on Linux with direct
+public ports 80 and 443, open admission and a 60-minute turn. The container runs as the
+unprivileged host ceremony account. Set `HOST` to the announced DNS
 hostname, `CLOSE` to the announced UTC close, and `ROUND` to the announced drand round.
 Use a dedicated `/srv/ceremony` containing `ceremony.srs`, `ceremony.srs.json`, `r1cs/`,
-`p2/` and `sign.key`. The host's `ceremony` account must be able to read these inputs,
-own the mode-0600 signing key and write the phase and ACME cache directories. Keep backups
+`p2/` and `sign.key`. The host's `ceremony` account must be able to create `acme-cache/`
+and `deny.txt` there, read the inputs, own the mode-0600 signing key and write the phase
+and ACME cache directories. Keep backups
 outside this directory. Run one coordinator per phase directory on a local Linux filesystem.
 
 ```bash
@@ -173,16 +180,19 @@ docker run -d --name enygma-coordinator --restart=on-failure --stop-timeout 4200
 
 For GitHub admission use `-auth github -github-client-id "$APP_ID"
 -github-client-secret-file /srv/ceremony/github.secret` with a private, host-mounted secret
-readable by the ceremony account. On a host using Docker user-namespace remapping, give
-the mapped UID and GID the same access to the bind mounts.
+readable by the ceremony account. If the daemon remaps UIDs and GIDs, grant the mapped
+host IDs access to the bind mounts. For any other port-forwarding setup, confirm that
+the coordinator sees participants' distinct client addresses for its queue limits.
 
 Follow startup with `docker logs -f enygma-coordinator`. The service starts answering
 at `https://$HOST/v1/status` after it recomputes the opening. Reload an updated
 `deny.txt` with `docker kill --signal=HUP enygma-coordinator`. Let the announced schedule
 close production. For a maintenance stop, `docker stop enygma-coordinator` signals the
 process directly and allows it to drain the active turn. Adjust the 4,200-second grace
-period if your announced turn or storage needs more time. A successful scheduled close
-leaves the container stopped and the full phase on the host for verification and sealing.
+period if your announced turn or storage needs more time. After maintenance or a host
+reboot, resume an open phase with `docker start enygma-coordinator` using the original
+data and key. A successful scheduled close leaves the container stopped and the full
+phase on the host for verification and sealing.
 
 ## During a phase
 
