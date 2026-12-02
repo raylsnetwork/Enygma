@@ -298,10 +298,10 @@ type sealInput struct {
 // SRS is the SRS a Phase 2 starts from: its file, and the sha256 announced
 // for it, which the file must have (audit H1). Any file decodes as an SRS,
 // including one made from a τ, α and β someone kept, and the keys take α
-// and β from it, so a Phase 2 is only as sound as the Phase 1 its SRS is
-// the seal of: the announced sha256 is the one independent resealers of
-// that Phase 1 got. A rehearsal's SRS, sealed with a beacon not from drand,
-// is taken only when Rehearsal says so.
+// and β from it, so a Phase 2 is only as sound as the powers its SRS holds:
+// the announced sha256 is the one independent importers of Hermez's powers
+// of tau got (ADR 0010). A rehearsal's SRS, any other, is taken only when
+// Rehearsal says so.
 type SRS struct {
 	Path      string
 	SHA256    [32]byte
@@ -312,27 +312,31 @@ type SRS struct {
 // at srs.Path. It holds no randomness, so a verifier recomputes it rather
 // than trusting a file. gnark evaluates a circuit's constraints one by one,
 // so the circuits are started in parallel.
-func start(ceremony string, srsIn SRS, circuits []Circuit) (*phase2State, []sealInput, Provenance, error) {
+func start(ceremony string, srsIn SRS, circuits []Circuit) (*phase2State, []sealInput, Origin, error) {
 	if err := checkName("ceremony", ceremony); err != nil {
-		return nil, nil, Provenance{}, err
+		return nil, nil, Origin{}, err
 	}
 	if len(circuits) == 0 {
-		return nil, nil, Provenance{}, errors.New("no circuits")
+		return nil, nil, Origin{}, errors.New("no circuits")
 	}
 	for _, c := range circuits {
 		if err := checkName("circuit", c.Name); err != nil {
-			return nil, nil, Provenance{}, err
+			return nil, nil, Origin{}, err
 		}
 	}
 	srs, srsHash, err := readSRS(srsIn.Path)
 	if err != nil {
-		return nil, nil, Provenance{}, err
+		return nil, nil, Origin{}, err
 	}
 	if srsHash != srsIn.SHA256 {
-		return nil, nil, Provenance{}, fmt.Errorf("%w: %s has sha256 %x, and the SRS announced %x", ErrSRS, srsIn.Path, srsHash, srsIn.SHA256)
+		return nil, nil, Origin{}, fmt.Errorf("%w: %s has sha256 %x, and the SRS announced %x", ErrSRS, srsIn.Path, srsHash, srsIn.SHA256)
 	}
-	if srs.prov.Beacon.DrandRound == 0 && !srsIn.Rehearsal {
-		return nil, nil, Provenance{}, fmt.Errorf("%w: %s was sealed with a beacon not from drand, so it is a rehearsal's", ErrSRS, srsIn.Path)
+	if srs.origin.Rehearsal() && !srsIn.Rehearsal {
+		why := "was imported from a powers of tau other than Hermez's"
+		if srs.origin.Phase1 != nil {
+			why = "was sealed from a Phase 1 of the ceremony's own, not imported from Hermez's powers of tau"
+		}
+		return nil, nil, Origin{}, fmt.Errorf("%w: %s %s, so it is a rehearsal's", ErrSRS, srsIn.Path, why)
 	}
 	s := &phase2State{ceremony: ceremony, srs: srsHash, circuits: make([]phase2Circuit, len(circuits))}
 	seal := make([]sealInput, len(circuits))
@@ -366,9 +370,9 @@ func start(ceremony string, srsIn SRS, circuits []Circuit) (*phase2State, []seal
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
-		return nil, nil, Provenance{}, err
+		return nil, nil, Origin{}, err
 	}
-	return s, seal, srs.prov, nil
+	return s, seal, srs.origin, nil
 }
 
 // readR1CS reads a compiled constraint system and returns it with the
@@ -424,7 +428,7 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 			}
 		}
 	}
-	prev, seal, phase1, err := start(ceremony, srs, circuits)
+	prev, seal, origin, err := start(ceremony, srs, circuits)
 	if err != nil {
 		return Sealed{}, err
 	}
@@ -461,7 +465,7 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 		}
 		return err
 	}
-	sealed := Sealed{Phase1: phase1}
+	sealed := Sealed{Origin: origin}
 	for i := range prev.circuits {
 		c := &prev.circuits[i]
 		pk, vk := c.mpc.Seal(seal[i].commons, &seal[i].evals, beacon)
@@ -513,10 +517,10 @@ func SealPhase2(keysDir, ceremony string, srs SRS, circuits []Circuit, beacon []
 	return sealed, nil
 }
 
-// Sealed is what SealPhase2 sealed: what the SRS says it was sealed from,
-// and each circuit's files, in the circuits' order.
+// Sealed is what SealPhase2 sealed: where the SRS says its powers come
+// from, and each circuit's files, in the circuits' order.
 type Sealed struct {
-	Phase1 Provenance
+	Origin Origin
 	Keys   []SealedKeys
 }
 

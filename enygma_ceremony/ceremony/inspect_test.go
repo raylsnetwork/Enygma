@@ -37,7 +37,7 @@ func TestInspectOfAFileCutShort(t *testing.T) {
 		if err := os.WriteFile(short, data[:len(data)/2], 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if info, err := Inspect(short); err == nil || info.Kind != 0 || info.Ceremony != "" || info.Phase1 != nil {
+		if info, err := Inspect(short); err == nil || info.Kind != 0 || info.Ceremony != "" || info.Origin.Phase1 != nil {
 			t.Fatalf("%s cut short: %+v, %v; want nothing, and an error", c.what, info, err)
 		}
 	}

@@ -34,10 +34,10 @@ participant
 anyone
   verify      [(-url URL | -static URL) [-sync] | -entries] -dir DIR [-head SHA256] [-mine SHA256,...]
               [-key KEY [-drand N] [-accepted FILE] [-evidence FILE]] [-size N | -ceremony NAME]
-              [-srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256 -phase1-drand R -phase1-close-at TIME) -r1cs DIR]
+              [-srs SRS (-srs-sha256 SHA256 | -ptau FILE) -r1cs DIR]
                                           check a phase's transcript: downloaded into DIR, or DIR as it is
-  verify-keys -ceremony NAME -srs SRS -r1cs DIR -keys DIR -phase1-seal-sha256 SHA256 -phase2-seal-sha256 SHA256
-                                          check installed keys against independently approved seals
+  verify-keys -ceremony NAME -srs SRS -r1cs DIR -keys DIR -srs-record-sha256 SHA256 -phase2-seal-sha256 SHA256
+                                          check installed keys against independently approved records
   check-evidence -key KEY FILE            check evidence verify found (EQUIVOCATION, LEFT OUT) with the key
   check       -prev STATE -next STATE     verify one contribution
   info        STATE                       describe a state file
@@ -47,7 +47,8 @@ coordinator
   coordinate  -dir DIR [-listen ADDR | -acme-domain HOST] …
                                           run a phase from DIR/state-0 for anyone with its address
                                           (rayls-ceremony coordinate -h)
-  phase1-new  -size N -out STATE          start Phase 1 for circuits of up to N constraints
+  srs-import  -ptau FILE -out SRS         import the SRS from Hermez's powers of tau, and write its record
+  phase1-new  -size N -out STATE          a rehearsal's own Phase 1, for circuits of up to N constraints
   phase2-new  -ceremony NAME -srs SRS -srs-sha256 SHA256 -r1cs DIR [-circuits A,B] -out STATE
                                           start Phase 2 for DIR's circuits (keys.json, or -circuits),
                                           from the SRS announced
@@ -60,7 +61,7 @@ coordinator
   phase1-seal -head SHA256 -include SHA256,... -transcript DIR [-key KEY] BEACON -out SRS
                                           replay Phase 1 up to the announced head, apply the beacon,
                                           write the SRS and its record
-  phase2-seal -ceremony NAME -srs SRS (-srs-sha256 SHA256 | -phase1 DIR -phase1-head SHA256 -phase1-drand R -phase1-close-at TIME)
+  phase2-seal -ceremony NAME -srs SRS (-srs-sha256 SHA256 | -ptau FILE)
               -r1cs DIR [-circuits A,B] -head SHA256 -include SHA256,... -transcript DIR [-key KEY] BEACON -keys DIR
                                           replay Phase 2 up to the announced head, apply the beacon,
                                           write the keys and their record
@@ -68,11 +69,12 @@ coordinator
   BEACON is -drand ROUND -close-at TIME (the round announced, out after the close and the last
   contribution).
   An SRS is given with the sha256 announced for it (-srs-sha256), or, to verify and phase2-seal,
-  with the Phase 1 transcript it is the seal of (-phase1) and that Phase 1's announced head, round
-  and close (-phase1-head, -phase1-drand, -phase1-close-at): the transcript is resealed.
-  -rehearsal, for tests and rehearsals only, takes what only a rehearsal may: an SRS or a beacon
-  nothing checks (-unverified-beacon HEX), a seal with no -include or of contributions given as
-  files (STATE...), a Phase 2 served with its start unchecked, a phase closing with no drand round.
+  with the powers of tau it was imported from (-ptau): the file is imported again, and must give
+  the same SRS.
+  -rehearsal, for tests and rehearsals only, takes what only a rehearsal may: an SRS imported from
+  a powers of tau not Hermez's, or sealed from a Phase 1 of its own, a beacon nothing checks
+  (-unverified-beacon HEX), a seal with no -include or of contributions given as files (STATE...),
+  a Phase 2 served with its start unchecked, a phase closing with no drand round.
 `
 
 // defaultURL is the coordinator this program joins when run with no
@@ -116,6 +118,7 @@ var commands = map[string]command{
 	"phase1-new":     phase1New,
 	"check":          check,
 	"phase1-seal":    phase1Seal,
+	"srs-import":     srsImport,
 	"phase2-new":     phase2New,
 	"phase2-seal":    phase2Seal,
 	"info":           info,
@@ -173,7 +176,7 @@ func provenance(i ceremony.Info) string {
 		fmt.Fprintf(&b, "  on the SRS of sha256 %x\n", i.SRS)
 		b.WriteString(ceremony.Circuits(i, 0))
 	case ceremony.KindSRS:
-		fmt.Fprintf(&b, "  %s\n", sealedFrom(*i.Phase1))
+		fmt.Fprintf(&b, "  %s\n", originOf(i.Origin))
 	}
 	return b.String()
 }
@@ -454,7 +457,46 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n  %s\n  sha256 %x: announce it, for every Phase 2 to start from\n  and its record to %s.json\n",
-			describe(r.Info), *out, sealedFrom(*r.Phase1), r.Hash, *out)
+			describe(r.Info), *out, originOf(r.Origin), r.Hash, *out)
+		return nil
+	}
+}
+
+// srsImport writes the SRS every Phase 2 starts from, imported from a
+// public powers of tau (ADR 0010), and its record beside it (<out>.json).
+func srsImport(fs *flag.FlagSet) func([]string, io.Writer) error {
+	hermez := ceremony.Hermez()
+	ptau := fs.String("ptau", "", "the powers of tau to import: Hermez's powersOfTau28_hez_final_18.ptau, of sha256 "+hex.EncodeToString(hermez.SHA256[:]))
+	out := fs.String("out", "", "where to write the SRS (must not exist; the record goes to <out>.json)")
+	rehearsal := fs.Bool("rehearsal", false, "a rehearsal: import a powers of tau not Hermez's; the SRS is fit for a rehearsal only")
+	return func(args []string, w io.Writer) error {
+		if *ptau == "" || *out == "" || len(args) != 0 {
+			return fmt.Errorf("%w: srs-import takes -ptau and -out (a rehearsal, -rehearsal: a powers of tau not Hermez's)", errUsage)
+		}
+		if err := mustBeNew(*out, *out+".json"); err != nil {
+			return err
+		}
+		if err := outputDir(filepath.Dir(*out)); err != nil {
+			return err
+		}
+		r, err := ceremony.ImportPTAU(*out, *ptau, *rehearsal)
+		if err != nil {
+			return err
+		}
+		if err := durable.SyncDir(filepath.Dir(*out)); err != nil { // the SRS's name, as well as its bytes
+			return fmt.Errorf("the SRS is in place, but: %w (remove it before importing again)", err)
+		}
+		// The record, like the SRS, is the same on every import of a file
+		// by one build (sealed_by names it): a rehearsal's whenever the file
+		// is not Hermez's.
+		record := sealRecord{Kind: "srs", SRS: hex.EncodeToString(r.Hash[:]), Import: importOf(*r.Origin.Import), Rehearsal: r.Origin.Rehearsal()}
+		if err := writeRecord(*out+".json", record); errors.Is(err, errRecordUnsynced) {
+			return fmt.Errorf("%w (remove the import's outputs before importing again)", err)
+		} else if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "Wrote %s to %s\n  %s\n  sha256 %x: announce it, for every Phase 2 to start from\n  and its record to %s.json\n",
+			describe(r.Info), *out, originOf(r.Origin), r.Hash, *out)
 		return nil
 	}
 }
@@ -502,18 +544,16 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	chain := chainFlags(fs, srsIn.rehearsal)
-	srsIn.unsigned = chain.unsigned
-	srsIn.keyIn = chain.keyIn // -phase1's reseal checks Phase 1's signatures with -key, as the seal does Phase 2's
 	beacon := beaconFlags(fs, srsIn.rehearsal)
 	keys := fs.String("keys", "", "a new directory to write the keys into, at their manifest paths or as <Name>PK.key and <Name>VK.key, "+
 		"with their record: they appear in it together")
 	return func(args []string, w io.Writer) (err error) {
 		if *name == "" || !srsIn.given() || *r1cs == "" || *keys == "" {
-			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 (or -phase1 with -phase1-head, -phase1-drand and -phase1-close-at), -r1cs, "+
+			return fmt.Errorf("%w: phase2-seal takes -ceremony, -srs with -srs-sha256 (or -ptau), -r1cs, "+
 				"-transcript, -head, -include, the beacon (-drand with -close-at) and -keys (a rehearsal, -rehearsal: the contributions as files, no -include, "+
 				"-unverified-beacon)", errUsage)
 		}
-		if err := emptyGiven(fs, "head", "include", "srs-sha256", "phase1-head", "close-at", "phase1-close-at"); err != nil {
+		if err := emptyGiven(fs, "head", "include", "srs-sha256", "ptau", "close-at"); err != nil {
 			return err
 		}
 		if err := beacon.usage(); err != nil {
@@ -522,7 +562,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err := srsIn.checkFlags(fs); err != nil {
 			return err
 		}
-		// Before -phase1's reseal of Phase 1, which can take hours.
+		// Before -ptau's import, and the replay.
 		if _, _, _, err := chain.usage(args); err != nil {
 			return err
 		}
@@ -530,7 +570,7 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil {
 			return err
 		}
-		// Every output, before the SRS (-phase1 reseals Phase 1) and the
+		// Every output, before the SRS (-ptau imports it again) and the
 		// replay (audit I8): -keys a new directory, and no two outputs
 		// landing on one another.
 		if err := keysCollide(circuits); err != nil {
@@ -542,11 +582,11 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err := mustBeNew(keysPath); err != nil {
 			return fmt.Errorf("-keys is a new directory, which the keys and their record appear in together: %w", err)
 		}
-		// Before reading the SRS, which with -phase1 reseals Phase 1, and
-		// the replay; the SRS is checked before the chain or the beacon, so
-		// a wrong one is refused before either is fetched. The chain's own
+		// Before reading the SRS, which -ptau imports again, and the
+		// replay; the SRS is checked before the chain or the beacon, so a
+		// wrong one is refused before either is fetched. The chain's own
 		// checks (its signatures, -include among its files) come after the
-		// SRS, and so after a -phase1 reseal; its flags were checked above.
+		// SRS; its flags were checked above.
 		parent := filepath.Dir(keysPath)
 		if err := outputDir(parent); err != nil {
 			return err
@@ -601,14 +641,19 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if sealErr != nil && len(sealed.Keys) != len(circuits) {
 			return discarded(sealErr)
 		}
-		phase1 := sealed.Phase1
-		// The SRS's sha256 and provenance are those of the bytes the seal
-		// read: it refuses any file but the one pinned.
+		// The SRS's sha256 and origin are those of the bytes the seal read:
+		// it refuses any file but the one pinned.
 		record := sealRecord{Kind: "keys", Ceremony: *name, Head: c.head, Contributions: len(c.paths), Beacon: rec, Included: c.included(), Rehearsal: *srsIn.rehearsal,
-			SRS: hex.EncodeToString(srs.SHA256[:]), Phase1: &phase1Record{
+			SRS: hex.EncodeToString(srs.SHA256[:])}
+		if phase1 := sealed.Origin.Phase1; phase1 != nil {
+			record.Phase1 = &phase1Record{
 				Head: hex.EncodeToString(phase1.Head[:]), Contributions: phase1.Contributions,
 				DrandRound: phase1.Beacon.DrandRound, CloseAt: phase1.Beacon.CloseAt, Unverified: phase1.Beacon.DrandRound == 0,
-			}}
+			}
+		}
+		if imported := sealed.Origin.Import; imported != nil {
+			record.Import = importOf(*imported)
+		}
 		// The record is made from what the seal read and wrote, in hand,
 		// not from reading the keys back after they are in place (audit I8).
 		for i, ci := range circuits {
@@ -679,6 +724,9 @@ func describe(i ceremony.Info) string {
 	case ceremony.KindPhase2:
 		return fmt.Sprintf("%s Phase 2 (%s), after %d contributions", i.Ceremony, strings.Join(i.Circuits, ", "), i.Index)
 	case ceremony.KindSRS:
+		if i.Origin.Import != nil {
+			return fmt.Sprintf("the SRS for circuits of up to %d constraints, imported", i.N)
+		}
 		return fmt.Sprintf("the SRS for circuits of up to %d constraints, sealed from %d contributions", i.N, i.Index)
 	}
 	return i.Kind.String()

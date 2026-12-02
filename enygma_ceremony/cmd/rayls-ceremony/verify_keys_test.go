@@ -14,17 +14,42 @@ import (
 func TestVerifyProductionKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(dir string, phase1, phase2 *sealRecord) error
+		change func(dir string, imported, phase2 *sealRecord) error
 		want   string
 	}{
 		{name: "approved"},
 		{
-			name: "rehearsal phase 1",
-			change: func(_ string, phase1, _ *sealRecord) error {
-				phase1.Beacon.Unverified = true
+			name: "an SRS imported from another file",
+			change: func(_ string, imported, phase2 *sealRecord) error {
+				imported.Import.SHA256 = strings.Repeat("42", 32)
+				phase2.Import.SHA256 = imported.Import.SHA256
 				return nil
 			},
-			want: "verified drand round",
+			want: "not the record of an SRS imported from Hermez's powers of tau",
+		},
+		{
+			name: "an SRS sealed from a Phase 1",
+			change: func(_ string, imported, _ *sealRecord) error {
+				imported.Import, imported.Head, imported.Contributions, imported.Beacon = nil, strings.Repeat("ab", 32), 1, beaconRecord{DrandRound: 12}
+				return nil
+			},
+			want: "not the record of an SRS imported from Hermez's powers of tau",
+		},
+		{
+			name: "a keys record for the SRS's",
+			change: func(_ string, imported, _ *sealRecord) error {
+				imported.Kind = "keys"
+				return nil
+			},
+			want: `of kind "keys", not "srs"`,
+		},
+		{
+			name: "an import made with -rehearsal",
+			change: func(_ string, imported, _ *sealRecord) error {
+				imported.Rehearsal = true
+				return nil
+			},
+			want: "a rehearsal's seal",
 		},
 		{
 			name: "rehearsal phase 2",
@@ -44,14 +69,14 @@ func TestVerifyProductionKeys(t *testing.T) {
 		},
 		{
 			name: "a seal naming no contributor lined up",
-			change: func(_ string, phase1, _ *sealRecord) error {
-				phase1.Included = nil
+			change: func(_ string, _, phase2 *sealRecord) error {
+				phase2.Included = nil
 				return nil
 			},
 			want: "names no contributor lined up",
 		},
 		{
-			name: "wrong phase 1",
+			name: "wrong SRS",
 			change: func(_ string, _, phase2 *sealRecord) error {
 				phase2.SRS = strings.Repeat("42", 32)
 				return nil
@@ -59,36 +84,20 @@ func TestVerifyProductionKeys(t *testing.T) {
 			want: "different SRS",
 		},
 		{
-			name: "SRS naming another Phase 1",
+			name: "SRS naming another import",
 			change: func(_ string, _, phase2 *sealRecord) error {
-				phase2.Phase1.Head = strings.Repeat("42", 32)
+				phase2.Import.BLAKE2b = strings.Repeat("42", 64)
 				return nil
 			},
-			want: "names another Phase 1",
+			want: "names another import",
 		},
 		{
-			name: "Phase 2 naming no Phase 1",
+			name: "Phase 2 naming no import",
 			change: func(_ string, _, phase2 *sealRecord) error {
-				phase2.Phase1 = nil
+				phase2.Import = nil
 				return nil
 			},
-			want: "names another Phase 1",
-		},
-		{
-			name: "SRS naming another Phase 1's count",
-			change: func(_ string, _, phase2 *sealRecord) error {
-				phase2.Phase1.Contributions = 2
-				return nil
-			},
-			want: "names another Phase 1",
-		},
-		{
-			name: "SRS naming another Phase 1's round",
-			change: func(_ string, _, phase2 *sealRecord) error {
-				phase2.Phase1.DrandRound = 13
-				return nil
-			},
-			want: "names another Phase 1",
+			want: "names another import",
 		},
 		{
 			name: "wrong protocol",
@@ -146,7 +155,7 @@ func TestVerifyProductionKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			srs := filepath.Join(dir, "phase1.srs")
+			srs := filepath.Join(dir, "imported.srs")
 			r1cs := filepath.Join(dir, "r1cs")
 			keys := filepath.Join(dir, "keys")
 			for _, path := range []string{r1cs, keys} {
@@ -161,13 +170,13 @@ func TestVerifyProductionKeys(t *testing.T) {
 				}
 				return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 			}
-			srsHash := write(srs, "sealed SRS")
+			srsHash := write(srs, "imported SRS")
 			write(filepath.Join(r1cs, ceremony.ManifestFile), `{"Cubic":{"pk":"Cubic.pk","vk":"Cubic.vk"}}`)
 			head := strings.Repeat("ab", 32)
-			phase1 := sealRecord{Kind: "srs", Head: head, SRS: srsHash, Contributions: 1, Beacon: beaconRecord{DrandRound: 12}, Included: []string{head}}
+			imported := sealRecord{Kind: "srs", SRS: srsHash, Import: importOf(ceremony.Hermez())}
 			phase2 := sealRecord{
 				Kind: "keys", Ceremony: "example", SRS: srsHash, Contributions: 1, Beacon: beaconRecord{DrandRound: 14}, Included: []string{head},
-				Phase1: &phase1Record{Head: head, Contributions: 1, DrandRound: 12},
+				Import: importOf(ceremony.Hermez()),
 				Circuits: []circuitRecord{{
 					Name: "Cubic", R1CS: write(filepath.Join(r1cs, "Cubic.r1cs"), "compiled circuit"),
 					PK: "Cubic.pk", PKHash: write(filepath.Join(keys, "Cubic.pk"), "sealed proving key"),
@@ -175,7 +184,7 @@ func TestVerifyProductionKeys(t *testing.T) {
 				}},
 			}
 			if tc.change != nil {
-				if err := tc.change(dir, &phase1, &phase2); err != nil {
+				if err := tc.change(dir, &imported, &phase2); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -186,15 +195,15 @@ func TestVerifyProductionKeys(t *testing.T) {
 				}
 				return fmt.Sprintf("%x", sha256.Sum256(readFile(t, path)))
 			}
-			phase1Pin := seal(srs+".json", phase1)
+			srsPin := seal(srs+".json", imported)
 			phase2Pin := seal(filepath.Join(keys, phase2SealFile), phase2)
 			if tc.name == "unapproved seal digest" {
 				phase2Pin = strings.Repeat("42", 32)
 			}
 			code, out, errOut := runCommand("verify-keys", "-ceremony", "example", "-srs", srs,
-				"-r1cs", r1cs, "-keys", keys, "-phase1-seal-sha256", phase1Pin, "-phase2-seal-sha256", phase2Pin)
+				"-r1cs", r1cs, "-keys", keys, "-srs-record-sha256", srsPin, "-phase2-seal-sha256", phase2Pin)
 			if tc.want == "" {
-				if code != 0 || !strings.Contains(out, "against both approved ceremony seals") {
+				if code != 0 || !strings.Contains(out, "against the approved SRS and Phase 2 records") {
 					t.Fatalf("verify-keys returned %d: %s%s", code, out, errOut)
 				}
 			} else if code != 1 || !strings.Contains(errOut, tc.want) {

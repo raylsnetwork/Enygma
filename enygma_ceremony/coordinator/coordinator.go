@@ -199,10 +199,11 @@ type Config struct {
 	// the program (https only); the page links to it. The coordinator
 	// itself serves no participant code.
 	ReleaseURL string
-	// Phase1 is, for a Phase 2, what the SRS it starts from was sealed from,
-	// as that SRS says (ceremony.Provenance); the page shows it beside the
-	// SRS's sha256 for participants to compare with the announcement.
-	Phase1 *ceremony.Provenance
+	// Origin is, for a Phase 2, where the SRS it starts from has its powers,
+	// as that SRS says: a Phase 1 sealed, or a powers of tau imported (ADR
+	// 0010). The page shows it beside the SRS's sha256 for participants to
+	// compare with the announcement.
+	Origin ceremony.Origin
 	// Log receives what happens: turns given, lost and taken.
 	Log *log.Logger
 
@@ -283,6 +284,7 @@ type Status struct {
 	R1CS          []string `json:"r1cs_sha256,omitzero"` // Phase 2: each circuit's constraint system's sha256, in order
 	SRS           string   `json:"srs_sha256,omitzero"`  // Phase 2: the SRS it starts from (audit H1)
 	Phase1        *Phase1  `json:"phase1,omitzero"`      // Phase 2: what that SRS says it was sealed from
+	Import        *Import  `json:"import,omitzero"`      // Phase 2: what that SRS says it was imported from (ADR 0010)
 	Auth          Auth     `json:"auth"`
 	Contributions int      `json:"contributions"`
 	Latest        string   `json:"latest"`
@@ -2887,6 +2889,15 @@ type Phase1 struct {
 	CloseAt       time.Time `json:"close_at,omitzero"`
 }
 
+// Import is the powers of tau a Phase 2's SRS says it was imported from
+// (Status.Import), and whether that is Hermez's file, the one pinned.
+type Import struct {
+	SHA256        string `json:"ptau_sha256"`
+	BLAKE2b       string `json:"ptau_blake2b"`
+	Contributions uint32 `json:"contributions"`
+	Hermez        bool   `json:"hermez,omitzero"`
+}
+
 // handleStatus answers with the phase at a glance.
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	s.reply(w, s.status())
@@ -2926,8 +2937,11 @@ func (s *Server) status() Status {
 		for _, h := range s.start.R1CS {
 			st.R1CS = append(st.R1CS, hex.EncodeToString(h[:]))
 		}
-		if p := s.cfg.Phase1; p != nil {
+		if p := s.cfg.Origin.Phase1; p != nil {
 			st.Phase1 = &Phase1{Head: hex.EncodeToString(p.Head[:]), Contributions: p.Contributions, DrandRound: p.Beacon.DrandRound, CloseAt: p.Beacon.CloseAt}
+		}
+		if i := s.cfg.Origin.Import; i != nil {
+			st.Import = &Import{SHA256: hex.EncodeToString(i.SHA256[:]), BLAKE2b: hex.EncodeToString(i.BLAKE2b[:]), Contributions: i.Contributions, Hermez: *i == ceremony.Hermez()}
 		}
 	}
 	if s.turn != nil {

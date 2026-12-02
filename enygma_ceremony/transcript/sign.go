@@ -402,7 +402,7 @@ func (p Proof) Check(key ed25519.PublicKey) (string, error) {
 var errUnverifiedOmission = errors.New("the signed records alone cannot establish an omission. " + checkAtHead)
 
 const checkAtHead = "Save records[0] as an acceptance file. Replay an independent copy with rayls-ceremony verify -dir DIR -head HEAD -key KEY -drand ROUND -accepted FILE, using the announced head, key and round. " +
-	"For Phase 1 add -size N. For Phase 2 add -ceremony NAME -srs SRS -srs-sha256 DIGEST -r1cs DIR, with the independently resealed Phase 1 digest and the announced circuits. Add -circuits NAMES if the circuit directory has no keys.json."
+	"For Phase 1 add -size N. For Phase 2 add -ceremony NAME -srs SRS -srs-sha256 DIGEST -r1cs DIR, with the SRS's announced sha256, the one independent parties got importing the powers of tau (or -ptau FILE in its place, to import it again), and the announced circuits. Add -circuits NAMES if the circuit directory has no keys.json."
 
 // MaxProof is the most of a Proof's JSON ReadProof reads.
 const MaxProof = 1 << 20

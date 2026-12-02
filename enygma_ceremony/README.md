@@ -15,13 +15,14 @@ Independence comes from people independent of the organizers who review that com
 it, and from an announcement, somewhere the repository's admins cannot edit, of the commit and
 each program's sha256, which participants compare before running (below).
 
-- **Phase 1** (the powers of τ) runs once and serves every circuit of every protocol, up to its
-  domain size.
-- **Phase 2** runs once per protocol, for all of that protocol's circuits at once, from the SRS
-  Phase 1 was sealed to. "One contributor in each phase" means one in *that* Phase 1 and one in the
-  protocol's Phase 2: a Phase 2 started from any other SRS is only as sound as whoever made it,
-  however many contribute to it. So every Phase 2 command takes the SRS's announced sha256
-  (`-srs-sha256`), and the SRS says which Phase 1 it seals.
+- **Phase 1** (the powers of τ) is not run here: the SRS is imported from Hermez's public powers of
+  tau, 54 contributions and a beacon ([ADR 0010](../docs/adr/0010-the-srs-is-imported-from-hermezs-powers-of-tau.md)),
+  and serves every circuit of every protocol up to 2^18 constraints.
+- **Phase 2** runs once per protocol, for all of that protocol's circuits at once, from that SRS.
+  "One contributor in each phase" means one of Hermez's contributors and one in the protocol's
+  Phase 2: a Phase 2 started from any other SRS is only as sound as whoever made it, however many
+  contribute to it. So every Phase 2 command takes the SRS's announced sha256 (`-srs-sha256`), and
+  the SRS says what it was imported from.
 
 The ceremony is always open: anyone with its address can contribute, with no invitation. A
 participant runs one program, `rayls-ceremony`, from a terminal: it waits for their turn, adds the
@@ -188,9 +189,9 @@ the release to the deployed keys, the announcements, and what each check does an
    (and that records when): the release's address, its commit, each program's sha256
    (`SHA256SUMS`), the sha256 of its `COMMANDS.txt` (the release job printed it), the coordinator's
    address, the signing key's public half, the turn length, the close (in whole seconds) and its
-   drand round. Give the domain size for Phase 1. For each Phase 2 give the protocol, the circuits'
-   commit, each circuit's R1CS sha256, the SRS sha256 independently resealed from Phase 1 and the
-   Phase 2 start's sha256. Name the independent reviewers who rebuilt the commit to the published
+   drand round. Give the SRS's sha256, the one independent parties got importing Hermez's powers of
+   tau ([§ 3](#3-the-srs-once-for-every-protocol)). For each Phase 2 give the protocol, the circuits'
+   commit, each circuit's R1CS sha256 and the Phase 2 start's sha256. Name the independent reviewers who rebuilt the commit to the published
    hashes. Follow the announcement checklist in the [runbook](RUNBOOK.md#before-any-phase-opens).
 4. Start the coordinator. Ports below 1024 need the right to bind them: as an ordinary user, give
    the program it once (`sudo setcap cap_net_bind_service=+ep ./rayls-ceremony-linux-amd64`), or run it
@@ -413,7 +414,33 @@ in:
   and the protocol's Phase 2), in the chain sealed. What the limits and
   GitHub sign-in guard is the queue, so that honest participants get their turn.
 
-### 3. Phase 1, once for every protocol
+### 3. The SRS, once for every protocol
+
+The ceremony runs no Phase 1 of its own: it imports Hermez's powers of tau, as snarkjs's README
+links it, `powersOfTau28_hez_final_18.ptau` (302,072,984 bytes, sha256
+`e970efa7774da80101e0ac336d083ef3339855c98112539338d706b2b89ac694`, BLAKE2b
+`7e6a9c2e5f05179ddfc923f38f917c9e6831d16922a902b0b4758b8e79c2ab8a81bb5f29952e16ee6c5067ed044d7857b5de120a90704c1d3b637fd94b95b13e`).
+
+1. Import it: `rayls-ceremony srs-import -ptau powersOfTau28_hez_final_18.ptau -out ceremony.srs`.
+   It refuses any other file (by both digests), and checks, before writing, that the file is a
+   `.ptau` of BN254, its sections whole; every point canonical, on its curve, in its subgroup and
+   not at infinity; τ⁰ each group's generator and τ¹ not; its powers of τ, α and β powers of one τ,
+   and β in G2 the β of β in G1; and those the powers its last contribution names. It writes the
+   SRS (50 MB, about 4 s), carrying the file's sha256, BLAKE2b and count of contributions, and its
+   record, `ceremony.srs.json`. Anyone importing the file gets the same SRS, byte for byte: sha256
+   `982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9`.
+2. Announce the SRS's sha256, and have at least one party independent of you check the file
+   before any Phase 2 opens: its sha256 and BLAKE2b, `snarkjs powersoftau verify` on it (every
+   contribution's proof, and the beacon), and `srs-import` of it, publishing the SRS's sha256
+   they got. A Phase 2 is only as sound as the SRS it starts from: its keys take α and β from it,
+   so whoever knew those could forge proofs however many contributed to the Phase 2. Any file
+   decodes as an SRS, including one made from secrets someone kept; the independent import is
+   what makes the announced sha256 Hermez's.
+
+#### A Phase 1 of your own, for rehearsals
+
+A rehearsal can still run a Phase 1 and seal it. A Phase 2 takes the SRS it seals only with
+`-rehearsal`, and `verify-keys` never.
 
 1. Start Phase 1: `rayls-ceremony phase1-new -size 262144 -out p1/state-0`. The domain must be a power
    of two from 2 to 2^28 (the largest BN254's FFT supports), and at least the largest circuit's
@@ -691,20 +718,20 @@ in:
      one of them. Without a `keys.json`, name them with `-circuits A,B,…`. Every command that takes
      `-r1cs` prints each circuit with its sha256.
 2. Start the phase from the SRS announced: `rayls-ceremony phase2-new -ceremony <protocol> -srs
-   phase1.srs -srs-sha256 <its announced sha256> -r1cs <r1cs dir> -out p2/state-0`. It refuses
-   any other file, and an SRS sealed with `-unverified-beacon` unless `-rehearsal` says otherwise.
-   It prints what the SRS was sealed from, and the start's sha256: announce it, with the SRS's and
-   each circuit's.
+   ceremony.srs -srs-sha256 <its announced sha256> -r1cs <r1cs dir> -out p2/state-0`. It refuses
+   any other file, and any SRS but Hermez's import unless `-rehearsal` says otherwise. It prints
+   what the SRS was imported from, and the start's sha256: announce it, with the SRS's and each
+   circuit's.
 3. Serve it, with a new close time and beacon round, and the SRS and circuits so its start is
-   checked: `rayls-ceremony coordinate -dir p2 -srs phase1.srs -srs-sha256 <its announced sha256> -r1cs
+   checked: `rayls-ceremony coordinate -dir p2 -srs ceremony.srs -srs-sha256 <its announced sha256> -r1cs
    <r1cs dir> -close-at <C> -drand <R> -sign-key /srv/ceremony/sign.key …`, same address, same
-   page, the same key. The page shows the SRS's sha256 and what it was sealed
+   page, the same key. The page shows the SRS's sha256 and what it was imported
    from, and `join` prints the SRS's sha256 with each Phase 2 receipt, for participants to compare
    with the announcement.
 4. Seal it, with the head announced at the close:
 
    ```bash
-   rayls-ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <its announced sha256> \
+   rayls-ceremony phase2-seal -ceremony <protocol> -srs ceremony.srs -srs-sha256 <its announced sha256> \
        -r1cs <r1cs dir> -transcript p2 -head <head> -include <lined-up receipts> \
        -key <the announced public key> -drand <R> -close-at <the close> -keys <a new keys dir>
    ```
@@ -779,14 +806,9 @@ Anyone can check a ceremony without trusting the coordinator:
   should:
   - a Phase 1 where every Phase 1 of its size starts;
   - a Phase 2 where its SRS and circuits make it start. Give them, as `phase2-seal` takes them:
-    `-srs phase1.srs -r1cs <r1cs dir>`, with the SRS's announced sha256 (`-srs-sha256`), or with
-    Phase 1's transcript and its announced head, round and close (`-phase1 <dir> -phase1-head
-    <head> -phase1-drand <R> -phase1-close-at <close>`): `verify` then checks the SRS says it was
-    sealed up to that head with that round and close, and the transcript's closed marker, if it
-    has one, says the same; reseals Phase 1 as the SRS says (fetching its drand round again); and
-    takes the SRS only if the reseal is the same file. Any transcript reseals to the SRS sealed
-    from it, and reseals as well with another genuine round, so the announced head, round and
-    close are what tie it to the announced Phase 1.
+    `-srs ceremony.srs -r1cs <r1cs dir>`, with the SRS's announced sha256 (`-srs-sha256`), or with
+    the powers of tau it was imported from (`-ptau powersOfTau28_hez_final_18.ptau`): `verify`
+    then imports the file again, and takes the SRS only if the import is the same file.
     Without them, `verify` checks every step but ends `NOT VERIFIED`, with exit status 1.
 
   `-size <n>` (a Phase 1) or `-ceremony <protocol>` (a Phase 2) refuses a phase other than the one
@@ -807,8 +829,7 @@ Anyone can check a ceremony without trusting the coordinator:
   key announced, for a source build). For a phase explicitly announced as unsigned use
   `-unsigned`; it rejects signatures and signing rounds. An omitted or empty key on a source
   build requires an explicit choice. A rehearsal can skip signatures with `-rehearsal -key ''`.
-  A nested Phase 1 reseal inherits the outer choice; use `-phase1-key KEY` or
-  `-phase1-unsigned` when Phase 1 used a different policy. In signed mode, every entry must be signed with it, all
+  In signed mode, every entry must be signed with it, all
   for one drand round, the one announced when `-drand` gives it (else a coordinator could sign a
   fork for a round of its own), and the verdict names the key and the round. The signature names
   the phase as every state of it does (a Phase 1's size; a Phase 2's protocol, SRS and circuits),
@@ -840,17 +861,14 @@ Anyone can check a ceremony without trusting the coordinator:
   announced as larger.
 - **The keys:**
   1. Re-export the circuits at the announced commit and compare their sha256s.
-  2. Run `phase1-seal` over Phase 1's transcript with its announced head, round and close, and with
-     `-include` the published receipts of the contributors you trust, and compare the SRS's sha256
-     with the announced one.
+  2. Check Hermez's powers of tau (its sha256 and BLAKE2b, and `snarkjs powersoftau verify`),
+     import it with `srs-import`, and compare the SRS's sha256 with the announced one.
   3. Run `phase2-seal` over each Phase 2's transcript with its announced head, round and close, with
-     `-include` the receipts of the contributors you trust, and with
-     *the SRS your own `phase1-seal` wrote* (or `-phase1 <Phase 1's transcript> -phase1-head
-     <its announced head> -phase1-drand <its round> -phase1-close-at <its close>`), never a
-     downloaded SRS taken on trust: a Phase 2 resealed from the SRS it was served proves nothing
-     about Phase 1.
+     `-include` the receipts of the contributors you trust, and with *the SRS your own `srs-import`
+     wrote* (or `-ptau powersOfTau28_hez_final_18.ptau`), never a downloaded SRS taken on trust: a
+     Phase 2 resealed from the SRS it was served proves nothing about its powers.
   4. Compare the keys' sha256s with the deployed ones, and with the seal's record
-     (`ceremony-seal.json`), whose `srs_sha256` and `phase1` must be those of the announced Phase 1.
+     (`ceremony-seal.json`), whose `srs_sha256` and `import` must be those of the announced SRS.
 
   A seal recomputes each phase's start itself, so a transcript that does not chain from the real
   start fails. It seals up to the announced head and no other chain, and takes only a drand round
@@ -859,18 +877,19 @@ Anyone can check a ceremony without trusting the coordinator:
 
 ## Approving production keys and verifiers
 
-1. Record the protocol source commit, ceremony release, both announced transcript
-   heads, close times and drand rounds. Review the contributions in each phase
-   and record which independent participants confirmed their receipts. The
-   ceremony needs at least one honest contributor in each phase. A replay checks
-   the transcript's cryptography. Independence still needs review.
+1. Record the protocol source commit, ceremony release, the SRS's announced
+   sha256, and the Phase 2's announced head, close time and drand round. Review
+   the Phase 2's contributions and record which independent participants
+   confirmed their receipts. The keys need at least one honest contributor in
+   Hermez's powers of tau and one in the Phase 2. A replay checks the
+   transcript's cryptography. Independence still needs review.
 2. From the protocol release checkout, run its `export_r1cs` into an empty
-   directory. Independently replay both seals as above with the verified drand
-   rounds. Match the SRS, circuit, proving key and verifying key hashes against
-   the proposed release.
-3. Publish the approved SHA-256 digests of `phase1.srs.json` and
+   directory. Independently import the SRS and replay the Phase 2 seal as above
+   with the verified drand round. Match the SRS, circuit, proving key and
+   verifying key hashes against the proposed release.
+3. Publish the approved SHA-256 digests of `ceremony.srs.json` and
    `ceremony-seal.json` through the release approval channel. Pin them separately
-   from the installed key bundle. Publish both records, the transcripts and the
+   from the installed key bundle. Publish both records, the transcript and the
    SRS alongside the release.
 4. Check the sealed key directory with `verify-keys` before deploying from it, and then, before
    using a production key bundle, its installed files, against the pins and the release's fresh
@@ -879,17 +898,17 @@ Anyone can check a ceremony without trusting the coordinator:
    ```bash
    rayls-ceremony verify-keys -ceremony "$PROTOCOL" -srs "$SRS" \
        -r1cs "$R1CS_DIR" -keys "$INSTALLED_KEY_ROOT" \
-       -phase1-seal-sha256 "$APPROVED_PHASE1_SEAL_SHA256" \
+       -srs-record-sha256 "$APPROVED_SRS_RECORD_SHA256" \
        -phase2-seal-sha256 "$APPROVED_PHASE2_SEAL_SHA256"
    ```
 
    Run it first with `-keys` the sealed directory, which holds `ceremony-seal.json` at its root,
    before anything is deployed from it, and again with the installed key root, as above. Keep
-   the Phase 1 record beside the SRS and the Phase 2 record at the key root.
-   `verify-keys` checks the pins, links the two seals by the SRS and by the Phase 1 the SRS
-   names (its head, count and round), refuses rehearsal seals (a beacon not from drand, a seal
-   made with `-rehearsal`, or one naming no contributor it found) and compares every circuit and both
-   keys at the paths in the export.
+   the SRS's record beside the SRS and the Phase 2 record at the key root.
+   `verify-keys` checks the pins, takes only an SRS imported from Hermez's powers of tau, links
+   the two records by the SRS and by the import it names (the file's sha256, BLAKE2b and count),
+   refuses rehearsal seals (a beacon not from drand, a seal made with `-rehearsal`, or one naming
+   no contributor it found) and compares every circuit and both keys at the paths in the export.
    Put only the verified files into the release. Single-party `make *-keygen`
    outputs and rehearsal keys are for development.
 5. Export verifier artifacts from those verified VKs into a clean build directory.
@@ -997,6 +1016,8 @@ On an Apple-silicon laptop:
   - a contribution takes 0.5 s and a check 0.2 to 1.4 s; states are 1.5 to 2.2 MB;
   - `phase2-new` and `phase2-seal` take about 40 s;
   - the sealed keys pass every retail prove-handler test.
+- **Importing Hermez's powers of tau** (`srs-import`, 2^18): about 4 s on a 10-core laptop, 23 s
+  of CPU, writing a 50 MB SRS; most of it is the subgroup checks and `SameRatioMany`.
 - **Phase 1 at 2^18:** states are 50 MB. A contribution takes 75 to 85 s on one core, at 280 MB.
   A check takes 46 s, at 580 MB.
 - **A full rehearsal at the real size,** one native participant and one in the browser (a path
@@ -1022,8 +1043,6 @@ On an Apple-silicon laptop:
   they download as coming from the internet, so neither macOS nor Windows warns. A binary
   downloaded with a browser and opened from the desktop does warn; signing it would take an Apple
   Developer ID and a Windows code-signing certificate.
-- **Reusing a public Powers of Tau** (such as the Perpetual Powers of Tau) for Phase 1, instead of
-  running our own.
 
 ## Layout
 

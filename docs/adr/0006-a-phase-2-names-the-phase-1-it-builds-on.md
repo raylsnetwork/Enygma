@@ -1,5 +1,7 @@
 # A Phase 2 names the Phase 1 it builds on, and starts only from the SRS announced for it
 
+Superseded in part by ADR 0010: the SRS is imported from Hermez's powers of tau, not sealed from a Phase 1 of the ceremony's own, and `-ptau` replaces `-phase1`. A Phase 2 still starts only from the SRS announced for it.
+
 A protocol's keys are sound if one contributor in Phase 1 and one in that protocol's Phase 2 kept their randomness secret. The second half holds only if the Phase 2 started from the SRS that *the* Phase 1, the one whose head and drand round were announced, seals to. gnark's keys take α, β and the public-input points from the SRS and fix γ to the generator, and a Phase 2 contribution rescales only δ and the commitment σs. So whoever knows α·β of the SRS a Phase 2 starts from can forge a proof for any public input, however many honest people contributed to that Phase 2 (audit H1).
 
 Before this, a Phase 2 named its SRS by the sha256 of whatever file `-srs` named, and nothing tied that file to Phase 1. An SRS computed from chosen τ, α and β, or sealed from a private Phase 1 chain, passed `phase2-new`, `coordinate`, `verify -srs` and `phase2-seal`.

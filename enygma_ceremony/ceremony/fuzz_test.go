@@ -54,7 +54,7 @@ func refusal(err error) bool {
 // sha256, the transcript's name for it.
 func FuzzDecode(f *testing.F) {
 	fx := newFixture(f)
-	for _, p := range []string{fx.p1[0], fx.p1[2], fx.srs, fx.p2[0], fx.p2[3]} {
+	for _, p := range []string{fx.p1[0], fx.p1[2], fx.srs, importedSRS(f, 3), fx.p2[0], fx.p2[3]} {
 		f.Add(readFile(f, p))
 	}
 	// gnark's domain, after the header, n, index and three update proofs (as

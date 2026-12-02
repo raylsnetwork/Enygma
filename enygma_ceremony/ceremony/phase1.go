@@ -88,10 +88,10 @@ type Beacon struct {
 
 // Provenance is what an SRS was sealed from (audit H1): the Phase 1 chain
 // that ends at Head, after Contributions contributions, and the beacon.
-// SealPhase1 writes it into the SRS file, so the SRS's sha256 names it, and
-// so does every Phase 2 state built on that SRS, which records the sha256.
-// A file can claim any provenance: what makes the claim true is a reseal of
-// that Phase 1 that gives the same file.
+// SealPhase1 writes it into the SRS file, as its Origin, so the SRS's
+// sha256 names it, and so does every Phase 2 state built on that SRS, which
+// records the sha256. A file can claim any provenance: what makes the claim
+// true is a reseal of that Phase 1 that gives the same file.
 type Provenance struct {
 	Head          [32]byte
 	Contributions uint32
@@ -180,7 +180,7 @@ func SealPhase1(out string, beacon Beacon, chain Chain) (Receipt, error) {
 	if err := chain.check(replayed); err != nil {
 		return Receipt{}, err
 	}
-	srs := &srsFile{n: prev.n, prov: Provenance{Head: chain.Head, Contributions: prev.index, Beacon: beacon}, commons: prev.mpc.Seal(beacon.Value)}
+	srs := &srsFile{n: prev.n, origin: Origin{Phase1: &Provenance{Head: chain.Head, Contributions: prev.index, Beacon: beacon}}, commons: prev.mpc.Seal(beacon.Value)}
 	h, err := create(out, KindSRS, srs.encode)
 	return Receipt{Info: srs.info(h)}, err
 }
@@ -190,20 +190,21 @@ func (s *phase1State) info(h [32]byte) Info {
 	return Info{Kind: KindPhase1, Index: s.index, N: s.n, Hash: h}
 }
 
-// srsFile is the sealed Phase 1: the powers of τ, α and β that every
-// circuit's Phase 2 starts from, and what they were sealed from.
+// srsFile is the powers of τ, α and β that every circuit's Phase 2 starts
+// from, and where they come from: a Phase 1 sealed, or a powers of tau
+// imported.
 type srsFile struct {
 	n       uint64
-	prov    Provenance
+	origin  Origin
 	commons mpcsetup.SrsCommons
 }
 
-// encode writes the SRS body: n, the provenance, then gnark's SRS.
+// encode writes the SRS body: n, the origin, then gnark's SRS.
 func (s *srsFile) encode(w io.Writer) error {
 	if err := put(w, s.n); err != nil {
 		return err
 	}
-	if err := s.prov.encode(w); err != nil {
+	if err := s.origin.encode(w); err != nil {
 		return err
 	}
 	_, err := s.commons.WriteTo(w)
@@ -218,7 +219,7 @@ func (s *srsFile) decode(r *body) error {
 	if err := checkDomain(s.n); err != nil {
 		return err
 	}
-	if err := s.prov.decode(r); err != nil {
+	if err := s.origin.decode(r); err != nil {
 		return err
 	}
 	if _, err := s.commons.ReadFrom(domainOf(r.bounded(), s.n)); err != nil {
@@ -232,10 +233,18 @@ func (s *srsFile) decode(r *body) error {
 	return nil
 }
 
-// info describes the SRS, whose file has sha256 h.
+// info describes the SRS, whose file has sha256 h, with a copy of its origin.
 func (s *srsFile) info(h [32]byte) Info {
-	prov := s.prov
-	return Info{Kind: KindSRS, Index: prov.Contributions, N: s.n, Phase1: &prov, Hash: h}
+	i := Info{Kind: KindSRS, N: s.n, Hash: h}
+	if p := s.origin.Phase1; p != nil {
+		prov := *p
+		i.Origin.Phase1, i.Index = &prov, prov.Contributions
+	}
+	if m := s.origin.Import; m != nil {
+		imp := *m
+		i.Origin.Import, i.Index = &imp, imp.Contributions
+	}
+	return i
 }
 
 // readSRS reads the SRS file at path and returns it with the file's sha256.

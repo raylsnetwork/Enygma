@@ -125,7 +125,7 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
   <div class="phases">
     <div class="card phase" id="phase1">
       <div class="head"><span class="num">1</span><span class="name">Phase 1: the shared foundation</span><span class="tag" id="phase1-tag"></span></div>
-      <p>One ceremony that every Enygma protocol builds on.</p>
+      <p id="phase1-what">One ceremony that every Enygma protocol builds on.</p>
     </div>
     <div class="card phase" id="phase2">
       <div class="head"><span class="num">2</span><span class="name" id="phase2-name">Phase 2: keys for each protocol</span><span class="tag" id="phase2-tag"></span></div>
@@ -234,9 +234,13 @@ function renderPhases(s) {
     : `One ceremony per protocol, built on Phase 1. This one makes the keys of ${protocolName(s.ceremony)}.`);
   // Which Phase 1 this Phase 2 builds on: its SRS, as the server says. Its keys are only as sound as that
   // Phase 1, so the values are for comparing with the ceremony's announcement, not for taking on trust.
-  const p1 = s.phase1;
+  const p1 = s.phase1, imported = s.import;
+  text("phase1-what", imported ? `A public powers of tau, imported: ${imported.contributions} contributions to a ceremony already run, which every Enygma protocol builds on.`
+    : "One ceremony that every Enygma protocol builds on.");
   const srs = !one && s.srs_sha256 ? `Built on the SRS of sha256 ${s.srs_sha256}` +
-    (p1 ? `,\nthe seal of Phase 1 up to head ${p1.head} (${p1.contributions} contributions), ` +
+    (imported ? `,\nimported from ${imported.hermez ? "Hermez's powersOfTau28_hez_final_18.ptau" : "a powers of tau not Hermez's: a rehearsal's"}, ` +
+      `of sha256 ${imported.ptau_sha256}\nand BLAKE2b ${imported.ptau_blake2b} (${imported.contributions} contributions)`
+    : p1 ? `,\nthe seal of Phase 1 up to head ${p1.head} (${p1.contributions} contributions), ` +
       (p1.drand_round ? `with drand round ${p1.drand_round}` : "with a rehearsal's beacon, not drand's") : "") + "." : "";
   const shown = one ? "" : (srs + circuits(s)).replace(/^\n/, "");
   el("phase2-srs").hidden = !shown;

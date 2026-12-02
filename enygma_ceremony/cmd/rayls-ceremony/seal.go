@@ -134,8 +134,8 @@ type chainChoice struct {
 }
 
 // usage checks the chain's flags, and args, the contributions given as
-// files, as a call's own error: before anything slow, such as the reseal of
-// Phase 1 phase2-seal -phase1 makes.
+// files, as a call's own error: before anything slow, such as the import
+// phase2-seal -ptau makes again.
 func (cc *chainChoice) usage(args []string) (head string, receipts [][32]byte, key ed25519.PublicKey, err error) {
 	head = strings.ToLower(*cc.head)
 	if b, err := hex.DecodeString(head); err != nil || len(b) != 32 {
@@ -500,48 +500,29 @@ func emptyGiven(fs *flag.FlagSet, names ...string) error {
 
 // srsChoice is a Phase 2 command's SRS flags.
 type srsChoice struct {
-	path, sha256, phase1, phase1Head, phase1CloseAt *string
-	phase1Drand                                     *uint64
-	rehearsal                                       *bool
-	// keyIn is the key a -phase1 reseal checks Phase 1's signatures with,
-	// unless -phase1-key gives another (phase1Key): the command's -key (the
-	// second review, 12).
-	keyIn                    func() (ed25519.PublicKey, error)
-	phase1Key                *string
-	unsigned, phase1Unsigned *bool
-	fs                       *flag.FlagSet
+	path, sha256, ptau *string
+	rehearsal          *bool
 }
 
 // srsFlags declares a Phase 2 command's SRS flags (audit H1): -srs, the SRS
 // file, and -srs-sha256, the sha256 announced for it, which the file must
 // have: any file decodes as an SRS, including one made from a τ, α and β
-// someone kept, and a Phase 2 is only as sound as the Phase 1 its SRS seals.
-// With reseal, -phase1 may stand in for -srs-sha256: the Phase 1 transcript
-// to reseal as the SRS says it was sealed, which must give the same file,
-// with -phase1-head, Phase 1's head as announced, which the SRS must say it
-// was sealed up to: any transcript reseals to the SRS sealed from it, and
-// the one that counts is the announced one, and with -phase1-drand and
-// -phase1-close-at, its round and close as announced, which the SRS must
-// say it was sealed with: a transcript reseals as well with another round
-// (the remediation review, §2). -rehearsal takes a rehearsal's SRS, sealed
-// with a beacon not from drand, and is the command's own: what else it takes
-// in a rehearsal, it says.
-func srsFlags(fs *flag.FlagSet, reseal bool) *srsChoice {
+// someone kept, and a Phase 2 is only as sound as the powers its SRS holds.
+// With reimport, -ptau may stand in for -srs-sha256: the powers of tau the
+// SRS was imported from, imported again, which must give the same file (ADR
+// 0010). -rehearsal takes a rehearsal's SRS, sealed with a beacon not from
+// drand or imported from a file not Hermez's, and is the command's own: what
+// else it takes in a rehearsal, it says.
+func srsFlags(fs *flag.FlagSet, reimport bool) *srsChoice {
 	c := &srsChoice{
-		path:   fs.String("srs", "", "the SRS Phase 2 starts from, as phase1-seal wrote it"),
+		path:   fs.String("srs", "", "the SRS Phase 2 starts from, as srs-import wrote it"),
 		sha256: fs.String("srs-sha256", "", "the SRS's sha256, as announced: the SRS must be that file"),
-		rehearsal: fs.Bool("rehearsal", false, "a rehearsal, fit for nothing else: take an SRS sealed with a beacon not from drand; a seal also takes contributions as files, "+
-			"no -include and -unverified-beacon, and coordinate serves a Phase 2 whose start it cannot check (no -srs or -r1cs), "+
+		rehearsal: fs.Bool("rehearsal", false, "a rehearsal, fit for nothing else: take an SRS sealed with a beacon not from drand, or imported from a powers of tau not Hermez's; "+
+			"a seal also takes contributions as files, no -include and -unverified-beacon, and coordinate serves a Phase 2 whose start it cannot check (no -srs or -r1cs), "+
 			"or closes with no drand round (-close-at with no -drand)"),
 	}
-	if reseal {
-		c.phase1 = fs.String("phase1", "", "in place of -srs-sha256: Phase 1's transcript directory, resealed as the SRS says it was sealed; the SRS must be that seal")
-		c.phase1Head = fs.String("phase1-head", "", "with -phase1: Phase 1's head as announced, which the SRS must have been sealed up to")
-		c.phase1Drand = fs.Uint64("phase1-drand", 0, "with -phase1: Phase 1's drand round as announced, which the SRS must have been sealed with")
-		c.phase1CloseAt = fs.String("phase1-close-at", "", "with -phase1: Phase 1's close as announced, RFC 3339, which the SRS must have been sealed with")
-		c.phase1Key = fs.String("phase1-key", "", "with -phase1: the key Phase 1 was signed with, as announced, when it differs from -key; every contribution resealed must be signed with it")
-		c.phase1Unsigned = fs.Bool("phase1-unsigned", false, "with -phase1: Phase 1 was announced as unsigned, independently of Phase 2")
-		c.fs = fs
+	if reimport {
+		c.ptau = fs.String("ptau", "", "in place of -srs-sha256: the powers of tau the SRS was imported from (Hermez's, but in a rehearsal), imported again: the SRS must be that import, byte for byte")
 	}
 	return c
 }
@@ -549,27 +530,24 @@ func srsFlags(fs *flag.FlagSet, reseal bool) *srsChoice {
 // given reports whether -srs was given.
 func (c *srsChoice) given() bool { return *c.path != "" }
 
-// Without an SRS, a pin or a requested Phase 1 reseal would be silently unused.
+// Without an SRS, a pin or a requested re-import would be silently unused.
 func (c *srsChoice) checkFlags(fs *flag.FlagSet) error {
-	if !c.given() && flagGiven(fs, "srs-sha256", "phase1", "phase1-head", "phase1-drand", "phase1-close-at", "phase1-key", "phase1-unsigned") {
-		return fmt.Errorf("%w: SRS pins and Phase 1 reseal options require -srs", errUsage)
-	}
-	if c.phase1 != nil && *c.phase1 == "" && flagGiven(fs, "phase1-head", "phase1-drand", "phase1-close-at", "phase1-key", "phase1-unsigned") {
-		return fmt.Errorf("%w: Phase 1's key, head, round and close go with -phase1", errUsage)
+	if !c.given() && flagGiven(fs, "srs-sha256", "ptau") {
+		return fmt.Errorf("%w: -srs-sha256 and -ptau require -srs", errUsage)
 	}
 	return nil
 }
 
 // read returns the SRS, pinned to the sha256 announced for it or to the
-// seal of the Phase 1 transcript in -phase1, and describes it to w.
+// import of the powers of tau in -ptau, and describes it to w.
 func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
-	phase1, phase1Head := "", ""
-	if c.phase1 != nil {
-		phase1, phase1Head = *c.phase1, strings.ToLower(*c.phase1Head)
+	ptau := ""
+	if c.ptau != nil {
+		ptau = *c.ptau
 	}
-	if *c.path == "" || (*c.sha256 == "") == (phase1 == "") || (phase1 == "") != (phase1Head == "") {
-		if c.phase1 != nil {
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: give -srs with its sha256 as announced (-srs-sha256), or with Phase 1's transcript to reseal and its head, round and close as announced (-phase1, -phase1-head, -phase1-drand, -phase1-close-at)", errUsage)
+	if *c.path == "" || (*c.sha256 == "") == (ptau == "") {
+		if c.ptau != nil {
+			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: give -srs with its sha256 as announced (-srs-sha256), or with the powers of tau it was imported from (-ptau)", errUsage)
 		}
 		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: give -srs with its sha256 as announced (-srs-sha256)", errUsage)
 	}
@@ -580,9 +558,9 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 	if info.Kind != ceremony.KindSRS {
 		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%s holds a %s, not an SRS", *c.path, info.Kind)
 	}
-	fmt.Fprintf(w, "SRS %s: sha256 %x\n  %s\n", *c.path, info.Hash, sealedFrom(*info.Phase1))
+	fmt.Fprintf(w, "SRS %s: sha256 %x\n  %s\n", *c.path, info.Hash, originOf(info.Origin))
 	srs := ceremony.SRS{Path: *c.path, Rehearsal: *c.rehearsal}
-	if phase1 == "" {
+	if ptau == "" {
 		b, err := hex.DecodeString(*c.sha256)
 		if err != nil || len(b) != len(srs.SHA256) {
 			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -srs-sha256 is the SRS's sha256, as announced", errUsage)
@@ -594,56 +572,43 @@ func (c *srsChoice) read(w io.Writer) (ceremony.SRS, ceremony.Info, error) {
 		}
 		return srs, info, nil
 	}
-	if head := hex.EncodeToString(info.Phase1.Head[:]); head != phase1Head {
-		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: the SRS says it was sealed up to head %s, not the announced %s", ceremony.ErrSRS, head, phase1Head)
+	if info.Origin.Import == nil {
+		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: %s is the seal of a Phase 1, not an import: give its sha256 as announced (-srs-sha256)", ceremony.ErrSRS, *c.path)
 	}
-	// The round and close it says it was sealed with must be the announced
-	// ones: a transcript reseals as well with another genuine round.
-	if beacon := info.Phase1.Beacon; beacon.DrandRound != 0 {
-		closes, err := parseClose(*c.phase1CloseAt)
-		switch {
-		case *c.phase1Drand == 0 || *c.phase1CloseAt == "":
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: with -phase1, give Phase 1's drand round and close as announced (-phase1-drand, -phase1-close-at)", errUsage)
-		case err != nil:
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-close-at: %v", errUsage, err)
-		}
-		if beacon.DrandRound != *c.phase1Drand || !beacon.CloseAt.Equal(closes) {
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: the SRS says it was sealed with drand round %d for the close at %s, not the announced round %d and close %s",
-				ceremony.ErrSRS, beacon.DrandRound, beacon.CloseAt.UTC().Format(time.RFC3339), *c.phase1Drand, closes.UTC().Format(time.RFC3339))
-		}
-	} else if !*c.rehearsal {
-		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: the SRS was sealed with a beacon not from drand, a rehearsal's: give -rehearsal", ceremony.ErrSRS)
-	} else if *c.phase1Drand != 0 || *c.phase1CloseAt != "" {
-		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: the SRS was sealed with a beacon not from drand, a rehearsal's: it names no round or close for -phase1-drand or -phase1-close-at to be", ceremony.ErrSRS)
-	}
-	var key ed25519.PublicKey
-	unchecked := *c.rehearsal && !*c.unsigned
-	switch {
-	case *c.phase1Unsigned:
-		if flagGiven(c.fs, "phase1-key") {
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: choose either -phase1-key or -phase1-unsigned", errUsage)
-		}
-		unchecked = false
-	case flagGiven(c.fs, "phase1-key"):
-		if key, err = transcript.ParseKey(*c.phase1Key); err != nil {
-			return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: -phase1-key: %v", errUsage, err)
-		}
-	default:
-		if key, err = c.keyIn(); err != nil {
-			return ceremony.SRS{}, ceremony.Info{}, err
-		}
-	}
-	resealed, err := resealPhase1(w, phase1, *info.Phase1, key, unchecked)
+	again, err := reimport(ptau, *c.rehearsal)
 	if err != nil {
 		return ceremony.SRS{}, ceremony.Info{}, err
 	}
-	if resealed != info.Hash {
-		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: Phase 1 in %s, resealed as the SRS says it was sealed, gives sha256 %x, not the SRS's %x: the SRS is not that Phase 1's seal",
-			ceremony.ErrSRS, phase1, resealed, info.Hash)
+	if again != info.Hash {
+		return ceremony.SRS{}, ceremony.Info{}, fmt.Errorf("%w: %s, imported again, gives sha256 %x, not the SRS's %x: the SRS is not that file's import",
+			ceremony.ErrSRS, ptau, again, info.Hash)
 	}
-	fmt.Fprintf(w, "Resealed Phase 1 from %s: the same SRS.\n", phase1)
+	fmt.Fprintf(w, "Imported %s again: the same SRS.\n", ptau)
 	srs.SHA256 = info.Hash
 	return srs, info, nil
+}
+
+// reimport imports the powers of tau at ptau into a new temporary file, as
+// srs-import does, and returns the sha256 of the SRS it gets.
+func reimport(ptau string, rehearsal bool) ([32]byte, error) {
+	tmp, err := os.MkdirTemp("", "ceremony-srs-")
+	if err != nil {
+		return [32]byte{}, err
+	}
+	r, err := ceremony.ImportPTAU(filepath.Join(tmp, "srs"), ptau, rehearsal)
+	return r.Hash, errors.Join(err, os.RemoveAll(tmp))
+}
+
+// originOf says in a line where an SRS's powers come from.
+func originOf(o ceremony.Origin) string {
+	if i := o.Import; i != nil {
+		from := "a powers of tau not Hermez's: a rehearsal's"
+		if *i == ceremony.Hermez() {
+			from = "Hermez's powersOfTau28_hez_final_18.ptau"
+		}
+		return fmt.Sprintf("imported from %s, of sha256 %x\n  and BLAKE2b %x (%d contributions)", from, i.SHA256, i.BLAKE2b, i.Contributions)
+	}
+	return sealedFrom(*o.Phase1)
 }
 
 // sealedFrom says in a line what an SRS was sealed from.
@@ -655,47 +620,17 @@ func sealedFrom(p ceremony.Provenance) string {
 	return fmt.Sprintf("the seal of Phase 1 up to head %x (%d contributions), with %s", p.Head, p.Contributions, beacon)
 }
 
-// resealPhase1 reseals the Phase 1 transcript in dir as p says an SRS was
-// sealed: up to its head, each signature checked with key, as a seal of it
-// checks them, with its beacon (drand's round, fetched and checked again,
-// or a rehearsal's, which the Phase 2 then refuses unless told), and
-// returns the sha256 of the SRS it gets.
-func resealPhase1(w io.Writer, dir string, p ceremony.Provenance, key ed25519.PublicKey, rehearsal bool) ([32]byte, error) {
-	c, err := loadChain(dir, hex.EncodeToString(p.Head[:]), w, key, rehearsal)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	// As a seal of the directory would (beaconChoice.read): its closed
-	// marker, the round its contributions are signed for, and its schedule.
-	if err := c.holdsTo(p.Beacon.DrandRound, p.Beacon.CloseAt, "the SRS was not sealed from it with"); err != nil {
-		return [32]byte{}, fmt.Errorf("%w: %v", ceremony.ErrSRS, err)
-	}
-	beacon := ceremony.Beacon{Value: p.Beacon.Value}
-	if p.Beacon.DrandRound != 0 {
-		if beacon, _, err = drandBeacon(w, p.Beacon.DrandRound, p.Beacon.CloseAt, c.last); err != nil {
-			return [32]byte{}, err
-		}
-	} else {
-		fmt.Fprintln(w, "The SRS was sealed with a beacon not from drand, which whoever sealed it chose: a rehearsal's.")
-	}
-	tmp, err := os.MkdirTemp("", "ceremony-phase1-")
-	if err != nil {
-		return [32]byte{}, err
-	}
-	r, err := ceremony.SealPhase1(filepath.Join(tmp, "srs"), beacon, c.sealed())
-	return r.Hash, errors.Join(err, os.RemoveAll(tmp))
-}
-
 // sealRecord is what a seal writes beside what it sealed: which chain, which
 // beacon, which circuits and keys, so that anyone resealing can compare.
 type sealRecord struct {
 	Kind          string          `json:"kind"` // srs or keys
 	Ceremony      string          `json:"ceremony,omitzero"`
-	Head          string          `json:"head"` // sha256 of the last contribution sealed
-	Contributions int             `json:"contributions"`
-	Beacon        beaconRecord    `json:"beacon"`
-	SRS           string          `json:"srs_sha256"`         // Phase 1: the SRS written; Phase 2: the SRS it started from
-	Phase1        *phase1Record   `json:"phase1,omitzero"`    // Phase 2: what that SRS was sealed from (audit H1)
+	Head          string          `json:"head,omitzero"` // sha256 of the last contribution sealed; none for an import
+	Contributions int             `json:"contributions,omitzero"`
+	Beacon        beaconRecord    `json:"beacon,omitzero"`
+	SRS           string          `json:"srs_sha256"`         // srs: the SRS written; keys: the SRS it started from
+	Phase1        *phase1Record   `json:"phase1,omitzero"`    // keys: what that SRS was sealed from (audit H1)
+	Import        *importRecord   `json:"import,omitzero"`    // srs: what it was imported from; keys: what that SRS was (ADR 0010)
 	Included      []string        `json:"included,omitzero"`  // receipts found in the chain sealed (-include)
 	Rehearsal     bool            `json:"rehearsal,omitzero"` // sealed with -rehearsal: fit for a rehearsal only, which verify-keys refuses
 	Circuits      []circuitRecord `json:"circuits,omitzero"`
@@ -709,6 +644,19 @@ type phase1Record struct {
 	DrandRound    uint64    `json:"drand_round,omitzero"`
 	CloseAt       time.Time `json:"close_at,omitzero"`
 	Unverified    bool      `json:"unverified,omitzero"` // a rehearsal's: its beacon not from drand
+}
+
+// importRecord is the powers of tau an SRS was imported from, as the SRS
+// says (ceremony.Import).
+type importRecord struct {
+	SHA256        string `json:"ptau_sha256"`
+	BLAKE2b       string `json:"ptau_blake2b"`
+	Contributions uint32 `json:"contributions"`
+}
+
+// importOf is i as a record.
+func importOf(i ceremony.Import) *importRecord {
+	return &importRecord{SHA256: hex.EncodeToString(i.SHA256[:]), BLAKE2b: hex.EncodeToString(i.BLAKE2b[:]), Contributions: i.Contributions}
 }
 
 // circuitRecord is one circuit of a sealed Phase 2: its constraint system's

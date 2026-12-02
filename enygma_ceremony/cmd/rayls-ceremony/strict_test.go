@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"enygma_ceremony/ceremony"
 	"enygma_ceremony/coordinator"
 	"enygma_ceremony/drand"
 	"enygma_ceremony/transcript"
@@ -196,91 +194,6 @@ func TestCoordinateChecksAPhase2sStart(t *testing.T) {
 	}
 	if served, _, out := serve("-rehearsal"); !served || !strings.Contains(out, "REHEARSAL: this Phase 2's start is not checked") {
 		t.Fatalf("coordinate -rehearsal of an unchecked Phase 2: served %v\n%s", served, out)
-	}
-}
-
-// TestResealHoldsToTheAnnounced: -phase1 reseals Phase 1 with the round
-// and close announced, which the SRS must say it was sealed with, and holds
-// to the closed marker of the directory it reseals from (the remediation
-// review, §2).
-func TestResealHoldsToTheAnnounced(t *testing.T) {
-	p1, srs, srsHash := phase1Transcript(t)
-	head := sha256Hex(t, filepath.Join(p1, "state-2"))
-	r1cs := cubic(t)
-	p2 := t.TempDir()
-	if code, stdout, stderr := runCommand("phase2-new", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal",
-		"-r1cs", r1cs, "-circuits", "Cubic", "-out", filepath.Join(p2, "state-0")); code != 0 {
-		t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
-	}
-	verify := func(srs string, extra ...string) (int, string, string) {
-		return runCommand(append([]string{"verify", "-unsigned", "-dir", p2, "-ceremony", "test", "-srs", srs, "-phase1", p1, "-phase1-head", head,
-			"-r1cs", r1cs, "-circuits", "Cubic"}, extra...)...)
-	}
-	// A rehearsal's SRS, resealed as a rehearsal: then not if p1 says it
-	// closed with a drand round.
-	if code, stdout, stderr := verify(srs, "-rehearsal"); code != 0 || !strings.Contains(stdout, "the same SRS") {
-		t.Fatalf("verify -phase1 of a rehearsal's SRS: exit %d\n%s%s", code, stdout, stderr)
-	}
-	closed := filepath.Join(p1, coordinator.ClosedFile)
-	if err := os.WriteFile(closed, []byte("2026-12-08T15:00:00Z\ndrand 34444611\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if code, stdout, stderr := verify(srs, "-rehearsal"); code == 0 || !strings.Contains(stdout+stderr, "closed with drand round 34444611") {
-		t.Fatalf("verify -phase1 of an SRS sealed with another beacon than the round p1 closed with: exit %d\n%s%s", code, stdout, stderr)
-	}
-	// The refusal of a rehearsal's SRS without -rehearsal comes before the
-	// reseal, which would say otherwise here.
-	if code, stdout, stderr := verify(srs); code == 0 || !strings.Contains(stdout+stderr, "a rehearsal's: give -rehearsal") {
-		t.Fatalf("verify -phase1 of a rehearsal's SRS, without -rehearsal: exit %d\n%s%s", code, stdout, stderr)
-	}
-	if err := os.Remove(closed); err != nil {
-		t.Fatal(err)
-	}
-	if code, stdout, stderr := verify(srs, "-rehearsal", "-phase1-drand", "34444611"); code == 0 || !strings.Contains(stdout+stderr, "names no round or close") {
-		t.Fatalf("verify -phase1 -phase1-drand of a rehearsal's SRS: exit %d\n%s%s", code, stdout, stderr)
-	}
-
-	// An SRS that says it was sealed with a drand round takes the round and
-	// close announced, which must be the ones it names.
-	drandSRS := filepath.Join(t.TempDir(), "srs")
-	var h [32]byte
-	if _, err := hex.Decode(h[:], []byte(head)); err != nil {
-		t.Fatal(err)
-	}
-	closes := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
-	if _, err := ceremony.SealPhase1(drandSRS, ceremony.Beacon{Value: make([]byte, 32), DrandRound: 34444611, CloseAt: closes},
-		ceremony.Chain{Paths: []string{filepath.Join(p1, "state-1"), filepath.Join(p1, "state-2")}, Head: h, NoEntries: true}); err != nil {
-		t.Fatal(err)
-	}
-	// -phase1-drand and -phase1-close-at go with -phase1.
-	if code, stdout, stderr := runCommand("verify", "-dir", p2, "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal",
-		"-phase1-drand", "34444611", "-r1cs", r1cs, "-circuits", "Cubic"); code != 2 || !strings.Contains(stderr, "go with -phase1") {
-		t.Errorf("verify -srs-sha256 -phase1-drand: exit %d, want 2\n%s%s", code, stdout, stderr)
-	}
-	// phase2-seal says what its flags lack before it reseals Phase 1, which
-	// can take hours: nothing of the SRS is read.
-	code, stdout, stderr := runCommand("phase2-seal", "-unsigned", "-ceremony", "test", "-srs", drandSRS, "-phase1", p1, "-phase1-head", head,
-		"-phase1-drand", "34444611", "-phase1-close-at", "2026-12-08T15:00:00Z", "-r1cs", r1cs, "-circuits", "Cubic",
-		"-transcript", p2, "-head", sha256Hex(t, filepath.Join(p2, "state-0")), "-drand", "34444700", "-close-at", "2026-12-08T15:00:00Z",
-		"-keys", filepath.Join(t.TempDir(), "keys"))
-	if code != 2 || !strings.Contains(stderr, "-include: give the published receipts") || strings.Contains(stdout, "SRS ") {
-		t.Errorf("phase2-seal -phase1 with no -include: exit %d, want 2 before the SRS is read\n%s%s", code, stdout, stderr)
-	}
-	for _, c := range []struct {
-		what  string
-		extra []string
-		code  int
-		want  string
-	}{
-		{"no round or close", nil, 2, "-phase1-drand, -phase1-close-at"},
-		{"a close that is no time", []string{"-phase1-drand", "34444611", "-phase1-close-at", "8 Dec 2026"}, 2, "-phase1-close-at: parsing time"},
-		{"another round", []string{"-phase1-drand", "34444612", "-phase1-close-at", "2026-12-08T15:00:00Z"}, 1, "not the announced round 34444612"},
-		{"another close", []string{"-phase1-drand", "34444611", "-phase1-close-at", "2026-12-08T16:00:00Z"}, 1, "not the announced round 34444611 and close"},
-	} {
-		code, stdout, stderr := verify(drandSRS, c.extra...)
-		if code != c.code || !strings.Contains(stdout+stderr, c.want) {
-			t.Errorf("verify -phase1 of an SRS sealed with a drand round, %s: exit %d, want %d and %q\n%s%s", c.what, code, c.code, c.want, stdout, stderr)
-		}
 	}
 }
 
