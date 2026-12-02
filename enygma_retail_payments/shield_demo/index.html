@@ -822,7 +822,7 @@ td.ok { color:var(--ok); } td.pending { color:var(--warn); }
     "channelPaymentWithUsdrFee": "The relayer submits them; EnygmaDvp checks both proofs, the tag and the sealed note, and settles.",
     "notes in": "The vault adds the new notes as fingerprints: {detailHead}.",
     "fee note in": "The relayer’s fee note lands in the USDr vault.",
-    "scan tags": "{to} computes their tags for each new block and looks them up: {detail}.",
+    "scan tags": "{to} reads the payments settled in each new block and checks their tags against their own: {detail}.",
     "open note": "{to} opens the note meant for them."
   },
   "collapse": ["audit_keys", "channels", "usdr"],

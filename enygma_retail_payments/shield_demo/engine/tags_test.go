@@ -367,9 +367,9 @@ func TestScanTagsSkipsBadPayments(t *testing.T) {
 	if len(found) != 1 || found[0].block != 4 || len(bob.notes) != 1 || bob.notes[0].commitment.Cmp(paid) != 0 {
 		t.Fatalf("found %d notes, want only Alice's payment", len(found))
 	}
-	// Two channels' tags for each of blocks 2 to 5.
-	if computed != 8 || skipped != 2 {
-		t.Errorf("computed %d tags and skipped %d payments, want 8 and 2", computed, skipped)
+	// Two channels' tags for each block_n the payments name: 2, 3 and 4.
+	if computed != 6 || skipped != 2 {
+		t.Errorf("computed %d tags and skipped %d payments, want 6 and 2", computed, skipped)
 	}
 	if bob.tags.lastBlock != 5 {
 		t.Errorf("cursor at block %d, want 5", bob.tags.lastBlock)
@@ -421,12 +421,13 @@ func TestScanTagsKeepsCursorOnRPCError(t *testing.T) {
 }
 
 // Alice pays Bob twice, and EnygmaDvp's events become unreadable after the
-// scan has read the blocks of the first: the failed scan keeps neither
-// note, so the retry finds both rather than only the one it had read.
+// scan's first query, which read the block of the first: the failed scan
+// keeps neither note, so the retry finds both rather than only the one it
+// had read.
 func TestScanTagsKeepsNoNotesOnRPCError(t *testing.T) {
-	node := &fakeNode{tip: 10, dvpDown: true, dvpUpFor: 4}
+	node := &fakeNode{tip: 10 + logQueryBlocks, dvpDown: true, dvpUpFor: 1}
 	e, bob, _ := scanSetup(t, node)
-	_, late := pay(t, 9, bob.tags.in[1], big.NewInt(30), big.NewInt(515151))
+	_, late := pay(t, 9+logQueryBlocks, bob.tags.in[1], big.NewInt(30), big.NewInt(515151))
 	node.payments = append(node.payments, late)
 
 	if _, _, _, err := e.scanTags(context.Background(), bob); err == nil {
@@ -438,16 +439,17 @@ func TestScanTagsKeepsNoNotesOnRPCError(t *testing.T) {
 
 	node.dvpDown = false
 	found, _, _, err := e.scanTags(context.Background(), bob)
-	if err != nil || len(found) != 2 || len(bob.notes) != 2 || bob.tags.lastBlock != 10 {
-		t.Fatalf("retry found %d notes, kept %d, cursor %d, err %v; want both of Alice's and block 10", len(found), len(bob.notes), bob.tags.lastBlock, err)
+	if err != nil || len(found) != 2 || len(bob.notes) != 2 || bob.tags.lastBlock != node.tip {
+		t.Fatalf("retry found %d notes, kept %d, cursor %d, err %v; want both of Alice's and block %d", len(found), len(bob.notes), bob.tags.lastBlock, err, node.tip)
 	}
 }
 
 // An attacker fills a channel to Bob with payments of junk: the scan asks
-// the node once per block_n, however many payments a block holds, never
-// once per payment, and still skips every junk note and finds Alice's.
-func TestScanTagsAsksOncePerBlock(t *testing.T) {
-	node := &fakeNode{tip: 200}
+// the node once per logQueryBlocks mined blocks, however many payments or
+// blocks it covers, never once per payment or per block_n, and still skips
+// every junk note and finds Alice's.
+func TestScanTagsAsksOncePerQueryRange(t *testing.T) {
+	node := &fakeNode{tip: 2*logQueryBlocks + 200}
 	e, bob, _ := scanSetup(t, node)
 	attacker := bob.tags.in[0]
 	const junk = 150
@@ -463,17 +465,17 @@ func TestScanTagsAsksOncePerBlock(t *testing.T) {
 	if len(found) != 1 || found[0].block != 4 || skipped != junk+2 {
 		t.Fatalf("found %d notes and skipped %d payments, want Alice's note and %d", len(found), skipped, junk+2)
 	}
-	if node.dvpQueries != 199 {
-		t.Errorf("scanned blocks 2 to 200 in %d queries, want one per block, 199", node.dvpQueries)
+	if node.dvpQueries != 3 {
+		t.Errorf("scanned blocks 2 to %d in %d queries, want one per %d blocks, 3", node.tip, node.dvpQueries, logQueryBlocks)
 	}
 }
 
 // A payment lands up to tags.ChannelPaymentWindow blocks after its block_n:
-// Bob's scan of a block_n looks that far, and never further, so no query
-// spans more blocks than a node capping eth_getLogs at a window allows. A
-// payment that landed late is found under its block_n, not where it landed.
-func TestScanTagsLooksOneWindowPastEachBlock(t *testing.T) {
-	node := &fakeNode{tip: 400, maxSpan: tags.ChannelPaymentWindow + 1}
+// Bob's scan reads payments by the block they settled in, in queries a node
+// capping eth_getLogs at logQueryBlocks blocks takes, and finds the late one
+// under its block_n, though it settled in the next query's range.
+func TestScanTagsFindsALatePaymentWithinBoundedQueries(t *testing.T) {
+	node := &fakeNode{tip: 4000, maxSpan: logQueryBlocks}
 	e, bob, _ := scanSetup(t, node)
 	alice := bob.tags.in[1]
 	amount, salt := big.NewInt(30), big.NewInt(515151)
@@ -481,44 +483,83 @@ func TestScanTagsLooksOneWindowPastEachBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	node.payments = append(node.payments, paymentLog(t, 200, 200+tags.ChannelPaymentWindow, alice, cm, sealedNote(t, 200, alice, amount, salt)))
+	blockN := logQueryBlocks - 20
+	node.payments = append(node.payments, paymentLog(t, blockN, blockN+tags.ChannelPaymentWindow, alice, cm, sealedNote(t, blockN, alice, amount, salt)))
 
 	found, _, _, err := e.scanTags(context.Background(), bob)
 	if err != nil {
 		t.Fatalf("scan against a node capping eth_getLogs at %d blocks: %v", node.maxSpan, err)
 	}
-	if len(found) != 2 || found[1].block != 200 || found[1].cmBlock != 200+tags.ChannelPaymentWindow {
-		t.Fatalf("found %d notes, want Alice's two, the late one under block_n 200", len(found))
+	if len(found) != 2 || found[1].block != blockN || found[1].cmBlock != blockN+tags.ChannelPaymentWindow {
+		t.Fatalf("found %d notes, want Alice's two, the late one under block_n %d", len(found), blockN)
 	}
 	for _, q := range node.queries {
 		if q.rejected {
-			t.Fatalf("asked for blocks %d to %d, over a window", q.from, q.to)
+			t.Fatalf("asked for blocks %d to %d, over the limit", q.from, q.to)
 		}
 	}
 }
 
-// Bob scans, then scans again a block later, when Alice has paid him: the
-// second scan asks only for the new block_n, not the ones the first scan
-// read, and finds her note.
-func TestScanTagsReadsEachBlockOnce(t *testing.T) {
+// Bob scans at block 300, then again at 301, when Alice has paid him twice:
+// once tagged for block 300, which he has read, settled one block late, and
+// once tagged for and settled in 301. The second scan reads only block 301,
+// the one mined since, and finds both; the junk of blocks 2 and 3 it read
+// before is not read, or skipped, again.
+func TestScanTagsReadsEachMinedBlockOnce(t *testing.T) {
 	node := &fakeNode{tip: 300}
 	e, bob, _ := scanSetup(t, node)
 	if _, _, _, err := e.scanTags(context.Background(), bob); err != nil {
 		t.Fatal(err)
 	}
-	_, next := pay(t, 301, bob.tags.in[1], big.NewInt(30), big.NewInt(515151))
+	alice := bob.tags.in[1]
+	amount, salt := big.NewInt(30), big.NewInt(515151)
+	cm, err := rpcore.Erc20CommitmentV2(bob.Spend.PublicKey, salt, amount, tokenId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, next := pay(t, 301, alice, big.NewInt(20), big.NewInt(616161))
 	node.tip = 301
-	node.payments = append(node.payments, next)
+	node.payments = append(node.payments, paymentLog(t, 300, 301, alice, cm, sealedNote(t, 300, alice, amount, salt)), next)
 	node.queries = nil
 
-	found, _, _, err := e.scanTags(context.Background(), bob)
-	if err != nil || len(found) != 1 || found[0].block != 301 {
-		t.Fatalf("second scan found %d notes, err %v; want Alice's, for block 301", len(found), err)
+	found, _, skipped, err := e.scanTags(context.Background(), bob)
+	if err != nil || len(found) != 2 || found[0].block != 300 || found[1].block != 301 || skipped != 0 {
+		t.Fatalf("second scan found %d notes and skipped %d payments, err %v; want Alice's two, for blocks 300 and 301, and none", len(found), skipped, err)
 	}
 	for _, q := range node.queries {
-		if q.addr == testDvp && q.from != 301 {
-			t.Errorf("second scan read block_n %d, want only block 301", q.from)
+		if q.addr == testDvp && (q.from != 301 || q.to != 301) {
+			t.Errorf("second scan read blocks %d to %d, want only block 301", q.from, q.to)
 		}
+	}
+}
+
+// Bob holds no channel when his wallet polls at block 20, so the poll moves
+// his cursor to 20. Alice opened a channel to him in block 12 and paid him
+// over it in block 13; his channel scan then finds the channel, with the
+// block it opened in. His next tag scan, before another block is mined,
+// reads it from block 12 and finds the payment, while his other channel,
+// which the cursor already covers, is not read again: the junk on it in
+// block 15 is not skipped twice.
+func TestScanTagsReadsAFreshChannelFromTheBlockItOpenedIn(t *testing.T) {
+	node := &fakeNode{tip: 20}
+	e, bob, _ := scanSetup(t, node)
+	attacker, alice := bob.tags.in[0], bob.tags.in[1]
+	cm, paid := pay(t, 13, alice, big.NewInt(40), big.NewInt(616161))
+	node.payments = []ethtypes.Log{paid, paymentLog(t, 15, 15, attacker, big.NewInt(1), []byte("junkjunkjunkjunkjunkjunkjunkjunk"))}
+
+	bob.tags.in, bob.tags.lastBlock = nil, 12
+	if _, _, _, err := e.scanTags(context.Background(), bob); err != nil || bob.tags.lastBlock != 20 {
+		t.Fatalf("poll with no channel: cursor %d, err %v; want 20", bob.tags.lastBlock, err)
+	}
+	bob.tags.in = []tags.Channel{attacker}
+	bob.tags.fresh = []freshChannel{{alice, 12}}
+
+	found, _, skipped, err := e.scanTags(context.Background(), bob)
+	if err != nil || len(found) != 1 || bob.notes[0].commitment.Cmp(cm) != 0 || skipped != 0 {
+		t.Fatalf("found %d notes and skipped %d payments, err %v; want Alice's payment of block 13 and none", len(found), skipped, err)
+	}
+	if len(bob.tags.in) != 2 || len(bob.tags.fresh) != 0 || bob.tags.lastBlock != 20 {
+		t.Fatalf("after the scan: %d channels read up to the cursor, %d fresh, cursor %d; want 2, 0 and 20", len(bob.tags.in), len(bob.tags.fresh), bob.tags.lastBlock)
 	}
 }
 
