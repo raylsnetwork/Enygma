@@ -152,11 +152,21 @@ type testDeployment struct {
 	root                                          string
 }
 
-// deployForInit deploys EnygmaDvp, the Verifier, the PrivateMintVerifier,
-// the Poseidon contracts and both vaults as cmd/deploy does, and writes
-// projectRoot's project root, with owner as its config's "owner" object, the
-// committed config's tree depth, and the deployed addresses as its receipts.
+// deployForInit is deployForInitWithMint with the config's "private-mint"
+// left out, which is off: the deployment has no PrivateMintVerifier.
 func deployForInit(t *testing.T, owner map[string]any) *testDeployment {
+	t.Helper()
+	return deployForInitWithMint(t, owner, false)
+}
+
+// deployForInitWithMint deploys EnygmaDvp, the Verifier, the Poseidon
+// contracts and both vaults as cmd/deploy does, and writes projectRoot's
+// project root, with owner as its config's "owner" object, the committed
+// config's tree depth, and the deployed addresses as its receipts. With
+// privateMint, the config turns "private-mint" on, and the deployment has a
+// PrivateMintVerifier (d.privateMint) and its receipt, as cmd/deploy leaves
+// them under that switch.
+func deployForInitWithMint(t *testing.T, owner map[string]any, privateMint bool) *testDeployment {
 	t.Helper()
 	key, err := crypto.HexToECDSA(testDeployerKey)
 	if err != nil {
@@ -205,25 +215,33 @@ func deployForInit(t *testing.T, owner map[string]any) *testDeployment {
 	wrapper, _ := deploy("PoseidonWrapper", map[string]common.Address{"PoseidonT3": t3, "PoseidonT5": t5})
 	d.verifier, d.verifierABI = deploy("Verifier", nil)
 	d.dvp, d.dvpABI = deploy("EnygmaDvp", nil, wrapper, testG16Verifier)
-	d.privateMint, _ = deploy("PrivateMintVerifier", nil)
+	if privateMint {
+		d.privateMint, _ = deploy("PrivateMintVerifier", nil)
+	}
 	d.vault0, _ = deploy("Erc20CoinVault", nil, d.dvp)
 	d.vaultUsdr, _ = deploy("Erc20CoinVault", nil, d.dvp)
 	d.chain.sent = nil
 
 	d.root = projectRoot(t, func([]map[string]any) {})
-	writeJSON(t, filepath.Join(d.root, "build", "receipts.json"), map[string]any{
-		"EnygmaDvp":           map[string]string{"contractAddress": d.dvp.Hex()},
-		"Verifier":            map[string]string{"contractAddress": d.verifier.Hex()},
-		"G16Verifier":         map[string]string{"contractAddress": testG16Verifier.Hex()},
-		"PrivateMintVerifier": map[string]string{"contractAddress": d.privateMint.Hex()},
-		"Erc20CoinVault":      map[string]string{"contractAddress": d.vault0.Hex()},
-		"ERC20":               map[string]string{"contractAddress": testToken.Hex()},
-		"UsdrCoinVault":       map[string]string{"contractAddress": d.vaultUsdr.Hex()},
-		"UsdrERC20":           map[string]string{"contractAddress": testUsdrToken.Hex()},
-	})
+	receipts := map[string]any{
+		"EnygmaDvp":      map[string]string{"contractAddress": d.dvp.Hex()},
+		"Verifier":       map[string]string{"contractAddress": d.verifier.Hex()},
+		"G16Verifier":    map[string]string{"contractAddress": testG16Verifier.Hex()},
+		"Erc20CoinVault": map[string]string{"contractAddress": d.vault0.Hex()},
+		"ERC20":          map[string]string{"contractAddress": testToken.Hex()},
+		"UsdrCoinVault":  map[string]string{"contractAddress": d.vaultUsdr.Hex()},
+		"UsdrERC20":      map[string]string{"contractAddress": testUsdrToken.Hex()},
+	}
+	if privateMint {
+		receipts["PrivateMintVerifier"] = map[string]string{"contractAddress": d.privateMint.Hex()}
+	}
+	writeJSON(t, filepath.Join(d.root, "build", "receipts.json"), receipts)
 	editConfig(t, d.root, func(cfg map[string]any) {
 		cfg["owner"] = owner
 		cfg["circom"].(map[string]any)["meta-parameters"] = map[string]any{"tree-depth": committedTreeDepth(t)}
+		if privateMint {
+			cfg["private-mint"] = true
+		}
 	})
 
 	saved := initProjectRoot
@@ -278,6 +296,42 @@ func (d *testDeployment) vaults(t *testing.T) [2]common.Address {
 	return v
 }
 
+// mintVerifiers returns the address each registerPrivateMintVerifier call on
+// d's EnygmaDvp set, oldest first, read from its OwnerCall logs: EnygmaDvp
+// has no getter for its mint verifier.
+func (d *testDeployment) mintVerifiers(t *testing.T) []common.Address {
+	t.Helper()
+	register := d.dvpABI.Methods["registerPrivateMintVerifier"]
+	ownerCall := d.dvpABI.Events["OwnerCall"]
+	if register.ID == nil || ownerCall.ID == (common.Hash{}) {
+		t.Fatal("the shipped EnygmaDvp has no registerPrivateMintVerifier or no OwnerCall event")
+	}
+	// OwnerCall(caller, selector, data): the selector is the second indexed
+	// field, a bytes4 at the front of its topic.
+	var selector common.Hash
+	copy(selector[:], register.ID)
+	logs, err := d.chain.FilterLogs(context.Background(), ethereum.FilterQuery{
+		Addresses: []common.Address{d.dvp},
+		Topics:    [][]common.Hash{{ownerCall.ID}, nil, {selector}},
+	})
+	if err != nil {
+		t.Fatalf("read EnygmaDvp's OwnerCall logs: %v", err)
+	}
+	var set []common.Address
+	for _, l := range logs {
+		fields, err := ownerCall.Inputs.NonIndexed().Unpack(l.Data)
+		if err != nil {
+			t.Fatalf("unpack OwnerCall: %v", err)
+		}
+		args, err := register.Inputs.Unpack(fields[0].([]byte)[4:])
+		if err != nil {
+			t.Fatalf("unpack registerPrivateMintVerifier's calldata: %v", err)
+		}
+		set = append(set, args[0].(common.Address))
+	}
+	return set
+}
+
 // checkNoVaultBeforeTheFreeze fails when d has a vault registered while its
 // Verifier is not frozen: a vault takes the Verifier for good, so init
 // freezes the Verifier's keys first.
@@ -293,8 +347,9 @@ func (d *testDeployment) checkNoVaultBeforeTheFreeze(t *testing.T) {
 
 // checkInitialized fails unless d is initialized as init leaves a
 // deployment: the Verifier's backend and keys in place and frozen, both
-// vaults registered, the USDr settings and fees set, and the roles with
-// governance if not nil, else with the deployer.
+// vaults registered, the USDr settings and fees set, the roles with
+// governance if not nil, else with the deployer, and d's PrivateMintVerifier
+// registered if it has one, else none.
 func (d *testDeployment) checkInitialized(t *testing.T, relayerFee, usdrFee int64, governance *common.Address) {
 	t.Helper()
 	want := map[string][2]interface{}{
@@ -328,6 +383,19 @@ func (d *testDeployment) checkInitialized(t *testing.T, relayerFee, usdrFee int6
 	for what, gw := range want {
 		if gw[0] != gw[1] {
 			t.Errorf("%s = %v, want %v", what, gw[0], gw[1])
+		}
+	}
+	registered := d.mintVerifiers(t)
+	if d.privateMint == (common.Address{}) {
+		if len(registered) != 0 {
+			t.Errorf("init registered the mint verifier %v with private-mint off", registered)
+		}
+	} else if len(registered) == 0 {
+		t.Errorf("init registered no mint verifier with private-mint on, want %s", d.privateMint.Hex())
+	}
+	for _, v := range registered {
+		if v != d.privateMint {
+			t.Errorf("init registered the mint verifier %s, want only the deployment's %s", v.Hex(), d.privateMint.Hex())
 		}
 	}
 	// The keys, in their slots: the two projectRoot's manifest pins.
@@ -425,20 +493,24 @@ func TestInitHandsTheRolesToGovernance(t *testing.T) {
 	d.checkInitialized(t, 7, 3, &testGovernance)
 }
 
-// A run on a deployment init finished sends nothing it already did: only
-// registerPrivateMintVerifier, which sets the same address again (EnygmaDvp
-// has no getter for it), and after a handover nothing at all.
+// A run on a deployment init finished sends nothing it already did. With
+// "private-mint" on it sends registerPrivateMintVerifier, which sets the same
+// address again (EnygmaDvp has no getter for it); after a handover it sends
+// nothing at all.
 func TestInitRunAgainSendsOnlyWhatItCannotRead(t *testing.T) {
 	for name, tc := range map[string]struct {
-		owner map[string]any
-		gov   *common.Address
-		want  []string
+		owner       map[string]any
+		privateMint bool
+		gov         *common.Address
+		want        []string
 	}{
-		"without governance": {fees("7", "3"), nil, []string{"registerPrivateMintVerifier"}},
-		"after a handover":   {withGovernance(fees("7", "3")), &testGovernance, nil},
+		"without governance":                {fees("7", "3"), false, nil, nil},
+		"with private-mint on":              {fees("7", "3"), true, nil, []string{"registerPrivateMintVerifier"}},
+		"after a handover":                  {withGovernance(fees("7", "3")), false, &testGovernance, nil},
+		"private-mint on, after a handover": {withGovernance(fees("7", "3")), true, &testGovernance, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := deployForInit(t, tc.owner)
+			d := deployForInitWithMint(t, tc.owner, tc.privateMint)
 			if err := initializePayment(); err != nil {
 				t.Fatalf("first initializePayment = %v", err)
 			}
@@ -460,15 +532,33 @@ func TestInitRunAgainSendsOnlyWhatItCannotRead(t *testing.T) {
 // holds the stopped run's transaction unmined, the next run refuses to start
 // and sends nothing; once the node mines it, a run finishes.
 func TestInitCarriesOnAfterARunThatStopped(t *testing.T) {
-	d := deployForInit(t, withGovernance(fees("7", "3")))
+	checkInitCarriesOn(t, false, func(string) bool { return true })
+}
+
+// With "private-mint" on, a run has one more transaction,
+// registerPrivateMintVerifier: stopped there, it is finished the same way.
+func TestInitCarriesOnAfterARunThatStoppedAtTheMintVerifier(t *testing.T) {
+	checkInitCarriesOn(t, true, func(method string) bool { return method == "registerPrivateMintVerifier" })
+}
+
+// checkInitCarriesOn stops a run, with "private-mint" as privateMint, at each
+// of its transactions whose method stopAt takes, each way a send can stop,
+// and checks that a later run finishes it. It fails when stopAt takes none.
+func checkInitCarriesOn(t *testing.T, privateMint bool, stopAt func(method string) bool) {
+	d := deployForInitWithMint(t, withGovernance(fees("7", "3")), privateMint)
 	if err := initializePayment(); err != nil {
 		t.Fatalf("initializePayment = %v", err)
 	}
 	clean := d.chain.sent
+	stops := 0
 	for stop := range clean {
+		if !stopAt(clean[stop]) {
+			continue
+		}
+		stops++
 		for _, how := range []stopHow{stopBeforeSending, stopUnmined, stopMined} {
 			t.Run(fmt.Sprintf("stopped at %d %s, %s", stop+1, clean[stop], how), func(t *testing.T) {
-				d := deployForInit(t, withGovernance(fees("7", "3")))
+				d := deployForInitWithMint(t, withGovernance(fees("7", "3")), privateMint)
 				d.chain.stopAt, d.chain.stopHow = stop, how
 				if err := initializePayment(); err == nil || !strings.Contains(err.Error(), "init stopped") {
 					t.Fatalf("first initializePayment = %v, want it stopped", err)
@@ -490,6 +580,62 @@ func TestInitCarriesOnAfterARunThatStopped(t *testing.T) {
 				d.checkInitialized(t, 7, 3, &testGovernance)
 			})
 		}
+	}
+	if stops == 0 {
+		t.Fatalf("the run sent %v: no transaction to stop at", clean)
+	}
+}
+
+// Init registers a mint verifier only when the config turns "private-mint"
+// on: then it registers the deployment's, once, before it registers a vault.
+// With the switch off it registers none, whatever the receipts hold.
+func TestInitRegistersAMintVerifierOnlyWhenTheConfigAsks(t *testing.T) {
+	t.Run("on", func(t *testing.T) {
+		d := deployForInitWithMint(t, fees("7", "3"), true)
+		if err := initializePayment(); err != nil {
+			t.Fatalf("initializePayment = %v", err)
+		}
+		d.checkInitialized(t, 7, 3, nil)
+		if got := d.mintVerifiers(t); len(got) != 1 || got[0] != d.privateMint {
+			t.Fatalf("init registered the mint verifiers %v, want %s once", got, d.privateMint.Hex())
+		}
+		registered, vault := -1, -1
+		for i, method := range d.chain.sent {
+			switch {
+			case method == "registerPrivateMintVerifier":
+				registered = i
+			case method == "registerVault" && vault < 0:
+				vault = i
+			}
+		}
+		if registered < 0 || vault < 0 || registered > vault {
+			t.Fatalf("init sent %v, want registerPrivateMintVerifier before the first registerVault", d.chain.sent)
+		}
+	})
+	t.Run("off, with a PrivateMintVerifier in the receipts", func(t *testing.T) {
+		d := deployForInitWithMint(t, fees("7", "3"), true)
+		editConfig(t, d.root, func(cfg map[string]any) { cfg["private-mint"] = false })
+		if err := initializePayment(); err != nil {
+			t.Fatalf("initializePayment = %v", err)
+		}
+		if got := d.mintVerifiers(t); len(got) != 0 {
+			t.Fatalf("init registered the mint verifier %v with private-mint off", got)
+		}
+	})
+}
+
+// With "private-mint" on and no PrivateMintVerifier in the receipts, as
+// cmd/deploy leaves them with the switch off, init refuses before it sends
+// anything.
+func TestInitRefusesPrivateMintWithNoVerifierDeployed(t *testing.T) {
+	d := deployForInit(t, fees("7", "3"))
+	editConfig(t, d.root, func(cfg map[string]any) { cfg["private-mint"] = true })
+	err := initializePayment()
+	if want := "receipts.json has no PrivateMintVerifier"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("initializePayment = %v, want a refusal containing %q", err, want)
+	}
+	if len(d.chain.sent) != 0 {
+		t.Fatalf("init sent %v before refusing", d.chain.sent)
 	}
 }
 

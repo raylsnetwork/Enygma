@@ -109,6 +109,10 @@ interface IAbstractCoinVault {
     // spent in.
     error DvpLegVaultMismatch();
     error ZeroWithdrawAmount();
+    // A deposit into a vault closed to deposits (closeDeposits).
+    error DepositsClosed();
+    // closeDeposits on a vault, still open to deposits, that holds a note.
+    error VaultHoldsNotes();
 
     error InvalidAuditorPublicKey();
 
@@ -142,6 +146,10 @@ interface IAbstractCoinVault {
     function registerCoins(
         uint256[] memory commitments
     ) external returns (bool);
+
+    // Closes the vault to deposits for good: EnygmaDvp calls it when it flags
+    // the vault mintable (setVaultMintable).
+    function closeDeposits() external;
 
     function lockCoin(
         uint256 treeNumber,

@@ -2,6 +2,7 @@
   "id": "EnygmaDvpPayment",
   "desc": "dedicated Payment deployment — ported from enygma_retail_payments, plus USDr",
   "_warning": "DEMO ONLY — the private keys below are accounts of this repository's own development mnemonic (the one in enygma_dvp/hardhat.config.js), not Hardhat's default accounts. They are public because this repository publishes them. Never use them on any real network or with real funds.",
+  "private-mint": false,
   "network": {
     "host": "127.0.0.1",
     "port": "8545",
