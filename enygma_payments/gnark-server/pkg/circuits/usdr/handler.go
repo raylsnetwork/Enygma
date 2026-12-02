@@ -13,6 +13,8 @@ import (
 
 	utils "enygma_payments/gnark-server/utils"
 
+	"enygma_gnark_shared/proverhttp"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16"
 	groth16_bn254 "github.com/consensys/gnark/backend/groth16/bn254"
@@ -107,13 +109,13 @@ func NewHandler(pkPath, vkPath string) gin.HandlerFunc {
 
 		witnessFull, err := frontend.NewWitness(&witness, ecc.BN254.ScalarField())
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid witness: %v", err)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid witness: " + proverhttp.WitnessFailure})
 			return
 		}
 
 		proof, err := groth16.Prove(ccs, pk, witnessFull)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("proof generation failed: %v", err)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "proof generation failed: " + proverhttp.ProveFailure(err)})
 			return
 		}
 
