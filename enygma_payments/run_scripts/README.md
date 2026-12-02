@@ -71,9 +71,25 @@ hash of the reviewed artifact's `deployedBytecode`.
 | Kind | Split count | Setter | Verifying key relative to `gnark-server` |
 | --- | --- | --- | --- |
 | 0 | 0 | `addVerifier` | `keys/EnygmaVk.key` |
-| 3 | 0 | `addFeeVerifier` | `keys/EnygmaFeeVk.key` |
 | 4 | 0 | `addBurnVerifier` | `keys/BurnVk.key` |
 | 5 | 0 | `addUsdrVerifier` | `keys/UsdrVk.key` |
+
+### Register the fee verifier only with keys sealed for the current fee circuit
+
+Leave kind 3 (`addFeeVerifier` with `keys/EnygmaFeeVk.key`) unregistered until
+a Phase 2 ceremony has sealed `EnygmaFee` keys for the fee circuit as it is in
+this tree. While it is unset, `transferWithFee()` cannot run.
+
+The fee circuit derives each message tag and blinding factor from the
+transfer circuit's per-slot nonce, `Poseidon(Nullifier, Poseidon(SenderId,
+AnonymitySet[i]))`. An earlier fee circuit used the epoch `BlockNumber` there,
+and keys sealed for it still accept proofs built that way. With such a
+verifier, two fee transfers in one epoch repeat every receiver's tag, and the
+difference of one slot's two commitment deltas is `(v1 - v2)·G`, so a chain
+observer learns the sender, the receivers and the amounts. Seal the fee
+circuit from a fresh `go run ./cmd/export_r1cs` export, then register kind 3
+the way the table describes for the other kinds, with the sealed
+`EnygmaFeeVk.key` and a verifier built from it.
 
 ### Do not register the withdraw and deposit verifiers
 
