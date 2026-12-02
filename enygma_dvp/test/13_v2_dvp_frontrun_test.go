@@ -158,7 +158,7 @@ func TestV2DvP_FrontRun(t *testing.T) {
 
 		// Bob completes normally.
 		bobTx, err := tc.dvp.Transact(tc.auth, "submitPartialSettlement",
-			p.bobReceipt, big.NewInt(1), big.NewInt(1), big.NewInt(0))
+			p.bobReceipt, big.NewInt(1), big.NewInt(1), deadline)
 		if err != nil {
 			t.Fatalf("Bob second leg after attacker's leg 1: %v", err)
 		}
@@ -237,7 +237,7 @@ func TestV2DvP_FrontRun(t *testing.T) {
 
 		// A third party submits Bob's (public) receipt.
 		tx, err := tc.dvp.Transact(attacker, "submitPartialSettlement",
-			p.bobReceipt, big.NewInt(1), big.NewInt(1), big.NewInt(0))
+			p.bobReceipt, big.NewInt(1), big.NewInt(1), deadline)
 		if err != nil {
 			t.Fatalf("third-party second leg rejected: %v", err)
 		}

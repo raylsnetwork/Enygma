@@ -79,8 +79,8 @@ func TestV2ReceiptShape_Erc20(t *testing.T) {
 	relayerFee := []*big.Int{n(0), n(0), root, n(11), n(21), n(22), n(23), vault, n(5), ch}
 	usdrFee := []*big.Int{n(0), n(0), root, n(11), n(21), n(22), vault, n(5), n(1), ch}
 	counterVault := n(0xc0)
-	// [message = commitA, tree, root, nullifier, commitB, commitA, revertCommitA, counterVault, deadline, groupId]
-	initiator := []*big.Int{n(31), n(0), root, n(11), n(32), n(31), n(33), counterVault, n(1_800_000_000), n(0)}
+	// [message = commitA, tree, root, nullifier, commitB, commitA, revertCommitA, counterVault, deadline, groupId, vault]
+	initiator := []*big.Int{n(31), n(0), root, n(11), n(32), n(31), n(33), counterVault, n(1_800_000_000), n(0), vault}
 
 	honest := []struct {
 		name      string
@@ -109,6 +109,7 @@ func TestV2ReceiptShape_Erc20(t *testing.T) {
 		{"(b) Payment2in claiming 1 output", payment2in, 2, 1},
 		{"(b) Payment2in claiming 3 outputs", payment2in, 2, 3},
 		{"(c) DvP Initiator claiming 0 outputs", initiator, 1, 0},
+		{"DvP Initiator claiming a relayer-fee payment's 3 outputs", initiator, 1, 3},
 		{"Payment claiming 1 output", payment, 1, 1},
 		{"Payment claiming 2 inputs", payment, 2, 2},
 		{"Payment2in claiming 1 input", payment2in, 1, 2},
@@ -124,10 +125,11 @@ func TestV2ReceiptShape_Erc20(t *testing.T) {
 		}
 	}
 
-	// Three outputs and ten signals selects PaymentRelayerFeePublic. Its
-	// vault binding rejects this statement before the payment verifier.
-	if r := s.check(initiator, 1, 3); r == "" {
-		t.Error("a DvP initiator was accepted as a relayer-fee payment")
+	// Two inputs, two outputs and eleven signals selects Payment2in. Its
+	// vault binding (the statement's tenth signal, the initiator's GroupId)
+	// rejects this statement before the payment verifier.
+	if r := s.check(initiator, 2, 2); r == "" {
+		t.Error("a DvP initiator was accepted as a Payment2in payment")
 	}
 
 	// The leg gate takes the initiator, whatever counts it claims: it
@@ -136,6 +138,13 @@ func TestV2ReceiptShape_Erc20(t *testing.T) {
 		if r := s.checkDvp(initiator, 1, nOut); r != "" {
 			t.Errorf("checkDvpReceiptConditions on a DvP Initiator claiming %d outputs: %s", nOut, r)
 		}
+	}
+	// ...but only one whose proof names this vault as the one its note is
+	// spent in, whatever root it carries.
+	elsewhere := append([]*big.Int(nil), initiator...)
+	elsewhere[len(elsewhere)-1] = n(0xbad)
+	if r := s.checkDvp(elsewhere, 1, 1); r != "DvpLegVaultMismatch" {
+		t.Errorf("checkDvpReceiptConditions on a DvP Initiator spent in another vault: got %q, want DvpLegVaultMismatch", r)
 	}
 
 	// The vault-address binding runs for every Payment-family shape.

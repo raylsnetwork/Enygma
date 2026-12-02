@@ -8,9 +8,9 @@
 // imported without gnark.
 package layout
 
-// DvpInitiator statement layout (10 public signals).
+// DvpInitiator statement layout (11 public signals).
 const (
-	DvpInitiatorLen = 10
+	DvpInitiatorLen = 11
 
 	DvpInitiatorMessageOffset = 0
 	DvpInitiatorMessageSize   = 1
@@ -41,11 +41,14 @@ const (
 
 	DvpInitiatorGroupIdOffset = 9
 	DvpInitiatorGroupIdSize   = 1
+
+	DvpInitiatorVaultOffset = 10
+	DvpInitiatorVaultSize   = 1
 )
 
-// DvpDestination statement layout (6 public signals).
+// DvpDestination statement layout (9 public signals).
 const (
-	DvpDestinationLen = 6
+	DvpDestinationLen = 9
 
 	DvpDestinationMessageOffset = 0
 	DvpDestinationMessageSize   = 1
@@ -64,6 +67,15 @@ const (
 
 	DvpDestinationCounterVaultOffset = 5
 	DvpDestinationCounterVaultSize   = 1
+
+	DvpDestinationDeadlineOffset = 6
+	DvpDestinationDeadlineSize   = 1
+
+	DvpDestinationGroupIdOffset = 7
+	DvpDestinationGroupIdSize   = 1
+
+	DvpDestinationVaultOffset = 8
+	DvpDestinationVaultSize   = 1
 )
 
 // PrivateMint statement layout (4 public signals).

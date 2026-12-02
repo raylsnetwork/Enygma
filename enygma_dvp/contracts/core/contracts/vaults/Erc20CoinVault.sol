@@ -533,7 +533,8 @@ contract Erc20CoinVault is AbstractCoinVault {
     //   (1, 3)             PAYMENT_RELAYER_FEE_LEN  PaymentRelayerFee
     //   (2, 2)             PAYMENT2IN_LEN           Payment2in
     //
-    // PaymentRelayerFee, UsdrFee and DvpInitiator share a statement length.
+    // PaymentRelayerFee and UsdrFee share a statement length, as do Payment2in
+    // and DvpInitiator, and PaymentFee and DvpDestination.
     // The payment verifier slot pins the circuit after the (input, output,
     // length) dispatch. DvP legs go to checkDvpReceiptConditions.
     //
@@ -699,6 +700,9 @@ contract Erc20CoinVault is AbstractCoinVault {
     ) public view override returns (bool) {
         if (receipt.statement.length != DVP_INITIATOR_LEN) revert InvalidStatmentSize();
         DvpReceipt.Leg memory leg = DvpReceipt.read(receipt.statement);
+        // The proof names the vault its note is spent in: a leg checked
+        // against another vault whose tree has the same root is refused.
+        if (leg.vault != uint256(uint160(address(this)))) revert DvpLegVaultMismatch();
 
         if (leg.commitment == receipt.statement[Dsl.DVP_INITIATOR_COMMIT_A_OFFSET]) {
             revert JoinSplitWithSameCommitments();

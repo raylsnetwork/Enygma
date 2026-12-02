@@ -63,10 +63,11 @@ func TestV2DvpRelayerLock_VerifiedAndOwned(t *testing.T) {
 	vaultID := big.NewInt(0)
 	tree := big.NewInt(0)
 	// A DvP initiator leg in the ERC-20 vault, in DvpInitiator's layout:
-	// [message, tree, root, nullifier, commitB, commitA, revertCommitA, counterVault, deadline, groupId].
+	// [message, tree, root, nullifier, commitB, commitA, revertCommitA, counterVault, deadline, groupId, vault].
+	vaultSignal := new(big.Int).SetBytes(vault.Bytes())
 	leg := func(root *big.Int, nf, commitB int64) onchainProofReceipt {
 		return legacyReceipt([]*big.Int{big.NewInt(0x5eed), tree, root, big.NewInt(nf),
-			big.NewInt(commitB), big.NewInt(12), big.NewInt(13), new(big.Int).SetBytes(vault.Bytes()), big.NewInt(1_800_000_000), big.NewInt(0)}, 1, 1)
+			big.NewInt(commitB), big.NewInt(12), big.NewInt(13), vaultSignal, big.NewInt(1_800_000_000), big.NewInt(0), vaultSignal}, 1, 1)
 	}
 	locked := func(nf int64) bool {
 		return e.call(vABI, vault, "lockedNullifiers", tree, big.NewInt(nf)).(bool)
@@ -79,6 +80,22 @@ func TestV2DvpRelayerLock_VerifiedAndOwned(t *testing.T) {
 		}
 		if locked(701) {
 			t.Fatal("a receipt with an unknown Merkle root locked its nullifier")
+		}
+	})
+
+	t.Run("a leg spent in another vault locks nothing", func(t *testing.T) {
+		elsewhere := leg(root, 705, 11)
+		elsewhere.Statement[layout.DvpInitiatorVaultOffset] = big.NewInt(0xbad)
+		// The vault's error is not in EnygmaDvp's ABI: name it through the
+		// vault's own check, which the lock calls.
+		if got := e.send(vABI, vault, "checkDvpReceiptConditions", elsewhere); got != "DvpLegVaultMismatch" {
+			t.Fatalf("vault check of a leg naming another vault: got %q, want DvpLegVaultMismatch", got)
+		}
+		if got := e.send(dvpABI, dvp, "lockReceiptNullifiers", elsewhere, vaultID); got == "" {
+			t.Fatal("a leg naming another vault was locked")
+		}
+		if locked(705) {
+			t.Fatal("a leg naming another vault locked its nullifier")
 		}
 	})
 
@@ -163,8 +180,9 @@ func newRelayerLockFixture(t *testing.T, extra ...*ecdsa.PrivateKey) *relayerLoc
 
 // leg is a DvP initiator leg in vault 0, tree 0, spending nullifier nf.
 func (f *relayerLockFixture) leg(nf int64) onchainProofReceipt {
+	vault := new(big.Int).SetBytes(f.vault.Bytes())
 	return legacyReceipt([]*big.Int{big.NewInt(0x5eed), big.NewInt(0), f.root, big.NewInt(nf),
-		big.NewInt(11), big.NewInt(12), big.NewInt(13), new(big.Int).SetBytes(f.vault.Bytes()), big.NewInt(1_800_000_000), big.NewInt(0)}, 1, 1)
+		big.NewInt(11), big.NewInt(12), big.NewInt(13), vault, big.NewInt(1_800_000_000), big.NewInt(0), vault}, 1, 1)
 }
 
 func (f *relayerLockFixture) locked(nf int64) bool {
@@ -323,21 +341,30 @@ func TestV2DvpAtomicSettlementTerms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each leg proves its own group and deadline: the initiator's (pay) and
+	// the destination's (delivery), whose terms otherwise are group 1 and an
+	// hour from now.
 	for _, tc := range []struct {
-		name, want        string
-		groupID, deadline uint64
+		name, want                        string
+		groupID, deadline                 uint64
+		deliveryGroupID, deliveryDeadline uint64
 	}{
-		{"expired proof", "SwapDeadlineExpired", 0, head.Time - 1},
-		{"different group", "SwapGroupMismatch", 1, head.Time + 3600},
-		{"unregistered vault pair", "InvalidSwapGroupPair", 0, head.Time + 3600},
+		{"expired proof", "SwapDeadlineExpired", 0, head.Time - 1, 1, head.Time + 3600},
+		{"different group", "SwapGroupMismatch", 1, head.Time + 3600, 1, head.Time + 3600},
+		{"expired destination proof", "SwapDeadlineExpired", 0, head.Time + 3600, 1, head.Time - 1},
+		{"destination in a different group", "SwapGroupMismatch", 0, head.Time + 3600, 0, head.Time + 3600},
+		{"unregistered vault pair", "InvalidSwapGroupPair", 0, head.Time + 3600, 1, head.Time + 3600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pay := f.leg(911)
 			pay.Statement[layout.DvpInitiatorGroupIdOffset] = new(big.Int).SetUint64(tc.groupID)
 			pay.Statement[layout.DvpInitiatorDeadlineOffset] = new(big.Int).SetUint64(tc.deadline)
+			vault := new(big.Int).SetBytes(f.vault.Bytes())
+			// [message = commitB, tree, root, nullifier, commitA, counterVault, deadline, groupId, vault]
 			delivery := legacyReceipt([]*big.Int{
 				pay.Statement[layout.DvpInitiatorCommitBOffset], zero, f.root, big.NewInt(912),
-				pay.Statement[layout.DvpInitiatorMessageOffset], new(big.Int).SetBytes(f.vault.Bytes()),
+				pay.Statement[layout.DvpInitiatorMessageOffset], vault,
+				new(big.Int).SetUint64(tc.deliveryDeadline), new(big.Int).SetUint64(tc.deliveryGroupID), vault,
 			}, 1, 1)
 			if got := f.e.send(f.dvpABI, f.dvp, "swapOnGroupPair", pay, delivery, zero, one, zero, one); got != tc.want {
 				t.Fatalf("swapOnGroupPair reverted with %q, want %s", got, tc.want)

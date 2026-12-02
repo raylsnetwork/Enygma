@@ -813,7 +813,7 @@ func stepDvpInitiator(fs *FlowState) {
 		emitStep(b, "dvp_initiator", "error", "DvP Initiator Proof", fmt.Errorf("read chain time: %w", err).Error())
 		return
 	}
-	terms := core.DvPInitiatorTerms{Deadline: latest.Time + deadlineWindowSeconds, GroupID: groupFungible}
+	terms := core.DvPLegTerms{Deadline: latest.Time + deadlineWindowSeconds, GroupID: groupFungible}
 	proofStart := time.Now()
 	initiatorResult, err := fs.gnarkClient.DvPInitiatorProof(
 		core.KeyPair{PrivateKey: fs.aliceSpend.PrivateKey, PublicKey: fs.aliceSpend.PublicKey},
@@ -823,6 +823,7 @@ func stepDvpInitiator(fs *FlowState) {
 		fs.nftAmountBig, fs.nftTokenIdBig,
 		big.NewInt(0),
 		aliceMerkleProof, merkleDepth,
+		new(big.Int).SetBytes(fs.erc20VaultAddr.Bytes()),
 		new(big.Int).SetBytes(fs.erc721VaultAddr.Bytes()),
 		terms,
 	)
@@ -922,7 +923,10 @@ func stepDvpDestination(fs *FlowState) {
 		fs.initiatorResult.CommitA(),
 		big.NewInt(0),
 		fs.bobMerkleProof, merkleDepth,
+		new(big.Int).SetBytes(fs.erc721VaultAddr.Bytes()),
 		new(big.Int).SetBytes(fs.erc20VaultAddr.Bytes()),
+		// Bob's leg settles only up to Alice's deadline.
+		core.DvPLegTerms{Deadline: fs.initiatorResult.Deadline().Uint64(), GroupID: groupNonFung},
 	)
 	if err != nil {
 		emitStep(b, "dvp_destination", "error", "DvP Destination Proof", fmt.Errorf("DvPDestinationProof: %w", err).Error())
@@ -1002,7 +1006,7 @@ func stepSettleBob(fs *FlowState) {
 	client := fs.client
 	emitStep(b, "settle_bob", "running", "Bob Submits (Leg 2/2)", "Bob submits his ERC721 leg — settles the swap atomically…")
 
-	bobTx, err := fs.dvp.Transact(fs.auth, "submitPartialSettlement", fs.bobReceipt, big.NewInt(vaultIdErc721), big.NewInt(groupNonFung), big.NewInt(0))
+	bobTx, err := fs.dvp.Transact(fs.auth, "submitPartialSettlement", fs.bobReceipt, big.NewInt(vaultIdErc721), fs.destinationResult.GroupID(), fs.destinationResult.Deadline())
 	if err != nil {
 		emitStep(b, "settle_bob", "error", "Bob Submits (Leg 2/2)", fmt.Errorf("submitPartialSettlement: %w", err).Error())
 		return

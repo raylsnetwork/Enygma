@@ -159,6 +159,7 @@ Generates a proof for the initiator side of a Delivery-vs-Payment (DvP) swap. Al
   "stCounterVault":  "string (required) — address (decimal) of the vault Alice must be paid from",
   "stDeadline":      "string (required) — Unix timestamp in seconds",
   "stGroupId":       "string (required) — group ID of Alice's input vault",
+  "stVault":         "string (required) — address (decimal) of the vault Alice's input note is spent in",
 
   "wtSpendKeyIn":   "string (required)",
   "wtValueIn":      "string (required)",
@@ -190,6 +191,7 @@ Generates a proof for the initiator side of a Delivery-vs-Payment (DvP) swap. Al
 | `stCounterVault` | Address of the vault Alice expects to be paid from (the counterparty's vault). Must be non-zero; `EnygmaDvp` rejects a settlement from any other vault with `CounterVaultMismatch` |
 | `stDeadline` | Proof-bound deadline in Unix seconds. When opening a swap, it must be 15 minutes to 30 days after the transaction's block timestamp. |
 | `stGroupId` | Proof-bound asset group of Alice's input vault. Group zero is the default fungible group. |
+| `stVault` | Address of the vault Alice's input note is spent in. Must be non-zero; that vault refuses a leg naming another one with `DvpLegVaultMismatch` |
 
 **Private witnesses (`wt` prefix):**
 
@@ -217,7 +219,7 @@ Generates a proof for the initiator side of a Delivery-vs-Payment (DvP) swap. Al
     "stMessage",
     "stTreeNumber", "stMerkleRoot", "stNullifier",
     "stCommitB", "stCommitA", "stRevertCommitA",
-    "stCounterVault"
+    "stCounterVault", "stDeadline", "stGroupId", "stVault"
   ]
 }
 ```
@@ -225,7 +227,7 @@ Generates a proof for the initiator side of a Delivery-vs-Payment (DvP) swap. Al
 | Field | Type | Description |
 |---|---|---|
 | `proof` | `[8]string` | Groth16 proof in Remix/Solidity order |
-| `publicSignal` | `[8]string` | `[msg, treeNum, root, nullifier, commitB, commitA, revertCommitA, counterVault]` |
+| `publicSignal` | `[11]string` | `[msg, treeNum, root, nullifier, commitB, commitA, revertCommitA, counterVault, deadline, groupId, vault]` |
 
 ---
 
@@ -243,6 +245,9 @@ Generates a proof for the destination side of a DvP swap. Bob proves ownership o
   "stNullifier":  "string (required)",
   "stCommitA":    "string (required) — output commitment for Alice",
   "stCounterVault": "string (required) — address (decimal) of the vault Bob must be paid from",
+  "stDeadline":     "string (required) — Unix timestamp in seconds: the last time Bob's leg settles",
+  "stGroupId":      "string (required) — group ID of Bob's input vault",
+  "stVault":        "string (required) — address (decimal) of the vault Bob's input note is spent in",
 
   "wtSpendKeyIn":   "string (required)",
   "wtValueIn":      "string (required)",
@@ -266,6 +271,9 @@ Generates a proof for the destination side of a DvP swap. Bob proves ownership o
 | `stNullifier` | Bob's input note nullifier |
 | `stCommitA` | Output commitment for Alice |
 | `stCounterVault` | Address of the vault Bob expects to be paid from (Alice's vault). Must be non-zero; checked by `EnygmaDvp` at settlement |
+| `stDeadline` | Proof-bound deadline in Unix seconds. `EnygmaDvp` settles the leg only up to it, on every path (`SwapDeadlineExpired` afterwards); Bob normally takes Alice's deadline. |
+| `stGroupId` | Proof-bound asset group of Bob's input vault. |
+| `stVault` | Address of the vault Bob's input note is spent in. Must be non-zero; that vault refuses a leg naming another one with `DvpLegVaultMismatch` |
 
 **Private witnesses (`wt` prefix):**
 
@@ -289,7 +297,7 @@ Generates a proof for the destination side of a DvP swap. Bob proves ownership o
     "stMessage",
     "stTreeNumber", "stMerkleRoot", "stNullifier",
     "stCommitA",
-    "stCounterVault"
+    "stCounterVault", "stDeadline", "stGroupId", "stVault"
   ]
 }
 ```
@@ -297,7 +305,7 @@ Generates a proof for the destination side of a DvP swap. Bob proves ownership o
 | Field | Type | Description |
 |---|---|---|
 | `proof` | `[8]string` | Groth16 proof in Remix/Solidity order |
-| `publicSignal` | `[6]string` | `[msg, treeNum, root, nullifier, commitA, counterVault]` |
+| `publicSignal` | `[9]string` | `[msg, treeNum, root, nullifier, commitA, counterVault, deadline, groupId, vault]` |
 
 ---
 

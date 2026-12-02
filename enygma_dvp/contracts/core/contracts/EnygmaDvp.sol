@@ -840,10 +840,10 @@ contract EnygmaDvp is IEnygmaDvp, AccessControl, ReentrancyGuard {
             revert InvalidPartialProofReceipt();
         }
 
-        if (receipt.statement.length == DVP_INITIATOR_LEN) {
-            if (receipt.statement[Dsl.DVP_INITIATOR_DEADLINE_OFFSET] != deadline) revert SwapDeadlineMismatch();
-            if (receipt.statement[Dsl.DVP_INITIATOR_GROUP_ID_OFFSET] != groupId) revert SwapGroupMismatch();
-        }
+        // Both legs prove their deadline and group: the call must name the
+        // same ones.
+        if (leg.deadline != deadline) revert SwapDeadlineMismatch();
+        if (leg.groupId != groupId) revert SwapGroupMismatch();
 
         // checking the receipt, vaultId and groupId validity
         IAbstractCoinVault(_coinVaults[vaultId]).checkDvpReceiptConditions(
@@ -1106,11 +1106,12 @@ contract EnygmaDvp is IEnygmaDvp, AccessControl, ReentrancyGuard {
             );
     }
 
-    function _checkInitiatorTerms(uint256[] memory statement, uint256 groupId) private view {
-        if (statement.length == DVP_INITIATOR_LEN) {
-            if (statement[Dsl.DVP_INITIATOR_GROUP_ID_OFFSET] != groupId) revert SwapGroupMismatch();
-            if (block.timestamp > statement[Dsl.DVP_INITIATOR_DEADLINE_OFFSET]) revert SwapDeadlineExpired();
-        }
+    // Each leg settles only in the group, and up to the deadline, its proof
+    // names: a destination leg handed over for one swap cannot be settled
+    // after that swap's time, on any path.
+    function _checkLegTerms(DvpReceipt.Leg memory leg, uint256 groupId) private view {
+        if (leg.groupId != groupId) revert SwapGroupMismatch();
+        if (block.timestamp > leg.deadline) revert SwapDeadlineExpired();
     }
 
     // CRIT-5 fix: reentrancy protection via vault callbacks.
@@ -1145,8 +1146,8 @@ contract EnygmaDvp is IEnygmaDvp, AccessControl, ReentrancyGuard {
         // Each leg's message is the commitment its counterparty's leg inserts.
         DvpReceipt.Leg memory leg1 = DvpReceipt.read(receipt1.statement);
         DvpReceipt.Leg memory leg2 = DvpReceipt.read(receipt2.statement);
-        _checkInitiatorTerms(receipt1.statement, groupId1);
-        _checkInitiatorTerms(receipt2.statement, groupId2);
+        _checkLegTerms(leg1, groupId1);
+        _checkLegTerms(leg2, groupId2);
         if (leg1.message != leg2.commitment) {
             revert InvalidPaymentMessage();
         }

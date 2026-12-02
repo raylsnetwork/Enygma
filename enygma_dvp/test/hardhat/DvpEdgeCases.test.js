@@ -107,8 +107,8 @@ describe("EnygmaDvp edge cases (#477)", function () {
     const [treeNumber, nullifier, commitB, commitA, revertCommitA] = [0, 5, 11, 12, 13];
     const deadline = (await ethers.provider.getBlock("latest")).timestamp + 24 * 60 * 60;
     // DvpInitiator layout: [message, treeNumber, merkleRoot, nullifier,
-    // commitB, commitA, revertCommitA, counterVault, deadline, groupId].
-    const leg = receipt([commitA, treeNumber, await erc20Vault.merkleRoot(), nullifier, commitB, commitA, revertCommitA, 0, deadline, 0]);
+    // commitB, commitA, revertCommitA, counterVault, deadline, groupId, vault].
+    const leg = receipt([commitA, treeNumber, await erc20Vault.merkleRoot(), nullifier, commitB, commitA, revertCommitA, 0, deadline, 0, BigInt(erc20Vault.address).toString()]);
 
     expect(await dvp.callStatic.submitPartialSettlement(leg, 1, 0, deadline)).to.equal(true);
     await (await dvp.submitPartialSettlement(leg, 1, 0, deadline)).wait();

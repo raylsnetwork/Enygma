@@ -102,6 +102,7 @@ var (
 	selJoinSplitWithSameCommitments = selectorOf("JoinSplitWithSameCommitments()")
 	selInvalidMerkleRoot            = selectorOf("InvalidMerkleRoot()")
 	selDvpLegNotSupported           = selectorOf("DvpLegNotSupported()")
+	selDvpLegVaultMismatch          = selectorOf("DvpLegVaultMismatch()")
 	selErrorString                  = selectorOf("Error(string)")
 )
 
@@ -195,9 +196,16 @@ func TestV2Vaults_DvpLegChecks(t *testing.T) {
 	vaults := deployBareVaults(t, erc20VaultArtifact, erc721VaultArtifact, erc1155VaultArtifact)
 	erc20, erc721, erc1155 := vaults[0], vaults[1], vaults[2]
 	// numberOfInputs/numberOfOutputs are never read for a leg: give them
-	// values no circuit has.
+	// values no circuit has. A fake leg's Vault signal names no vault.
 	initiator := fakeReceipt(layout.DvpInitiatorLen, 0, 7)
 	destination := fakeReceipt(layout.DvpDestinationLen, 0, 7)
+	// boundTo is rc with its Vault signal (at offset) naming v.
+	boundTo := func(rc onchainProofReceipt, offset int, v *bareVault) onchainProofReceipt {
+		st := append([]*big.Int(nil), rc.Statement...)
+		st[offset] = vaultInt(v.addr)
+		rc.Statement = st
+		return rc
+	}
 
 	for _, c := range []struct {
 		name    string
@@ -205,14 +213,19 @@ func TestV2Vaults_DvpLegChecks(t *testing.T) {
 		receipt onchainProofReceipt
 		want    string
 	}{
-		{"Erc20 takes an initiator leg", erc20, initiator, selInvalidMerkleRoot},
+		{"Erc20 takes an initiator leg spent in it", erc20, boundTo(initiator, layout.DvpInitiatorVaultOffset, erc20), selInvalidMerkleRoot},
+		{"Erc20 refuses an initiator leg spent in another vault", erc20, initiator, selDvpLegVaultMismatch},
+		{"Erc20 refuses an initiator leg spent in the NFT vault", erc20, boundTo(initiator, layout.DvpInitiatorVaultOffset, erc721), selDvpLegVaultMismatch},
 		{"Erc20 refuses a destination leg", erc20, destination, selInvalidStatmentSize},
-		// Payment's statement is as long as DvpInitiator's since it gained
-		// StCiphertextHash (as PaymentFee's was before), so a Payment receipt
-		// passes the length check and fails later: a real one at the DvP
-		// verifying key. Payment2in's length is not a leg's.
-		{"Erc20 refuses a Payment2in receipt", erc20, fakeReceipt(layout.Payment2inLen, 2, 2), selInvalidStatmentSize},
-		{"Erc721 takes a destination leg", erc721, destination, selInvalidMerkleRoot},
+		// Payment2in's statement is as long as DvpInitiator's, so a
+		// Payment2in receipt passes the length check and fails later: at the
+		// leg's vault binding (its last signal is its CiphertextHash), and a
+		// real one at the DvP verifying key. Payment's length is not a leg's.
+		{"Erc20 refuses a Payment2in receipt", erc20, fakeReceipt(layout.Payment2inLen, 2, 2), selDvpLegVaultMismatch},
+		{"Erc20 refuses a Payment receipt", erc20, fakeReceipt(layout.PaymentLen, 1, 2), selInvalidStatmentSize},
+		{"Erc721 takes a destination leg spent in it", erc721, boundTo(destination, layout.DvpDestinationVaultOffset, erc721), selInvalidMerkleRoot},
+		{"Erc721 refuses a destination leg spent in another vault", erc721, destination, selDvpLegVaultMismatch},
+		{"Erc721 refuses a destination leg spent in the ERC-20 vault", erc721, boundTo(destination, layout.DvpDestinationVaultOffset, erc20), selDvpLegVaultMismatch},
 		{"Erc721 refuses an initiator leg", erc721, initiator, selInvalidStatmentSize},
 		{"Erc1155 refuses an initiator leg", erc1155, initiator, selDvpLegNotSupported},
 		{"Erc1155 refuses a destination leg", erc1155, destination, selDvpLegNotSupported},
@@ -225,7 +238,7 @@ func TestV2Vaults_DvpLegChecks(t *testing.T) {
 	}
 
 	t.Run("Erc20 refuses an initiator leg whose CommitB is its CommitA", func(t *testing.T) {
-		rc := fakeReceipt(layout.DvpInitiatorLen, 0, 7)
+		rc := boundTo(fakeReceipt(layout.DvpInitiatorLen, 0, 7), layout.DvpInitiatorVaultOffset, erc20)
 		rc.Statement[layout.DvpInitiatorCommitBOffset] = rc.Statement[layout.DvpInitiatorCommitAOffset]
 		if got := erc20.revert("checkDvpReceiptConditions", rc); got != selJoinSplitWithSameCommitments {
 			t.Errorf("checkDvpReceiptConditions reverted %q, want JoinSplitWithSameCommitments (%s)", got, selJoinSplitWithSameCommitments)
@@ -235,25 +248,26 @@ func TestV2Vaults_DvpLegChecks(t *testing.T) {
 	// A leg is not a payment receipt, whatever counts it is sent with.
 	t.Run("Erc20 checkReceiptConditions refuses an initiator leg", func(t *testing.T) {
 		for _, c := range []struct {
-			outputs int
-			want    string
+			inputs, outputs int
+			want            string
 		}{
-			{1, selReceiptShapeMismatch},
-			// Both payment shapes share the length. Each requires the payment
+			{1, 1, selReceiptShapeMismatch},
+			{1, 2, selReceiptShapeMismatch},
+			{1, 3, selReceiptShapeMismatch},
+			// Payment2in's shape shares the length. It requires the payment
 			// statement to name this vault.
-			{2, selErrorString},
-			{3, selErrorString},
+			{2, 2, selErrorString},
 		} {
-			if got := erc20.revert("checkReceiptConditions", fakeReceipt(layout.DvpInitiatorLen, 1, c.outputs)); got != c.want {
-				t.Errorf("numberOfOutputs %d: checkReceiptConditions reverted %q, want %q", c.outputs, got, c.want)
+			if got := erc20.revert("checkReceiptConditions", fakeReceipt(layout.DvpInitiatorLen, c.inputs, c.outputs)); got != c.want {
+				t.Errorf("%d inputs, %d outputs: checkReceiptConditions reverted %q, want %q", c.inputs, c.outputs, got, c.want)
 			}
 		}
 	})
 
 	// transfer() refuses a leg in checkReceiptConditions, not only in its
-	// StMessage guard: with StMessage 0 and three outputs the guard passes.
+	// StMessage guard: with StMessage 0 and two outputs the guard passes.
 	t.Run("Erc20 transfer refuses an initiator leg past the message guard", func(t *testing.T) {
-		rc := fakeReceipt(layout.DvpInitiatorLen, 1, 3)
+		rc := fakeReceipt(layout.DvpInitiatorLen, 2, 2)
 		rc.Statement[layout.DvpInitiatorMessageOffset] = big.NewInt(0)
 		if got := erc20.revert("transfer", rc); got != selErrorString {
 			t.Errorf("transfer reverted %q, want the vault-address check (%s)", got, selErrorString)

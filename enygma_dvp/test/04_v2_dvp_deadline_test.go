@@ -340,7 +340,8 @@ func dvpGenerateProofs(t *testing.T, tc *dvpTestContext, d *dvpDeposits, deadlin
 	//   6. Sets stMessage = commitA (for on-chain cross-referencing)
 	//   7. Generates ZK proof with DvP Initiator circuit (VK slot 23)
 	//
-	// Statement (DvpInitiator): Message = commitA, CommitB, CommitA, RevertCommitA, CounterVault
+	// Statement (DvpInitiator): Message = commitA, CommitB, CommitA, RevertCommitA, CounterVault,
+	// Deadline, GroupId, Vault
 	// NumberOfInputs=1, NumberOfOutputs=1 (only commitB is treated as payment output on-chain)
 	aliceResult, err := tc.gnarkClient.DvPInitiatorProof(
 		core.KeyPair{PrivateKey: d.aliceSpend.PrivateKey, PublicKey: d.aliceSpend.PublicKey},
@@ -354,8 +355,9 @@ func dvpGenerateProofs(t *testing.T, tc *dvpTestContext, d *dvpDeposits, deadlin
 		big.NewInt(0), // stTreeNumber
 		d.aliceMerkleProof,
 		tc.merkleDepth,
+		vaultInt(tc.erc20VaultAddr),
 		vaultInt(tc.erc721VaultAddr),
-		core.DvPInitiatorTerms{Deadline: deadline.Uint64()},
+		core.DvPLegTerms{Deadline: deadline.Uint64()},
 	)
 	if err != nil {
 		t.Fatalf("Alice DvPInitiatorProof: %v", err)
@@ -403,7 +405,7 @@ func dvpGenerateProofs(t *testing.T, tc *dvpTestContext, d *dvpDeposits, deadlin
 	//          = Erc721Commitment(nftTokenId, aliceSpendPk, saltA)
 	// where saltA was derived from Alice's KEM and is passed here off-chain.
 	//
-	// Statement (DvpDestination): Message = commitB, CommitA, CounterVault
+	// Statement (DvpDestination): Message = commitB, CommitA, CounterVault, Deadline, GroupId, Vault
 	// NumberOfInputs=1, NumberOfOutputs=1 (commitA goes into ERC721 vault during settlement)
 	// Bob decapsulates Alice's ML-KEM ciphertext to derive saltB and Alice's payment details.
 	ssBobLocal, err := core.Decapsulate(d.bobView.DecapsKey, aliceResult.CipherText)
@@ -438,7 +440,11 @@ func dvpGenerateProofs(t *testing.T, tc *dvpTestContext, d *dvpDeposits, deadlin
 		big.NewInt(0),     // stTreeNumber
 		d.bobMerkleProof,
 		tc.merkleDepth,
+		vaultInt(tc.erc721VaultAddr),
 		vaultInt(tc.erc20VaultAddr),
+		// Bob's leg settles only up to the swap's deadline, in the
+		// non-fungible group.
+		core.DvPLegTerms{Deadline: deadline.Uint64(), GroupID: 1},
 	)
 	if err != nil {
 		t.Fatalf("Bob DvPDestinationProof: %v", err)
@@ -568,7 +574,7 @@ func TestV2DvP_WithDeadline(t *testing.T) {
 			p.bobReceipt,
 			big.NewInt(1), // vaultId = VAULT_ID_ERC721
 			big.NewInt(1), // groupId = GROUP_ID_NON_FUNGIBLES
-			big.NewInt(0), // deadline (ignored on second leg)
+			deadline,      // Bob's leg's own proved deadline
 		)
 		if err != nil {
 			t.Fatalf("Bob submitPartialSettlement: %v", err)
@@ -654,7 +660,7 @@ func TestV2DvP_WithDeadline(t *testing.T) {
 			p.bobReceipt,
 			big.NewInt(1),
 			big.NewInt(1),
-			big.NewInt(0),
+			deadline,
 		)
 		if errBob == nil {
 			t.Error("expected Bob's post-deadline submission to fail, but it succeeded")
@@ -753,7 +759,7 @@ func TestV2DvP_WithDeadline(t *testing.T) {
 			invalidBobReceipt,
 			big.NewInt(1),
 			big.NewInt(1),
-			big.NewInt(0),
+			deadline,
 		)
 		if errInvalid == nil {
 			t.Error("expected Bob's invalid proof to be rejected, but TX was accepted")

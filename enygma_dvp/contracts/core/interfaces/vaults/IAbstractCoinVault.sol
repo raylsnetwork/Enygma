@@ -105,6 +105,9 @@ interface IAbstractCoinVault {
     error ReceiptShapeMismatch();
     // checkDvpReceiptConditions on a vault that settles no DvP leg.
     error DvpLegNotSupported();
+    // A DvP leg whose proof names another vault as the one its note is
+    // spent in.
+    error DvpLegVaultMismatch();
     error ZeroWithdrawAmount();
 
     error InvalidAuditorPublicKey();
@@ -197,8 +200,9 @@ interface IAbstractCoinVault {
         IEnygmaDvp.ProofReceipt memory receipt
     ) external view returns (bool);
 
-    // Checks a DvP leg, read through DvpReceipt: its root, its unspent
-    // nullifier and its proof. Each vault takes only its own side's leg
+    // Checks a DvP leg, read through DvpReceipt: that its proof names this
+    // vault as the one its note is spent in, its root, its unspent nullifier
+    // and its proof. Each vault takes only its own side's leg
     // (Erc20CoinVault a DvpInitiator, Erc721CoinVault a DvpDestination);
     // any other vault reverts with DvpLegNotSupported.
     function checkDvpReceiptConditions(

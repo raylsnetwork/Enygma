@@ -194,18 +194,18 @@ func exchangeLegs(t *testing.T, tc *dvpTestContext, expects ...common.Address) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	terms := core.DvPInitiatorTerms{Deadline: currentBlockTimestamp(t, tc.client).Uint64() + minSwapDeadline}
+	terms := core.DvPLegTerms{Deadline: currentBlockTimestamp(t, tc.client).Uint64() + minSwapDeadline}
 	ar, err := tc.gnarkClient.DvPInitiatorProofFromSalts(
 		core.KeyPair{PrivateKey: a.spend.PrivateKey, PublicKey: a.spend.PublicKey},
 		a.salt, aliceAmt, tokenId, b.spend.PublicKey, saltForBob, bobAmt, tokenId, saltForAlice,
-		big.NewInt(0), aProof, tc.merkleDepth, vaultInt(aliceExpects), terms)
+		big.NewInt(0), aProof, tc.merkleDepth, vaultInt(tc.erc20VaultAddr), vaultInt(aliceExpects), terms)
 	if err != nil {
 		t.Fatalf("DvPInitiatorProofFromSalts (Alice): %v", err)
 	}
 	br, err := tc.gnarkClient.DvPInitiatorProofFromSalts(
 		core.KeyPair{PrivateKey: b.spend.PrivateKey, PublicKey: b.spend.PublicKey},
 		b.salt, bobAmt, tokenId, a.spend.PublicKey, saltForAlice, aliceAmt, tokenId, saltForBob,
-		big.NewInt(0), bProof, tc.merkleDepth, vaultInt(bobExpects), terms)
+		big.NewInt(0), bProof, tc.merkleDepth, vaultInt(tc.erc20VaultAddr), vaultInt(bobExpects), terms)
 	if err != nil {
 		t.Fatalf("DvPInitiatorProofFromSalts (Bob): %v", err)
 	}
@@ -284,10 +284,12 @@ func TestV2DvP_DirectClosedSwap(t *testing.T) {
 		hardhatIncreaseTime(t, tc.client, minSwapDeadline+60)
 		d.mustSubmit("claimSwapTimeout", "claimSwapTimeout", p.commitB)
 
-		for _, dl := range []*big.Int{zero, d.deadlineIn(3600)} {
-			if e, _ := d.submit("submitPartialSettlement", p.bobReceipt, one, one, dl); e != "SwapClosed" {
-				t.Fatalf("Bob's late destination leg (deadline %s): got %q, want SwapClosed", dl, e)
-			}
+		// The call must name the deadline Bob's leg proves.
+		if e, _ := d.submit("submitPartialSettlement", p.bobReceipt, one, one, d.deadlineIn(3600)); e != "SwapDeadlineMismatch" {
+			t.Fatalf("Bob's late destination leg under another deadline: got %q, want SwapDeadlineMismatch", e)
+		}
+		if e, _ := d.submit("submitPartialSettlement", p.bobReceipt, one, one, deadline); e != "SwapClosed" {
+			t.Fatalf("Bob's late destination leg: got %q, want SwapClosed", e)
 		}
 		if locked, spent := d.noteState(tc.erc721Vault, p.bobReceipt); locked || spent {
 			t.Fatalf("Bob's NFT note: locked=%v spent=%v, want both false", locked, spent)
@@ -301,12 +303,12 @@ func TestV2DvP_DirectClosedSwap(t *testing.T) {
 		deadline := d.deadlineIn(minSwapDeadline)
 		p := dvpGenerateProofs(t, tc, deposits, deadline)
 
-		if e, _ := d.submit("submitPartialSettlement", p.bobReceipt, one, one, d.deadlineIn(minSwapDeadline)); e != "SwapNotFound" {
+		if e, _ := d.submit("submitPartialSettlement", p.bobReceipt, one, one, deadline); e != "SwapNotFound" {
 			t.Fatalf("destination leg with no pending swap: got %q, want SwapNotFound", e)
 		}
 		// The normal order still settles afterwards.
 		d.mustSubmit("Alice's leg", "submitPartialSettlement", p.aliceReceipt, zero, zero, deadline)
-		d.mustSubmit("Bob's leg", "submitPartialSettlement", p.bobReceipt, one, one, zero)
+		d.mustSubmit("Bob's leg", "submitPartialSettlement", p.bobReceipt, one, one, deadline)
 		if _, spent := d.noteState(tc.erc721Vault, p.bobReceipt); !spent {
 			t.Fatal("Bob's NFT note not spent after settlement")
 		}

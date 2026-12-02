@@ -20,6 +20,7 @@ var dvpInitiatorStatementNames = map[string]string{
 	"StCounterVault":  "CounterVault",
 	"StDeadline":      "Deadline",
 	"StGroupID":       "GroupId",
+	"StVault":         "Vault",
 }
 
 // dvpDestinationStatementNames names DvPDestinationCircuit's public fields.
@@ -30,6 +31,9 @@ var dvpDestinationStatementNames = map[string]string{
 	"StNullifier":    "Nullifier",
 	"StCommitA":      "CommitA",
 	"StCounterVault": "CounterVault",
+	"StDeadline":     "Deadline",
+	"StGroupID":      "GroupId",
+	"StVault":        "Vault",
 }
 
 // privateMintStatementNames names PrivateMintCircuit's public fields, whose

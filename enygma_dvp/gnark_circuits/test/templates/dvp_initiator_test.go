@@ -41,7 +41,7 @@ type dvpInitiatorTestWitness struct {
 	spendPkBob, saltB, commitB           *big.Int
 	saltA, valueBob, tokenIdBob, commitA *big.Int
 	revertSalt, revertCommitA            *big.Int
-	counterVault                         *big.Int
+	counterVault, vault                  *big.Int
 }
 
 func buildValidDvpInitiatorWitness(t *testing.T) *dvpInitiatorTestWitness {
@@ -107,6 +107,9 @@ func buildValidDvpInitiatorWitness(t *testing.T) *dvpInitiatorTestWitness {
 
 	// Any non-zero value; on-chain it is the counterparty vault's address.
 	w.counterVault = new(big.Int).SetBytes([]byte{0xa3, 0x4b, 0x0b, 0xb5, 0xf2, 0xd8, 0xc1, 0x67})
+	// Any non-zero value; on-chain it is the address of the vault the input
+	// note is spent in.
+	w.vault = new(big.Int).SetBytes([]byte{0x5e, 0x11, 0x0a, 0x7c, 0x09, 0xd1, 0x3b, 0x42})
 
 	return w
 }
@@ -123,6 +126,7 @@ func (w *dvpInitiatorTestWitness) circuit() *templates.DvPInitiatorCircuit {
 		StDeadline:      uint64(1_800_000_000),
 		StGroupID:       uint64(0),
 		StCounterVault:  w.counterVault,
+		StVault:         w.vault,
 
 		WtSpendKeyIn:   w.skAlice,
 		WtValueIn:      w.valueIn,
@@ -187,6 +191,17 @@ func TestDvpInitiatorCircuit_ZeroCounterVault_Fails(t *testing.T) {
 	assert.ProverFailed(emptyDvpInitiatorCircuit(), wc, test.WithCurves(ecc.BN254))
 }
 
+// TestDvpInitiatorCircuit_ZeroVault_Fails: the vault the input note is
+// spent in must be set.
+func TestDvpInitiatorCircuit_ZeroVault_Fails(t *testing.T) {
+	assert := test.NewAssert(t)
+	w := buildValidDvpInitiatorWitness(t)
+	wc := w.circuit()
+	wc.Config = dvpInitiatorTestConfig()
+	wc.StVault = big.NewInt(0)
+	assert.ProverFailed(emptyDvpInitiatorCircuit(), wc, test.WithCurves(ecc.BN254))
+}
+
 // Each public term is fixed by the original Groth16 proof.
 func TestDvpInitiatorCircuit_ProofBindsTerms(t *testing.T) {
 	w := buildValidDvpInitiatorWitness(t)
@@ -246,6 +261,9 @@ func TestDvpInitiatorCircuit_ProofBindsTerms(t *testing.T) {
 		}},
 		{"deadline", func(c *templates.DvPInitiatorCircuit) { c.StDeadline = uint64(1_800_000_001) }},
 		{"group", func(c *templates.DvPInitiatorCircuit) { c.StGroupID = uint64(1) }},
+		{"vault", func(c *templates.DvPInitiatorCircuit) {
+			c.StVault = new(big.Int).Add(w.vault, big.NewInt(1))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := *wc

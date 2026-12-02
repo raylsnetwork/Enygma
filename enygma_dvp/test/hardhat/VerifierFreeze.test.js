@@ -115,10 +115,11 @@ describe("Payment deployment's frozen Verifier", function () {
     for (let slot = 5; slot <= DVP_INITIATOR_SLOT; slot++) {
       await expectRevert(verifier, dvp.registerNewVerificationKey(testKey(slot + 1, 8)), "VerifierFrozen");
     }
-    // A DvpInitiator leg that passes every check before the proof: the
-    // vault's live root, an unspent nullifier, CommitB distinct from CommitA.
+    // A DvpInitiator leg that passes every check before the proof: spent in
+    // this vault, the vault's live root, an unspent nullifier, CommitB
+    // distinct from CommitA.
     const root = await vault.merkleRoot();
-    const leg = { proof: NO_PROOF, statement: [1, 0, root, 2, 3, 4, 5, 0, 0, 0], numberOfInputs: 1, numberOfOutputs: 1 };
+    const leg = { proof: NO_PROOF, statement: [1, 0, root, 2, 3, 4, 5, 0, 0, 0, vault.address], numberOfInputs: 1, numberOfOutputs: 1 };
     for (const call of [
       () => vault.checkDvpReceiptConditions(leg),
       () => verifier.verifyProof(DVP_INITIATOR_SLOT, NO_PROOF, leg.statement),
@@ -164,16 +165,20 @@ describe("Payment deployment's frozen Verifier", function () {
     // An initiator leg into vault 0 that passes every check before the
     // proof, its message neither a payment's (0) nor a withdrawal's (1), and
     // a destination leg into vault 1 that pairs with it: each leg's message
-    // is the other's commitment, and each names the other's vault.
+    // is the other's commitment, each names the other's vault as the one it
+    // is paid from and its own as the one it is spent in, and each proves
+    // the swap's deadline and the group the route settles it in.
     const deadline = (await ethers.provider.getBlock("latest")).timestamp + 16 * 60;
     // The swap's deadline and the initiator vault's group (vault 0 is in group 0).
-    const leg = { proof: NO_PROOF, statement: [11, 0, await vault.merkleRoot(), 12, 13, 14, 15, usdrVault.address, deadline, 0], numberOfInputs: 1, numberOfOutputs: 1 };
-    const counterLeg = { proof: NO_PROOF, statement: [13, 0, await usdrVault.merkleRoot(), 16, 11, vault.address], numberOfInputs: 1, numberOfOutputs: 1 };
+    const leg = { proof: NO_PROOF, statement: [11, 0, await vault.merkleRoot(), 12, 13, 14, 15, usdrVault.address, deadline, 0, vault.address], numberOfInputs: 1, numberOfOutputs: 1 };
+    const usdrRoot = await usdrVault.merkleRoot();
+    const counterLeg = (group) => ({ proof: NO_PROOF, statement: [13, 0, usdrRoot, 16, 11, vault.address, deadline, group, usdrVault.address], numberOfInputs: 1, numberOfOutputs: 1 });
     for (const [route, call] of [
       ["submitPartialSettlement", () => dvp.connect(stranger).submitPartialSettlement(leg, 0, 0, deadline)],
       ["lockReceiptNullifiers", () => dvp.connect(relayer).lockReceiptNullifiers(leg, 0)],
-      ["swap", () => dvp.connect(relayer).swap(leg, counterLeg, 0, 1)],
-      ["exchange", () => dvp.connect(relayer).exchange(leg, counterLeg, 0, 1)],
+      // swap settles the counter leg in the non-fungible group, exchange in the fungible one.
+      ["swap", () => dvp.connect(relayer).swap(leg, counterLeg(1), 0, 1)],
+      ["exchange", () => dvp.connect(relayer).exchange(leg, counterLeg(0), 0, 1)],
     ]) {
       let error;
       try {

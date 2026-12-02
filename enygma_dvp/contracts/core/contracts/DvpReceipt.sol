@@ -26,6 +26,13 @@ library DvpReceipt {
         uint256 commitment;
         // CounterVault: the vault this leg's prover is paid from.
         uint256 counterVault;
+        // Deadline and GroupId: the prover's terms. The leg settles only up
+        // to Deadline (Unix seconds) and only in group GroupId.
+        uint256 deadline;
+        uint256 groupId;
+        // Vault: the vault the leg's note is spent in, which must be the
+        // vault that checks the leg.
+        uint256 vault;
     }
 
     function isLeg(uint256[] memory statement) internal pure returns (bool) {
@@ -41,7 +48,10 @@ library DvpReceipt {
                 merkleRoot: statement[Dsl.DVP_INITIATOR_MERKLE_ROOT_OFFSET],
                 nullifier: statement[Dsl.DVP_INITIATOR_NULLIFIER_OFFSET],
                 commitment: statement[Dsl.DVP_INITIATOR_COMMIT_B_OFFSET],
-                counterVault: statement[Dsl.DVP_INITIATOR_COUNTER_VAULT_OFFSET]
+                counterVault: statement[Dsl.DVP_INITIATOR_COUNTER_VAULT_OFFSET],
+                deadline: statement[Dsl.DVP_INITIATOR_DEADLINE_OFFSET],
+                groupId: statement[Dsl.DVP_INITIATOR_GROUP_ID_OFFSET],
+                vault: statement[Dsl.DVP_INITIATOR_VAULT_OFFSET]
             });
         }
         if (statement.length == DVP_DESTINATION_LEN) {
@@ -51,7 +61,10 @@ library DvpReceipt {
                 merkleRoot: statement[Dsl.DVP_DESTINATION_MERKLE_ROOT_OFFSET],
                 nullifier: statement[Dsl.DVP_DESTINATION_NULLIFIER_OFFSET],
                 commitment: statement[Dsl.DVP_DESTINATION_COMMIT_A_OFFSET],
-                counterVault: statement[Dsl.DVP_DESTINATION_COUNTER_VAULT_OFFSET]
+                counterVault: statement[Dsl.DVP_DESTINATION_COUNTER_VAULT_OFFSET],
+                deadline: statement[Dsl.DVP_DESTINATION_DEADLINE_OFFSET],
+                groupId: statement[Dsl.DVP_DESTINATION_GROUP_ID_OFFSET],
+                vault: statement[Dsl.DVP_DESTINATION_VAULT_OFFSET]
             });
         }
         revert IEnygmaDvp.InvalidStatementSize();

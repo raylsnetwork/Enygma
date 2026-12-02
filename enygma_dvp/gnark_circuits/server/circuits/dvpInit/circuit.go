@@ -24,6 +24,8 @@ type DvPInitiatorRequest struct {
 
 	StDeadline string `json:"stDeadline" binding:"required"`
 	StGroupID  string `json:"stGroupId" binding:"required"`
+	// Address (decimal) of the vault the prover's input note is spent in.
+	StVault string `json:"stVault" binding:"required"`
 
 	WtSpendKeyIn   string                            `json:"wtSpendKeyIn"   binding:"required"`
 	WtValueIn      string                            `json:"wtValueIn"      binding:"required"`
