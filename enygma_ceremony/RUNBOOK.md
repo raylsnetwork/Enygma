@@ -105,7 +105,12 @@ its notice or its status: those come from the party the announcement is there to
 - Avoid restarts. After a clean restart participants rejoin and the queue starts afresh. An interrupted
   publication follows the recovery procedure below.
 - Watch the log and the page: an average turn close to `-turn`, many turns without a contribution,
-  a queue one network keeps full, or a lined-up contributor who has not had a turn. The log names
+  a queue one network keeps full, or a lined-up contributor who has not had a turn. The log warns
+  when one network holds a large share of the phase's contributions, and when the phase nears
+  `-max-contributions`, after which it answers every participant closed: if the contributions
+  are being spent by one party across many networks, deny them before the lined-up contributors
+  are shut out (a restart to raise `-max-contributions` also starts the per-address and
+  per-network counts afresh). The log names
   the address each registration, queueing, turn and contribution came from, and logs refused
   registrations once a minute, by reason. A network holding the queue goes in the `-deny-file`
   (write the new file in the same directory and `mv` it over the old, so the coordinator never

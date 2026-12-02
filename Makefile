@@ -603,7 +603,7 @@ ceremony-dist: ## Build the ceremony program for each OS and CPU into enygma_cer
 		"or: make ceremony-dist CEREMONY_URL=$$CEREMONY_URL CEREMONY_GITHUB_APP=$$CEREMONY_GITHUB_APP CEREMONY_SIGN_KEY=$$CEREMONY_SIGN_KEY" \
 		"On Windows, clone with: git clone -c core.autocrlf=false" \
 		> enygma_ceremony/dist/BUILD
-	@cd enygma_ceremony/dist && shasum -a 256 ceremony-* | tee SHA256SUMS
+	@scripts/ceremony_release.sh sums enygma_ceremony/dist
 
 ceremony-repro: ## Rebuild the ceremony's release from two clean clones of HEAD at different paths, and fail unless their SHA256SUMS match
 	@scripts/ceremony_reproducible.sh

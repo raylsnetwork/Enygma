@@ -2,7 +2,9 @@
 // takes the tag, the coordinator's address, the repository and the commit as
 // data: none that is not plain gets used (audit L14, M8), the notes give
 // two-step commands that quote them, and the release is published only while
-// its tag names the commit built (audit M10).
+// its tag names the commit built (audit M10). Its SHA256SUMS holds one sha256
+// for each program, or the build fails, and ceremony_reproducible.sh compares
+// none that does not (audit CER-3).
 //
 //   node --test scripts/ceremony_release.test.js   (make page-check)
 
@@ -13,7 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { git, makeEnv } = require('./test_git');
+const { git, makeEnv, scratchRepo } = require('./test_git');
 
 const ROOT = path.join(__dirname, '..');
 const SCRIPT = path.join(__dirname, 'ceremony_release.sh');
@@ -434,5 +436,123 @@ test('the release workflow builds with read access alone, checking first, and pu
     for (const v of ['CEREMONY_URL: ${{ vars.CEREMONY_URL }}', 'CEREMONY_SIGN_KEY: ${{ vars.CEREMONY_SIGN_KEY }}', 'TAG: ${{ github.ref_name }}']) {
       assert.ok(job.includes(v), `a job is not given ${v}`);
     }
+  }
+});
+
+// sumsPath makes a directory for PATH holding only what sums needs besides
+// the hashing tools (awk, wc, cat), and each of tools, a name and a script.
+function sumsPath(tools) {
+  const dir = tmp();
+  for (const name of ['awk', 'wc', 'cat']) {
+    const at = spawnSync('bash', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+    assert.ok(at.startsWith('/'), `no ${name} on PATH`);
+    fs.symlinkSync(at, path.join(dir, name));
+  }
+  for (const [name, script] of Object.entries(tools)) {
+    fs.writeFileSync(path.join(dir, name), script, { mode: 0o755 });
+  }
+  return dir;
+}
+
+// A sha256sum, or with -a 256 a shasum, as the real ones print; MISSING
+// is a tool that fails as an absent one does, SILENT one that prints nothing
+// and succeeds.
+const HASHER = `#!${process.execPath}
+const args = process.argv.slice(2);
+if (require('path').basename(process.argv[1]) === 'shasum' && args.splice(0, 2).join(' ') !== '-a 256') process.exit(2);
+for (const f of args) {
+  const h = require('crypto').createHash('sha256').update(require('fs').readFileSync(f)).digest('hex');
+  console.log(h + '  ' + f);
+}
+`;
+const MISSING = '#!/bin/sh\necho "$0: command not found" >&2\nexit 127\n';
+const SILENT = '#!/bin/sh\nexit 0\n';
+
+// programs writes a dist directory with each program and no SHA256SUMS.
+function programs() {
+  const dir = tmp();
+  for (const f of FILES) fs.writeFileSync(path.join(dir, f), f);
+  return dir;
+}
+
+test('sums hashes with sha256sum, or shasum where there is none, and fails rather than leave SHA256SUMS short', () => {
+  const bash = spawnSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
+  const sums = (tools) => {
+    const dir = programs();
+    const r = spawnSync(bash, [SCRIPT, 'sums', dir], { env: { PATH: sumsPath(tools) }, encoding: 'utf8' });
+    const file = path.join(dir, 'SHA256SUMS');
+    return { ...r, sums: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null };
+  };
+  const want = FILES.map((f) => `${crypto.createHash('sha256').update(f).digest('hex')}  ${f}`).sort().join('\n') + '\n';
+  for (const tools of [{ sha256sum: HASHER }, { shasum: HASHER }, { sha256sum: HASHER, shasum: MISSING }]) {
+    const r = sums(tools);
+    assert.strictEqual(r.status, 0, `${Object.keys(tools)}: ${r.stderr}`);
+    assert.strictEqual(r.sums.split('\n').sort().join('\n').trim() + '\n', want, `${Object.keys(tools)}: SHA256SUMS`);
+    assert.strictEqual(r.stdout, r.sums, 'sums does not print SHA256SUMS');
+  }
+  // No sha256sum, and a shasum that fails, as on a minimal Linux: the
+  // build fails, rather than succeed with an empty SHA256SUMS.
+  let r = sums({ shasum: MISSING });
+  assert.notStrictEqual(r.status, 0, `a shasum that fails made SHA256SUMS: ${JSON.stringify(r.sums)}`);
+  assert.match(r.stderr, /hashing the programs in .* with shasum -a 256 failed/);
+  r = sums({});
+  assert.notStrictEqual(r.status, 0, 'no hashing tool at all made SHA256SUMS');
+  // A tool that succeeds and hashes nothing, or not every program.
+  r = sums({ sha256sum: SILENT });
+  assert.notStrictEqual(r.status, 0, 'an empty SHA256SUMS was taken');
+  assert.match(r.stderr, /SHA256SUMS holds 0 lines, not one for each of the 6 programs/);
+  r = sums({ sha256sum: HASHER.replace('for (const f of args)', 'for (const f of args.slice(1))') });
+  assert.notStrictEqual(r.status, 0, 'a SHA256SUMS short of one program was taken');
+});
+
+test('check-sums takes one sha256 for each program, and nothing else', () => {
+  assert.strictEqual(run(['check-sums', dist()], {}).status, 0);
+  const bad = {
+    empty: '',
+    short: (lines) => lines.slice(1),
+    extra: (lines) => [...lines, `${'a'.repeat(64)}  ceremony-plan9-amd64`],
+    twice: (lines) => [lines[0], ...lines.slice(0, 5)],
+    'not a sha256': (lines) => [`${'a'.repeat(63)}  ${FILES[0]}`, ...lines.slice(1)],
+  };
+  for (const [what, edit] of Object.entries(bad)) {
+    const dir = dist();
+    const file = path.join(dir, 'SHA256SUMS');
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+    fs.writeFileSync(file, typeof edit === 'string' ? edit : edit(lines).join('\n') + '\n');
+    const r = run(['check-sums', dir], {});
+    assert.notStrictEqual(r.status, 0, `${what}: taken`);
+  }
+});
+
+test('make ceremony-dist writes SHA256SUMS with sums', () => {
+  const makefile = fs.readFileSync(path.join(ROOT, 'Makefile'), 'utf8');
+  const recipe = /\nceremony-dist: ##[^\n]*\n((?:\t[^\n]*\n)+)/.exec(makefile);
+  assert.ok(recipe, 'no ceremony-dist recipe in the Makefile');
+  const lines = recipe[1].trimEnd().split('\n');
+  assert.strictEqual(lines[lines.length - 1], '\t@scripts/ceremony_release.sh sums enygma_ceremony/dist', 'the recipe does not end writing SHA256SUMS with sums');
+  assert.doesNotMatch(recipe[1], /SHA256SUMS|shasum|sha256sum/, 'the recipe hashes the programs itself');
+});
+
+test('ceremony_reproducible.sh fails on SHA256SUMS without one sha256 for each program, rather than compare them', () => {
+  const sums = FILES.map((f) => `${'a'.repeat(64)}  ${f}\n`).join('');
+  const repro = (built) => {
+    const repo = scratchRepo('ceremony-repro');
+    fs.writeFileSync(path.join(repo, 'built'), built);
+    fs.writeFileSync(path.join(repo, 'Makefile'),
+      'ceremony-dist:\n\tmkdir -p enygma_ceremony/dist && cp built enygma_ceremony/dist/SHA256SUMS\n');
+    git(repo, 'add', 'built', 'Makefile');
+    git(repo, 'commit', '-qm', 'built');
+    const r = spawnSync('bash', [path.join(__dirname, 'ceremony_reproducible.sh')], { cwd: repo, env: makeEnv, encoding: 'utf8' });
+    fs.rmSync(repo, { recursive: true, force: true });
+    return r;
+  };
+  const ok = repro(sums);
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /built the same programs/);
+  for (const [what, built] of [['empty', ''], ['short of one program', sums.split('\n').slice(1).join('\n')]]) {
+    const r = repro(built);
+    assert.notStrictEqual(r.status, 0, `two SHA256SUMS ${what} passed`);
+    assert.match(r.stderr, /SHA256SUMS holds \d+ lines, not one for each of the 6 programs/);
+    assert.doesNotMatch(r.stdout, /built the same programs/);
   }
 });
