@@ -82,7 +82,7 @@ func TestWindowsSealPublication(t *testing.T) {
 	cli("phase1-seal", "-rehearsal", "-unverified-beacon", beacon, "-head", sha256Hex(t, p1next), "-out", srs, p1next)
 	src := []string{"-rehearsal", "-ceremony", "test", "-r1cs", r1cs, "-circuits", "Cubic", "-srs", srs, "-srs-sha256", sha256Hex(t, srs)}
 	cli(append([]string{"phase2-new", "-out", p2}, src...)...)
-	cli("contribute", "-in", p2, "-out", p2next)
+	cli("contribute", "-in", p2, "-out", p2next, "-srs-sha256", sha256Hex(t, srs))
 
 	keys := filepath.Join(shared, "keys")
 	inspected := false
