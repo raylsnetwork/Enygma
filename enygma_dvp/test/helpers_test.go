@@ -191,8 +191,8 @@ func loadVaultMerkleTree(t *testing.T, client *ethclient.Client, vaultAddr commo
 	return mt
 }
 
-// vaultInt is a vault address as the integer a DvP proof's counterVault
-// public input carries.
+// vaultInt is a vault address as the integer a DvP proof's vault and
+// counterVault public inputs carry.
 func vaultInt(vault common.Address) *big.Int {
 	return new(big.Int).SetBytes(vault.Bytes())
 }

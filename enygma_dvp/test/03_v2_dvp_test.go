@@ -233,8 +233,9 @@ func TestV2DvP(t *testing.T) {
 		big.NewInt(0),
 		aliceProof,
 		merkleDepth,
+		vaultInt(erc20VaultAddr),
 		vaultInt(nftVaultAddr),
-		core.DvPInitiatorTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + 3600},
+		core.DvPLegTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + 3600},
 	)
 	if err != nil {
 		t.Fatalf("DvPInitiatorProof: %v", err)
@@ -319,7 +320,9 @@ func TestV2DvP(t *testing.T) {
 		big.NewInt(0),
 		bobProof,
 		merkleDepth,
+		vaultInt(nftVaultAddr),
 		vaultInt(erc20VaultAddr),
+		core.DvPLegTerms{Deadline: initiatorResult.Deadline().Uint64(), GroupID: 1},
 	)
 	if err != nil {
 		t.Fatalf("DvPDestinationProof: %v", err)

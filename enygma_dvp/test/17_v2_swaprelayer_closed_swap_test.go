@@ -507,9 +507,21 @@ func TestV2SwapRelayerProofBoundTerms(t *testing.T) {
 	different := new(big.Int).Add(expiry, big.NewInt(60))
 	vault := big.NewInt(0)
 	ctx := []byte{1}
-	counterVault := pay.Statement[layout.DvpDestinationCounterVaultOffset]
-	pay.Statement[layout.DvpInitiatorCommitAOffset] = pay.Statement[layout.DvpInitiatorMessageOffset]
-	pay.Statement = append(pay.Statement, big.NewInt(9), counterVault, expiry, big.NewInt(1))
+	// The payment leg as a DvpInitiator statement: the same message, note and
+	// inserted commitment, with CommitA equal to its message, and group 1.
+	dst := pay.Statement
+	pay.Statement = make([]*big.Int, layout.DvpInitiatorLen)
+	for i := range pay.Statement {
+		pay.Statement[i] = big.NewInt(0)
+	}
+	pay.Statement[layout.DvpInitiatorMessageOffset] = dst[layout.DvpDestinationMessageOffset]
+	pay.Statement[layout.DvpInitiatorMerkleRootOffset] = dst[layout.DvpDestinationMerkleRootOffset]
+	pay.Statement[layout.DvpInitiatorNullifierOffset] = dst[layout.DvpDestinationNullifierOffset]
+	pay.Statement[layout.DvpInitiatorCommitBOffset] = dst[layout.DvpDestinationCommitAOffset]
+	pay.Statement[layout.DvpInitiatorCommitAOffset] = dst[layout.DvpDestinationMessageOffset]
+	pay.Statement[layout.DvpInitiatorRevertCommitAOffset] = big.NewInt(9)
+	pay.Statement[layout.DvpInitiatorDeadlineOffset] = expiry
+	pay.Statement[layout.DvpInitiatorGroupIdOffset] = big.NewInt(1)
 
 	t.Run("different group", func(t *testing.T) {
 		if got := env.send("alice", "submitReceipt", id, pay, true, vault, expiry, ctx, ctx); got != "SwapGroupMismatch" {

@@ -39,12 +39,16 @@ type DvPDestinationCircuitConfig struct {
 // Bob decrypts ENC_TX_DATA to get (tokenIdAlice, valueAlice) and verifies
 // both COMMIT_B and COMMIT_A before submitting his proof.
 //
-// Public statement (6 elements):
+// Public statement (9 elements):
 //
-//	[commitB, treeNum, root, nf_B, commitA, counterVault]
+//	[commitB, treeNum, root, nf_B, commitA, counterVault, deadline, groupId, vault]
 //
 // counterVault is the address of the vault Bob expects to be paid from: the one
-// COMMIT_B is inserted into at settlement (see DvPInitiatorCircuit).
+// COMMIT_B is inserted into at settlement (see DvPInitiatorCircuit). Deadline
+// and groupId are Bob's terms: EnygmaDvp settles the leg only up to its
+// deadline (Unix seconds) and only in that group, so a leg Bob handed over for
+// one swap cannot be settled after it. vault is the address of the vault Bob's
+// input note is spent in, checked like the initiator's.
 type DvPDestinationCircuit struct {
 	Config DvPDestinationCircuitConfig `gnark:"-"` // compile-time shape only; never a witness
 
@@ -55,6 +59,9 @@ type DvPDestinationCircuit struct {
 	StNullifier    frontend.Variable `gnark:",public"` // nf_B = NullifierWithTree(sk_B, treeNum, leafIndex)
 	StCommitA      frontend.Variable `gnark:",public"` // COMMIT_A from Alice's initiator proof
 	StCounterVault frontend.Variable `gnark:",public"` // vault Bob must be paid from (COMMIT_B's vault)
+	StDeadline     frontend.Variable `gnark:",public"` // Unix seconds: the last time the leg settles
+	StGroupID      frontend.Variable `gnark:",public"` // group of Bob's input vault
+	StVault        frontend.Variable `gnark:",public"` // vault Bob's input note is spent in
 
 	// --- private witnesses: Bob's input note ---
 	WtSpendKeyIn   frontend.Variable   // Bob's spend secret key
@@ -134,6 +141,15 @@ func (circuit *DvPDestinationCircuit) Define(api frontend.API) error {
 	// 7. The expected counterparty vault must be set; this constraint is also
 	// what binds StCounterVault to the proof (see DvPInitiatorCircuit).
 	api.AssertIsDifferent(circuit.StCounterVault, 0)
+
+	// 8. Range constraints bind the deadline and group to the proof, as in
+	// DvPInitiatorCircuit; the contract checks them.
+	api.ToBinary(circuit.StDeadline, 64)
+	api.ToBinary(circuit.StGroupID, 64)
+
+	// 9. The vault the input note is spent in must be set; this constraint
+	// binds StVault to the proof.
+	api.AssertIsDifferent(circuit.StVault, 0)
 
 	return nil
 }

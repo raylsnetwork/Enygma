@@ -259,6 +259,9 @@ contract Erc721CoinVault is AbstractCoinVault {
     ) public view override returns (bool) {
         if (receipt.statement.length != DVP_DESTINATION_LEN) revert InvalidStatmentSize();
         DvpReceipt.Leg memory leg = DvpReceipt.read(receipt.statement);
+        // The proof names the vault its note is spent in: a leg checked
+        // against another vault whose tree has the same root is refused.
+        if (leg.vault != uint256(uint160(address(this)))) revert DvpLegVaultMismatch();
 
         if (!isValidRoot(leg.treeNumber, leg.merkleRoot)) {
             revert InvalidMerkleRoot();

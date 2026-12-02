@@ -35,15 +35,19 @@ type DvPInitiatorCircuitConfig struct {
 // Bob can decapsulate CTXT, re-derive saltB/saltA/encKey and independently
 // verify both COMMIT_B and COMMIT_A before creating his response proof.
 //
-// Public statement (10 elements):
+// Public statement (11 elements):
 //
-//	[msg, treeNum, root, nf_A, commitB, commitA, revertCommitA, counterVault, deadline, groupId]
+//	[msg, treeNum, root, nf_A, commitB, commitA, revertCommitA, counterVault, deadline, groupId, vault]
 //
 // counterVault is the address of the vault Alice expects to be paid from: the
 // one COMMIT_A is inserted into at settlement. The commitments do not name a
 // vault, so without it a counterparty could pay from another vault in the same
 // asset group. EnygmaDvp checks it against the actual counterparty vault.
-// Deadline and groupId are the initiator's terms for the swap.
+// Deadline and groupId are the initiator's terms for the swap. vault is the
+// address of the vault Alice's input note is spent in: the vault that checks
+// the leg (checkDvpReceiptConditions) requires it to be its own address, so
+// the leg cannot be submitted against another vault whose tree has the same
+// root.
 type DvPInitiatorCircuit struct {
 	Config DvPInitiatorCircuitConfig `gnark:"-"` // compile-time shape only; never a witness
 
@@ -59,6 +63,7 @@ type DvPInitiatorCircuit struct {
 
 	StDeadline frontend.Variable `gnark:",public"` // Unix seconds
 	StGroupID  frontend.Variable `gnark:",public"` // group of Alice's input vault
+	StVault    frontend.Variable `gnark:",public"` // vault Alice's input note is spent in
 
 	// --- private witnesses: Alice's input note ---
 	WtSpendKeyIn   frontend.Variable   // Alice's spend secret key
@@ -157,6 +162,10 @@ func (circuit *DvPInitiatorCircuit) Define(api frontend.API) error {
 	// The contract checks the deadline window against its block timestamp.
 	api.ToBinary(circuit.StDeadline, 64)
 	api.ToBinary(circuit.StGroupID, 64)
+
+	// 9. The vault the input note is spent in must be set; this constraint
+	// binds StVault to the proof, as step 8 does StCounterVault.
+	api.AssertIsDifferent(circuit.StVault, 0)
 
 	return nil
 }

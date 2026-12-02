@@ -42,6 +42,7 @@ const (
 	sCipherText
 	sDeadline
 	sGroupID
+	sVault
 )
 
 var dvpInitiatorFields = []sentinelField{
@@ -55,6 +56,7 @@ var dvpInitiatorFields = []sentinelField{
 	{"CounterVault", sCounterVault},
 	{"Deadline", sDeadline},
 	{"GroupId", sGroupID},
+	{"Vault", sVault},
 }
 
 var dvpDestinationFields = []sentinelField{
@@ -64,6 +66,9 @@ var dvpDestinationFields = []sentinelField{
 	{"Nullifier", sNullifiers},
 	{"CommitA", sCommitA},
 	{"CounterVault", sCounterVault},
+	{"Deadline", sDeadline},
+	{"GroupId", sGroupID},
+	{"Vault", sVault},
 }
 
 var privateMintFields = []sentinelField{
@@ -96,6 +101,7 @@ func sentinelCases() []sentinelCase {
 		StCounterVault:  sentinel(sCounterVault, 0),
 		StDeadline:      sentinel(sDeadline, 0),
 		StGroupID:       sentinel(sGroupID, 0),
+		StVault:         sentinel(sVault, 0),
 	}
 	destination := DvPDestinationCircuit{
 		StMessage:      sentinel(sMessage, 0),
@@ -104,6 +110,9 @@ func sentinelCases() []sentinelCase {
 		StNullifier:    sentinel(sNullifiers, 0),
 		StCommitA:      sentinel(sCommitA, 0),
 		StCounterVault: sentinel(sCounterVault, 0),
+		StDeadline:     sentinel(sDeadline, 0),
+		StGroupID:      sentinel(sGroupID, 0),
+		StVault:        sentinel(sVault, 0),
 	}
 	mint := PrivateMintCircuit{
 		Commitment:      sentinel(sCommitment, 0),

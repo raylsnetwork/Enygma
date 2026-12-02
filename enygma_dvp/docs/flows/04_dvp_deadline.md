@@ -54,7 +54,7 @@ sequenceDiagram
     DVP-->>Alice: emit SwapInitiated(COMMIT_B, COMMIT_A, COMMIT_B, deadline)
     Note over DVP: _pendingTransactions[COMMIT_B] = {targetId: COMMIT_A, groupId: 0, deadline: provenDeadline}
 
-    Bob->>DVP: submitPartialSettlement(receipt_B)  ← before deadline
+    Bob->>DVP: submitPartialSettlement(receipt_B, vaultId=1, groupId=1, provenDeadline)  ← before deadline
     DVP->>DVP: verify proof_B (DvPDestination VK)
     DVP->>DVP: check _pendingTransactions[COMMIT_B].targetId == COMMIT_A ✓
     DVP->>ERC20Vault: nullify input and insertCommitmentFromDvpReceipt(receipt_A)
@@ -84,7 +84,7 @@ sequenceDiagram
 
     Hardhat->>Hardhat: evm_increaseTime(+65s) + evm_mine()
 
-    Bob--xDVP: submitPartialSettlement(receipt_B) — REVERTS SwapDeadlineExpired()
+    Bob--xDVP: submitPartialSettlement(receipt_B, vaultId=1, groupId=1, provenDeadline) — REVERTS SwapDeadlineExpired()
 
     Alice->>DVP: claimSwapTimeout(COMMIT_B)
     DVP->>DVP: check block.timestamp > deadline ✓
@@ -128,7 +128,7 @@ sequenceDiagram
 
 ---
 
-## Statement Layout (DvP Initiator, 10 elements)
+## Statement Layout (DvP Initiator, 11 elements)
 
 | Index | Field | Value |
 |-------|-------|-------|
@@ -142,8 +142,9 @@ sequenceDiagram
 | 7 | `counterVault` | Address of the vault Alice must be paid from (the NFT vault) |
 | 8 | `deadline` | Unix timestamp in seconds proved by Alice |
 | 9 | `groupId` | Alice's input vault group (0 in this flow) |
+| 10 | `vault` | Address of the vault Alice's note is spent in (the ERC20 vault) |
 
-## Statement Layout (DvP Destination, 6 elements)
+## Statement Layout (DvP Destination, 9 elements)
 
 | Index | Field | Value |
 |-------|-------|-------|
@@ -153,6 +154,9 @@ sequenceDiagram
 | 3 | `nullifier` | Bob's ticket nullifier |
 | 4 | `COMMIT_A` | Alice's NFT output (must match stored targetId) |
 | 5 | `counterVault` | Address of the vault Bob must be paid from (the ERC20 vault) |
+| 6 | `deadline` | Unix timestamp in seconds proved by Bob: the last time his leg settles (Alice's deadline in this flow) |
+| 7 | `groupId` | Bob's input vault group (1 in this flow) |
+| 8 | `vault` | Address of the vault Bob's note is spent in (the NFT vault) |
 
 ## Key Contracts
 

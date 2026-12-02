@@ -24,8 +24,12 @@ import (
 var BN254Order, _ = new(big.Int).SetString(
 	"21888242871839275222246405745257275088548364400416034343698204186575808495617", 10)
 
-// benchCounterVault stands in for the counterparty vault address (any non-zero value).
-var benchCounterVault = big.NewInt(0xa34b0bb5)
+// benchCounterVault stands in for the counterparty vault address and
+// benchVault for the leg's own vault (any non-zero values).
+var (
+	benchCounterVault = big.NewInt(0xa34b0bb5)
+	benchVault        = big.NewInt(0x5e110a7c)
+)
 
 func poseidon2(a, b *big.Int) *big.Int {
 	h, _ := poseidon.Hash([]*big.Int{a, b})
@@ -168,6 +172,7 @@ func main() {
 			StDeadline:      uint64(1_800_000_000),
 			StGroupID:       uint64(0),
 			StCounterVault:  frontend.Variable(benchCounterVault),
+			StVault:         frontend.Variable(benchVault),
 			WtSpendKeyIn:    frontend.Variable(spendSkA),
 			WtValueIn:       frontend.Variable(valueIn),
 			WtSaltIn:        frontend.Variable(saltIn),
@@ -233,6 +238,9 @@ func main() {
 			StNullifier:    frontend.Variable(nfB),
 			StCommitA:      frontend.Variable(commitA),
 			StCounterVault: frontend.Variable(benchCounterVault),
+			StDeadline:     uint64(1_800_000_000),
+			StGroupID:      uint64(1),
+			StVault:        frontend.Variable(benchVault),
 			WtSpendKeyIn:   frontend.Variable(spendSkB),
 			WtValueIn:      frontend.Variable(valueIn),
 			WtSaltIn:       frontend.Variable(saltIn),

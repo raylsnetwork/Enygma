@@ -385,8 +385,9 @@ func TestDvP_SwapViaRelayer(t *testing.T) {
 		bobSpend.PublicKey, bobView.EncapsKey,
 		nftAmount, nftTokenId,
 		big.NewInt(0), aliceProof, merkleDepth,
+		vaultInt(erc20VaultAddr),
 		vaultInt(nftVaultAddr),
-		core.DvPInitiatorTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + 3600},
+		core.DvPLegTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + 3600},
 	)
 	if err != nil {
 		t.Fatalf("DvPInitiatorProof: %v", err)
@@ -450,7 +451,9 @@ func TestDvP_SwapViaRelayer(t *testing.T) {
 		decTokenId, // Alice's ERC20 tokenId Bob receives
 		initiator.CommitA(),
 		big.NewInt(0), bobProof, merkleDepth,
+		vaultInt(nftVaultAddr),
 		vaultInt(erc20VaultAddr),
+		core.DvPLegTerms{Deadline: initiator.Deadline().Uint64(), GroupID: 1},
 	)
 	if err != nil {
 		t.Fatalf("DvPDestinationProof: %v", err)
@@ -751,7 +754,7 @@ func TestDvP_ExchangeViaRelayer(t *testing.T) {
 	//   saltA = saltForAlice → commitA = commitForAlice  (= stMessage; what Alice expects)
 	t.Log("Step 6 — Alice generates DvPInitiatorProofFromSalts")
 
-	terms := core.DvPInitiatorTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + 3600}
+	terms := core.DvPLegTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + 3600}
 	aliceResult, err := gnarkClient.DvPInitiatorProofFromSalts(
 		core.KeyPair{PrivateKey: aliceSpend.PrivateKey, PublicKey: aliceSpend.PublicKey},
 		aliceSaltField,
@@ -763,6 +766,7 @@ func TestDvP_ExchangeViaRelayer(t *testing.T) {
 		big.NewInt(0),
 		aliceProof,
 		merkleDepth,
+		vaultInt(erc20VaultAddr),
 		vaultInt(erc20VaultAddr),
 		terms,
 	)
@@ -790,6 +794,7 @@ func TestDvP_ExchangeViaRelayer(t *testing.T) {
 		big.NewInt(0),
 		bobProof,
 		merkleDepth,
+		vaultInt(erc20VaultAddr),
 		vaultInt(erc20VaultAddr),
 		terms,
 	)

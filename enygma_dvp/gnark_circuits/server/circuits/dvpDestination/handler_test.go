@@ -35,6 +35,9 @@ func TestHandler_ReturnsTheProofsPublicWitness(t *testing.T) {
 		StNullifier:    in.Nullifier.String(),
 		StCommitA:      commitA.String(),
 		StCounterVault: ht.VaultHex,
+		StDeadline:     "1800000000",
+		StGroupID:      "1",
+		StVault:        "0xbeef",
 		WtSpendKeyIn:   in.Sk.String(),
 		WtValueIn:      in.Value.String(),
 		WtSaltIn:       in.Salt.String(),
@@ -52,6 +55,7 @@ func TestHandler_ReturnsTheProofsPublicWitness(t *testing.T) {
 	w := newTestCircuit()
 	w.StMessage, w.StTreeNumber, w.StMerkleRoot, w.StNullifier = commitB, 0, in.Root, in.Nullifier
 	w.StCommitA, w.StCounterVault = commitA, ht.Vault
+	w.StDeadline, w.StGroupID, w.StVault = 1_800_000_000, 1, 0xBEEF
 	ht.AssertStatementLen(t, signals, layout.DvpDestinationLen)
 	ht.AssertProvedWitness(t, w, vk, proof, signals)
 

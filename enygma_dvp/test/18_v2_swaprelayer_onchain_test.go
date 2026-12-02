@@ -281,8 +281,9 @@ func buildSwapLegs(t *testing.T, client *ethclient.Client, owner *bind.TransactO
 		bobSpend.PublicKey, bobView.EncapsKey,
 		one, nftTokenId,
 		big.NewInt(0), aliceProof, depth,
-		vaultInt(nftVaultAddr), // Alice is paid from the NFT vault
-		core.DvPInitiatorTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + minSwapExpiry},
+		vaultInt(erc20VaultAddr), // Alice's note is spent in the ERC-20 vault
+		vaultInt(nftVaultAddr),   // Alice is paid from the NFT vault
+		core.DvPLegTerms{Deadline: currentBlockTimestamp(t, client).Uint64() + minSwapExpiry},
 	)
 	if err != nil {
 		t.Fatalf("DvPInitiatorProof: %v", err)
@@ -315,7 +316,10 @@ func buildSwapLegs(t *testing.T, client *ethclient.Client, owner *bind.TransactO
 		core.SaltBToField(saltB), decAmount, decTokenId,
 		initiator.CommitA(),
 		big.NewInt(0), bobProof, depth,
+		vaultInt(nftVaultAddr),   // Bob's note is spent in the NFT vault
 		vaultInt(erc20VaultAddr), // Bob is paid from the ERC-20 vault
+		// Bob's leg settles only up to Alice's deadline, in the non-fungible group.
+		core.DvPLegTerms{Deadline: initiator.Deadline().Uint64(), GroupID: 1},
 	)
 	if err != nil {
 		t.Fatalf("DvPDestinationProof: %v", err)

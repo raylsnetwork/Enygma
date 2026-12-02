@@ -8,9 +8,11 @@ import (
 	"enygma_dvp/layout"
 )
 
-// DvPInitiatorTerms are chosen before proving. Deadline is a Unix timestamp
-// in seconds, and GroupID identifies the group of the initiator's input vault.
-type DvPInitiatorTerms struct {
+// DvPLegTerms are a DvP leg's terms, chosen before proving and bound by its
+// proof. Deadline is a Unix timestamp in seconds: the last time the leg
+// settles (for an initiator, also the swap's deadline). GroupID identifies
+// the group of the leg's input vault.
+type DvPLegTerms struct {
 	Deadline uint64
 	GroupID  uint64
 }
@@ -83,6 +85,11 @@ func (r *DvPInitiatorResult) GroupID() *big.Int {
 	return r.Statement[layout.DvpInitiatorGroupIdOffset]
 }
 
+// Vault is the vault the initiator's input note is spent in.
+func (r *DvPInitiatorResult) Vault() *big.Int {
+	return r.Statement[layout.DvpInitiatorVaultOffset]
+}
+
 // DvPInitiatorProof generates Alice's side of the DvP proof.
 //
 // stMessage is automatically set to commitA (Alice's expected output from Bob) so that
@@ -94,10 +101,13 @@ func (r *DvPInitiatorResult) GroupID() *big.Int {
 // receipt carries (a leg is read by name). commitA goes into the ERC721 vault via
 // Bob's DvPDestinationProof; revertCommitA is only inserted on swap timeout.
 //
-// counterVault is the address (as an integer) of the vault Alice expects to be
-// paid from, i.e. the counterparty's vault. It is the statement's CounterVault
-// field and EnygmaDvp rejects a settlement from any other vault (CounterVaultMismatch).
-// The same applies to DvPInitiatorProofFromSalts and DvPDestinationProof.
+// vault is the address (as an integer) of the vault Alice's input note is
+// spent in: the statement's Vault field, which that vault requires to be its
+// own address (DvpLegVaultMismatch). counterVault is the address of the vault
+// Alice expects to be paid from, i.e. the counterparty's vault. It is the
+// statement's CounterVault field and EnygmaDvp rejects a settlement from any
+// other vault (CounterVaultMismatch). The same applies to
+// DvPInitiatorProofFromSalts and DvPDestinationProof.
 func (c *GnarkClient) DvPInitiatorProof(
 	aliceKey KeyPair,
 	aliceSaltIn *big.Int,
@@ -110,10 +120,11 @@ func (c *GnarkClient) DvPInitiatorProof(
 	stTreeNumber *big.Int,
 	merkleProof *MerkleProof,
 	merkleDepth int,
+	vault *big.Int,
 	counterVault *big.Int,
-	terms DvPInitiatorTerms,
+	terms DvPLegTerms,
 ) (*DvPInitiatorResult, error) {
-	if err := checkCounterVault(counterVault); err != nil {
+	if err := checkLegVaults(vault, counterVault); err != nil {
 		return nil, err
 	}
 	ss, cipherText, err := Encapsulate(bobViewEncapKey)
@@ -183,6 +194,7 @@ func (c *GnarkClient) DvPInitiatorProof(
 		"stCounterVault":  counterVault.String(),
 		"stDeadline":      strconv.FormatUint(terms.Deadline, 10),
 		"stGroupId":       strconv.FormatUint(terms.GroupID, 10),
+		"stVault":         vault.String(),
 		"wtSpendKeyIn":    aliceKey.PrivateKey.String(),
 		"wtValueIn":       valueIn.String(),
 		"wtSaltIn":        aliceSaltIn.String(),
@@ -241,10 +253,11 @@ func (c *GnarkClient) DvPInitiatorProofFromSalts(
 	stTreeNumber *big.Int,
 	merkleProof *MerkleProof,
 	merkleDepth int,
+	vault *big.Int,
 	counterVault *big.Int,
-	terms DvPInitiatorTerms,
+	terms DvPLegTerms,
 ) (*DvPInitiatorResult, error) {
-	if err := checkCounterVault(counterVault); err != nil {
+	if err := checkLegVaults(vault, counterVault); err != nil {
 		return nil, err
 	}
 	pathIndex := merkleProof.Indices
@@ -288,6 +301,7 @@ func (c *GnarkClient) DvPInitiatorProofFromSalts(
 		"stCounterVault":  counterVault.String(),
 		"stDeadline":      strconv.FormatUint(terms.Deadline, 10),
 		"stGroupId":       strconv.FormatUint(terms.GroupID, 10),
+		"stVault":         vault.String(),
 		"wtSpendKeyIn":    aliceKey.PrivateKey.String(),
 		"wtValueIn":       valueIn.String(),
 		"wtSaltIn":        aliceSaltIn.String(),
@@ -366,6 +380,21 @@ func (r *DvPDestinationResult) CounterVault() *big.Int {
 	return r.Statement[layout.DvpDestinationCounterVaultOffset]
 }
 
+// Deadline is the last Unix timestamp the counterparty's leg settles at.
+func (r *DvPDestinationResult) Deadline() *big.Int {
+	return r.Statement[layout.DvpDestinationDeadlineOffset]
+}
+
+// GroupID is the group of the counterparty's input vault.
+func (r *DvPDestinationResult) GroupID() *big.Int {
+	return r.Statement[layout.DvpDestinationGroupIdOffset]
+}
+
+// Vault is the vault the counterparty's input note is spent in.
+func (r *DvPDestinationResult) Vault() *big.Int {
+	return r.Statement[layout.DvpDestinationVaultOffset]
+}
+
 // DvPDestinationProof generates Bob's side of the DvP proof.
 //
 // HIGH-3 fix: the circuit now constrains StMessage == COMMIT_B (commitB).
@@ -373,6 +402,10 @@ func (r *DvPDestinationResult) CounterVault() *big.Int {
 // so the circuit can recompute commitB and verify stMessage equals it.
 // stMessage is now automatically derived as commitB — the caller no longer
 // passes an arbitrary stMessage.
+//
+// terms.Deadline is the last time Bob's leg settles: EnygmaDvp refuses it
+// afterwards on every settlement path, so a leg handed over for one swap
+// cannot complete a later one. Bob normally takes the initiator's deadline.
 func (c *GnarkClient) DvPDestinationProof(
 	bobKey KeyPair,
 	bobSaltIn *big.Int,
@@ -387,9 +420,11 @@ func (c *GnarkClient) DvPDestinationProof(
 	stTreeNumber *big.Int,
 	merkleProof *MerkleProof,
 	merkleDepth int,
+	vault *big.Int,
 	counterVault *big.Int,
+	terms DvPLegTerms,
 ) (*DvPDestinationResult, error) {
-	if err := checkCounterVault(counterVault); err != nil {
+	if err := checkLegVaults(vault, counterVault); err != nil {
 		return nil, err
 	}
 	pathIndex := merkleProof.Indices
@@ -415,6 +450,9 @@ func (c *GnarkClient) DvPDestinationProof(
 		"stNullifier":    nf.String(),
 		"stCommitA":      commitA.String(),
 		"stCounterVault": counterVault.String(),
+		"stDeadline":     strconv.FormatUint(terms.Deadline, 10),
+		"stGroupId":      strconv.FormatUint(terms.GroupID, 10),
+		"stVault":        vault.String(),
 		"wtSpendKeyIn":   bobKey.PrivateKey.String(),
 		"wtValueIn":      valueIn.String(),
 		"wtSaltIn":       bobSaltIn.String(),
@@ -446,9 +484,12 @@ func (c *GnarkClient) DvPDestinationProof(
 	}, nil
 }
 
-// checkCounterVault rejects a missing counterparty vault before a proof request
-// (the circuits require it to be non-zero).
-func checkCounterVault(counterVault *big.Int) error {
+// checkLegVaults rejects a missing own or counterparty vault before a proof
+// request (the circuits require both to be non-zero).
+func checkLegVaults(vault, counterVault *big.Int) error {
+	if vault == nil || vault.Sign() <= 0 {
+		return fmt.Errorf("vault must be the address of the vault the note is spent in (non-zero)")
+	}
 	if counterVault == nil || counterVault.Sign() <= 0 {
 		return fmt.Errorf("counterVault must be the counterparty vault's address (non-zero)")
 	}

@@ -78,12 +78,12 @@ func TestV2DvP_SwapKeyCannotBeOverwrittenOrReopened(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := new(big.Int).Add(currentBlockTimestamp(t, tc.client), big.NewInt(minSwapDeadline))
-	terms := core.DvPInitiatorTerms{Deadline: deadline.Uint64()}
+	terms := core.DvPLegTerms{Deadline: deadline.Uint64()}
 	alice, err := tc.gnarkClient.DvPInitiatorProofFromSalts(
 		core.KeyPair{PrivateKey: d.aliceSpend.PrivateKey, PublicKey: d.aliceSpend.PublicKey},
 		d.aliceSaltField, d.erc20Amount, d.erc20TokenId,
 		d.bobSpend.PublicKey, saltB, d.nftAmount, d.nftTokenId, saltA,
-		big.NewInt(0), d.aliceMerkleProof, tc.merkleDepth, vaultInt(tc.erc721VaultAddr), terms,
+		big.NewInt(0), d.aliceMerkleProof, tc.merkleDepth, vaultInt(tc.erc20VaultAddr), vaultInt(tc.erc721VaultAddr), terms,
 	)
 	if err != nil {
 		t.Fatalf("Alice DvPInitiatorProofFromSalts: %v", err)
@@ -109,7 +109,7 @@ func TestV2DvP_SwapKeyCannotBeOverwrittenOrReopened(t *testing.T) {
 		core.KeyPair{PrivateKey: bobNote.spend.PrivateKey, PublicKey: bobNote.spend.PublicKey},
 		bobNote.saltBField, d.erc20Amount, d.erc20TokenId,
 		d.bobSpend.PublicKey, saltB, d.nftAmount, d.nftTokenId, otherSaltA,
-		big.NewInt(int64(bobNote.merkleProof.TreeNumber)), bobNote.merkleProof, tc.merkleDepth, vaultInt(tc.erc721VaultAddr), terms,
+		big.NewInt(int64(bobNote.merkleProof.TreeNumber)), bobNote.merkleProof, tc.merkleDepth, vaultInt(vault2Addr), vaultInt(tc.erc721VaultAddr), terms,
 	)
 	if err != nil {
 		t.Fatalf("Bob DvPInitiatorProofFromSalts: %v", err)

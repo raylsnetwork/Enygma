@@ -397,7 +397,7 @@ $$
 ### Success Case
 
 $$
-(block.timestamp < deadline) ;\wedge; (\mathrm{Verify}(\pi_B) = \mathrm{TRUE}) ;\wedge; (nf_B\ \text{fresh in}\ treeNum_B) ;\wedge; (swap_{id}\ \text{active})
+(block.timestamp < deadline) ;\wedge; (block.timestamp \le deadline_B) ;\wedge; (\mathrm{Verify}(\pi_B) = \mathrm{TRUE}) ;\wedge; (nf_B\ \text{fresh in}\ treeNum_B) ;\wedge; (swap_{id}\ \text{active})
 $$
 
 The blockchain:
@@ -814,7 +814,7 @@ Alice's proof must enforce:
 
 #### Alice's Proof $\pi_A$ — DvPInitiator Circuit
 
-Public inputs: $(\mathrm{StMessage},\ treeNum_A,\ MerkleRoot_A,\ nf_A,\ C^{\text{out}}_B,\ C^{\text{out}}_A,\ C^{\text{rev}}_A,\ vault_B)$
+Public inputs: $(\mathrm{StMessage},\ treeNum_A,\ MerkleRoot_A,\ nf_A,\ C^{\text{out}}_B,\ C^{\text{out}}_A,\ C^{\text{rev}}_A,\ vault_B,\ deadline,\ group_A,\ vault_A)$
 
 The circuit enforces:
 
@@ -827,15 +827,18 @@ The circuit enforces:
 - $C^{\text{rev}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{rev}},\ amount_1,\ token{id_1})$
 - $\mathrm{StMessage} = C^{\text{out}}_A$
 - $0 \le amount_1,\ amount_2 < 2^{128}$
-- $vault_B \ne 0$
+- $vault_B \ne 0$ and $vault_A \ne 0$
+- $0 \le deadline,\ group_A < 2^{64}$
 
 $vault_B$ is the address of the vault Alice expects to be paid from (where $C^{\text{out}}_A$ is inserted). The commitments do not name a vault, so at settlement `EnygmaDvp` checks that Bob's leg really comes from $vault_B$ (and Bob's $vault_A$ symmetrically); otherwise it reverts with `CounterVaultMismatch`. Without this, a counterparty could pay from another vault in the same asset group.
+
+$vault_A$ is the address of the vault Alice's input note is spent in. The vault that checks her leg (`checkDvpReceiptConditions`) requires it to be its own address and otherwise reverts with `DvpLegVaultMismatch`. The contract checks the leg's Merkle root against that vault's history, and two vaults of one group whose trees took the same leaves have the same roots; without $vault_A$ anyone could submit Alice's leg against such a look-alike vault, open the swap there and burn her proof. $deadline$ and $group_A$ must equal the call's (`SwapDeadlineMismatch`, `SwapGroupMismatch`).
 
 Note: $globalIdx_A = treeNum_A \cdot 2^{d} + leafIndex_A$, so the circuit constrains the public $treeNum_A$ through the nullifier; the contract also uses it to route the nullifier check.
 
 #### Bob's Proof $\pi_B$ — DvPDestination Circuit
 
-Public inputs: $(\mathrm{StMessage},\ treeNum_B,\ MerkleRoot_B,\ nf_B,\ C^{\text{out}}_A,\ vault_A)$
+Public inputs: $(\mathrm{StMessage},\ treeNum_B,\ MerkleRoot_B,\ nf_B,\ C^{\text{out}}_A,\ vault_A,\ deadline_B,\ group_B,\ vault_B)$
 
 The circuit enforces:
 
@@ -848,6 +851,10 @@ The circuit enforces:
 - $\mathrm{StMessage} = C^{\text{out}}_B$
 - $0 \le amount_2,\ amount_1 < 2^{128}$
 - $vault_A \ne 0$ (the vault Bob expects to be paid from, where $C^{\text{out}}_B$ is inserted)
+- $vault_B \ne 0$ (the vault Bob's input note is spent in, checked like Alice's $vault_A$)
+- $0 \le deadline_B,\ group_B < 2^{64}$
+
+$deadline_B$ is the last time Bob's leg settles: `EnygmaDvp` refuses it afterwards (`SwapDeadlineExpired`) on the direct path and through a relayer alike, so a leg Bob handed over for one swap cannot complete another, later one with the same commitments. Bob normally proves Alice's $deadline$. $deadline_B$ and $group_B$ must equal the call's, as Alice's do.
 
 Note: $globalIdx_B = treeNum_B \cdot 2^{d} + leafIndex_B$, as for Alice.
 
