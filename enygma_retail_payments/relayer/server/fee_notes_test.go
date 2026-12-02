@@ -78,7 +78,9 @@ func TestFeeNoteStore_AppendsOpeningsReadableOnlyByTheRelayer(t *testing.T) {
 
 // feeNode is a JSON-RPC node that knows every root, has spent no nullifier,
 // maps vault ids to vaults as vaults says, accepts transactions and mines them
-// at once. With revertCalls set, every other eth_call (a simulation) reverts.
+// at once. With revertCalls set, every other eth_call (a simulation) reverts;
+// with pending set, no transaction is ever mined; with dropOn set, it drops
+// the connection on that step (see step) as an unreachable node would.
 type feeNode struct {
 	mu          sync.Mutex
 	calls       []string
@@ -93,6 +95,27 @@ type feeNode struct {
 	unknownRoots    map[uint64]bool
 	spentNullifiers map[uint64]bool
 	sent            []byte // calldata of the last transaction sent
+	sentCount       int    // transactions sent
+	pending         bool
+	dropOn          string
+}
+
+// step names a request to the node: the vault or registry view an eth_call
+// makes ("rootHistory", "nullifiers", "vaultById"), "simulate" for any other
+// eth_call, or else the JSON-RPC method.
+func (n *feeNode) step(method string, data []byte) string {
+	if method != "eth_call" {
+		return method
+	}
+	switch {
+	case len(data) >= 4 && bytes.Equal(data[:4], n.rootHistory):
+		return "rootHistory"
+	case len(data) >= 4 && bytes.Equal(data[:4], n.nullifiers):
+		return "nullifiers"
+	case len(data) >= 4 && bytes.Equal(data[:4], n.vaultById):
+		return "vaultById"
+	}
+	return "simulate"
 }
 
 func (n *feeNode) called(method string) bool {
@@ -127,6 +150,21 @@ func (n *feeNode) serve(t *testing.T) *httptest.Server {
 		n.mu.Lock()
 		n.calls = append(n.calls, req.Method)
 		n.mu.Unlock()
+		var data []byte
+		if req.Method == "eth_call" {
+			var msg struct {
+				Input string `json:"input"`
+				Data  string `json:"data"`
+			}
+			_ = json.Unmarshal(req.Params[0], &msg)
+			data = common.FromHex(msg.Input + msg.Data)
+		}
+		if n.dropOn != "" && n.step(req.Method, data) == n.dropOn {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
 		resp := map[string]interface{}{"jsonrpc": "2.0", "id": req.ID}
 		switch req.Method {
 		case "eth_chainId":
@@ -140,12 +178,6 @@ func (n *feeNode) serve(t *testing.T) *httptest.Server {
 		case "eth_getBlockByNumber":
 			resp["result"] = header
 		case "eth_call":
-			var msg struct {
-				Input string `json:"input"`
-				Data  string `json:"data"`
-			}
-			_ = json.Unmarshal(req.Params[0], &msg)
-			data := common.FromHex(msg.Input + msg.Data)
 			switch {
 			case len(data) >= 68 && bytes.Equal(data[:4], n.rootHistory):
 				if n.unknownRoots[new(big.Int).SetBytes(data[36:68]).Uint64()] {
@@ -174,9 +206,14 @@ func (n *feeNode) serve(t *testing.T) *httptest.Server {
 			_ = tx.UnmarshalBinary(common.FromHex(raw))
 			n.mu.Lock()
 			n.sent = tx.Data()
+			n.sentCount++
 			n.mu.Unlock()
 			resp["result"] = tx.Hash().Hex()
 		case "eth_getTransactionReceipt":
+			if n.pending {
+				resp["result"] = nil
+				break
+			}
 			resp["result"] = map[string]interface{}{
 				"transactionHash": zero32, "transactionIndex": "0x0", "blockHash": zero32, "blockNumber": "0x2",
 				"cumulativeGasUsed": "0x5208", "gasUsed": "0x5208", "status": "0x1",
@@ -199,6 +236,7 @@ type feeFixture struct {
 	r         *gin.Engine
 	notesAt   string
 	vaultAddr common.Address
+	url       string // the node's
 }
 
 func newFeeFixture(t *testing.T, notesPath string) *feeFixture {
@@ -219,7 +257,8 @@ func newFeeFixture(t *testing.T, notesPath string) *feeFixture {
 		// 2 is another vault registered on the same EnygmaDvp.
 		vaults: map[uint64]common.Address{0: vaultAddr, 2: common.HexToAddress("0x00000000000000000000000000000000000000c7"), 4: usdrVaultAddr},
 	}
-	client, err := ethclient.Dial(node.serve(t).URL)
+	url := node.serve(t).URL
+	client, err := ethclient.Dial(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +275,7 @@ func newFeeFixture(t *testing.T, notesPath string) *feeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &feeFixture{node: node, notesAt: notesPath, vaultAddr: vaultAddr}
+	f := &feeFixture{node: node, notesAt: notesPath, vaultAddr: vaultAddr, url: url}
 	f.h = &Handler{
 		cfg:            &config.Config{MinFee: big.NewInt(0), FeeNotesPath: notesPath},
 		dvpABI:         dvpABI,
@@ -289,6 +328,13 @@ func (f *feeFixture) feeCmt(t *testing.T, salt, fee, tokenId *big.Int) *big.Int 
 
 var proof8 = [8]string{"1", "2", "3", "4", "5", "6", "7", "8"}
 
+// capsuleHex and sealedHex stand in for a payment's capsule and sealed note,
+// at the sizes a real payment publishes (checkNoteCiphertexts).
+var (
+	capsuleHex = "0x" + strings.Repeat("ab", capsuleLen)
+	sealedHex  = "0x" + strings.Repeat("cd", 92)
+)
+
 // paymentSignal is a Payment statement spending nullifier 55 of tree 0
 // (root 1) into outputs 6 and 7, bound to vault.
 func paymentSignal(vault common.Address) []string {
@@ -321,7 +367,7 @@ func (f *feeFixture) relayerFeeRequest(t *testing.T, msg string, out0, salt *big
 	signal[layout.PaymentRelayerFeeFeeOffset] = fee.String()
 	return RelayPaymentRelayerFeeRequest{
 		VaultId: "0", Proof: proof8, PublicSignal: signal,
-		CipherText: "0x00", EncTxData: "0x00", FeeSalt: salt.String(), TokenId: tokenId.String(),
+		CipherText: capsuleHex, EncTxData: sealedHex, FeeSalt: salt.String(), TokenId: tokenId.String(),
 	}
 }
 
@@ -392,10 +438,10 @@ func (f *feeFixture) usdrFeeRequest(t *testing.T, salt *big.Int) RelayPaymentUsd
 	return RelayPaymentUsdrFeeRequest{
 		VaultId: "0", Proof: proof8,
 		PublicSignal: paymentSignal(f.vaultAddr),
-		CipherText:   "0x00", EncTxData: "0x00",
+		CipherText:   capsuleHex, EncTxData: sealedHex,
 		UsdrVaultId: "4", UsdrProof: proof8,
 		UsdrPublicSignal: usdr,
-		UsdrCipherText:   "0x00", UsdrEncTxData: "0x00", UsdrFeeSalt: salt.String(),
+		UsdrCipherText:   "0x", UsdrEncTxData: "0x", UsdrFeeSalt: salt.String(),
 	}
 }
 
@@ -463,7 +509,7 @@ func TestRelayRoutes_SendAndRecordNothingWhenTheCallWouldRevert(t *testing.T) {
 		"/relay/payment": func(f *feeFixture, t *testing.T) interface{} {
 			return RelayPaymentRequest{VaultId: "0", Proof: proof8,
 				PublicSignal: paymentSignal(f.vaultAddr),
-				CipherText:   "0x00", EncTxData: "0x00"}
+				CipherText:   capsuleHex, EncTxData: sealedHex}
 		},
 		"/relay/payment_relayer_fee": func(f *feeFixture, t *testing.T) interface{} {
 			return f.relayerFeeRequest(t, "0", big.NewInt(6), big.NewInt(42))
@@ -511,7 +557,7 @@ func TestRelayRoutes_RefuseAnotherVault(t *testing.T) {
 		"payment, registered other vault": func(f *feeFixture, t *testing.T) (string, interface{}) {
 			return "/relay/payment", RelayPaymentRequest{VaultId: "2", Proof: proof8,
 				PublicSignal: paymentSignal(f.vaultAddr),
-				CipherText:   "0x00", EncTxData: "0x00"}
+				CipherText:   capsuleHex, EncTxData: sealedHex}
 		},
 		"relayer fee, unregistered vault": func(f *feeFixture, t *testing.T) (string, interface{}) {
 			req := f.relayerFeeRequest(t, "0", big.NewInt(6), big.NewInt(42))
@@ -674,7 +720,7 @@ func (f *feeFixture) checkNothingDone(t *testing.T) {
 }
 
 func paymentRequest(signal []string) RelayPaymentRequest {
-	return RelayPaymentRequest{VaultId: "0", Proof: proof8, PublicSignal: signal, CipherText: "0x00", EncTxData: "0x00"}
+	return RelayPaymentRequest{VaultId: "0", Proof: proof8, PublicSignal: signal, CipherText: capsuleHex, EncTxData: sealedHex}
 }
 
 // A plain payment may be a Payment proof or, so a transfer without a fee can

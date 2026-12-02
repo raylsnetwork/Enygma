@@ -68,7 +68,8 @@ const pendingClaimHold = time.Hour
 // nullifierKey is the in-flight claim for one note. It is scoped by vault,
 // since nullifiers are per vault (the same tree/nullifier in the ERC-20 and
 // USDr vaults are different notes), and it is the same on every route, so a
-// note cannot be relayed through two routes at once.
+// note cannot be relayed through two routes at once. tree and nullifier are
+// parsed below r (parseSignals), so one note has one key.
 func nullifierKey(vault common.Address, tree, nullifier *big.Int) string {
 	return "nf:" + vault.Hex() + ":" + tree.String() + ":" + nullifier.String()
 }
@@ -146,7 +147,7 @@ func (h *Handler) waitMined(c *gin.Context, tx *types.Transaction, keys []string
 	}
 	h.release(keys)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("wait mined: %s", err)})
+		chainError(c, http.StatusInternalServerError, "wait mined", err)
 		return nil, false
 	}
 	return receipt, true
@@ -172,6 +173,8 @@ type Handler struct {
 	// feeNotes keeps the opening of every fee note this relayer is paid with
 	// (see feeNoteStore): without it those notes could never be spent.
 	feeNotes *feeNoteStore
+	// lastHealth is /health's last chain check (see health).
+	lastHealth healthCache
 }
 
 // NewHandler wires up the handler from config.
@@ -292,12 +295,37 @@ func NewHandler(cfg *config.Config) (*Handler, error) {
 	}, nil
 }
 
-// health reports RPC reachability and keeps upstream diagnostics out of the response.
+// healthTTL is how long /health answers from its last chain check. /health
+// needs no key and has no rate limit, so without it every request to it
+// would be one call to the relayer's RPC endpoint.
+const healthTTL = 5 * time.Second
+
+// healthCache is /health's last chain check and when it was made.
+type healthCache struct {
+	mu        sync.Mutex
+	checkedAt time.Time
+	reachable bool
+}
+
+// chainReachable answers from the last chain check while it is under healthTTL
+// old, and makes a new one otherwise. Concurrent callers wait for the check
+// in progress and share its result.
+func (hc *healthCache) chainReachable(client *ethclient.Client) bool {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if hc.checkedAt.IsZero() || time.Since(hc.checkedAt) >= healthTTL {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err := client.BlockNumber(ctx)
+		cancel()
+		hc.reachable, hc.checkedAt = err == nil, time.Now()
+	}
+	return hc.reachable
+}
+
+// health reports RPC reachability, checked at most once per healthTTL, and
+// keeps upstream diagnostics out of the response.
 func (h *Handler) health(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
-	defer cancel()
-	_, err := h.client.BlockNumber(ctx)
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "chainReachable": err == nil})
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "chainReachable": h.lastHealth.chainReachable(h.client)})
 }
 
 // Info is the gin handler for GET /relay/info.
@@ -337,6 +365,9 @@ func (h *Handler) RelayPayment(c *gin.Context) {
 
 	// Step 1 — decode all big.Int fields.
 	p, err := parseRequest(&req)
+	if err == nil {
+		err = checkNoteCiphertexts("cipherText", "encTxData", p.cipherText, p.encTxData, false)
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse: %s", err)})
 		return
@@ -395,7 +426,7 @@ func (h *Handler) submitToDvp(c *gin.Context, keys []string, pending bool, fee *
 	h.txMu.Unlock()
 	if err != nil {
 		h.release(keys)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%s(): %s", method, err)})
+		chainError(c, http.StatusInternalServerError, method+"()", err)
 		return
 	}
 	txReceipt, ok := h.waitMined(c, tx, keys)
@@ -425,41 +456,50 @@ func (h *Handler) checkPaymentInputs(c *gin.Context, sig []*big.Int, l paymentLa
 	var nfKeys []string
 	for i := 0; i < l.inputs; i++ {
 		treeNum := sig[l.treeNumbersOffset+i]
-		root := sig[l.merkleRootsOffset+i]
 		nullifier := sig[l.nullifiersOffset+i]
 		prefix := ""
 		if l.inputs > 1 {
 			prefix = fmt.Sprintf("input %d: ", i)
 		}
-
-		var rootResult []interface{}
-		if err := vault.Call(&bind.CallOpts{}, &rootResult, "rootHistory", treeNum, root); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%srootHistory check: %s", prefix, err)})
-			return nil, false
-		}
-		rootKnown, ok := rootResult[0].(bool)
-		if !ok || !rootKnown {
-			c.JSON(http.StatusBadRequest, gin.H{"error": prefix + "merkle root is not a known vault root"})
-			return nil, false
-		}
-
-		var nfResult []interface{}
-		if err := vault.Call(&bind.CallOpts{}, &nfResult, "nullifiers", treeNum, nullifier); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%snullifiers check: %s", prefix, err)})
-			return nil, false
-		}
-		nfSpent, ok := nfResult[0].(bool)
-		if !ok {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": prefix + "unexpected type from nullifiers()"})
-			return nil, false
-		}
-		if nfSpent {
-			c.JSON(http.StatusBadRequest, gin.H{"error": prefix + "nullifier already spent"})
+		if !checkNote(c, vault, prefix, treeNum, sig[l.merkleRootsOffset+i], nullifier) {
 			return nil, false
 		}
 		nfKeys = append(nfKeys, nullifierKey(h.vaultAddr, treeNum, nullifier))
 	}
 	return nfKeys, true
+}
+
+// checkNote checks one input note against its vault: its Merkle root must be
+// in the vault's rootHistory and its nullifier unspent. prefix names the
+// input in an error. It writes the response and returns false if a check
+// fails.
+func checkNote(c *gin.Context, vault *bind.BoundContract, prefix string, treeNum, root, nullifier *big.Int) bool {
+	var rootResult []interface{}
+	if err := vault.Call(&bind.CallOpts{}, &rootResult, "rootHistory", treeNum, root); err != nil {
+		chainError(c, http.StatusInternalServerError, prefix+"rootHistory check", err)
+		return false
+	}
+	rootKnown, ok := rootResult[0].(bool)
+	if !ok || !rootKnown {
+		c.JSON(http.StatusBadRequest, gin.H{"error": prefix + "merkle root is not a known vault root"})
+		return false
+	}
+
+	var nfResult []interface{}
+	if err := vault.Call(&bind.CallOpts{}, &nfResult, "nullifiers", treeNum, nullifier); err != nil {
+		chainError(c, http.StatusInternalServerError, prefix+"nullifiers check", err)
+		return false
+	}
+	nfSpent, ok := nfResult[0].(bool)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": prefix + "unexpected type from nullifiers()"})
+		return false
+	}
+	if nfSpent {
+		c.JSON(http.StatusBadRequest, gin.H{"error": prefix + "nullifier already spent"})
+		return false
+	}
+	return true
 }
 
 // maxChannelPaymentCtxt caps a channel payment's note ciphertext, as
@@ -574,8 +614,11 @@ func (h *Handler) RelayPaymentRelayerFee(c *gin.Context) {
 		return
 	}
 
-	// Step 1 — decode all big.Int fields.
+	// Step 1 — decode all big.Int fields, and check the capsule and note sizes.
 	p, err := parseRelayerFeeRequest(&req)
+	if err == nil {
+		err = checkNoteCiphertexts("cipherText", "encTxData", p.cipherText, p.encTxData, false)
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse: %s", err)})
 		return
@@ -658,39 +701,14 @@ func (h *Handler) checkRelayerFeeLeg(c *gin.Context, p *parsedRelayerFee) bool {
 		return false
 	}
 
-	treeNum := p.publicSignal[layout.PaymentRelayerFeeTreeNumbersOffset]
-	root := p.publicSignal[layout.PaymentRelayerFeeMerkleRootsOffset]
-	nullifier := p.publicSignal[layout.PaymentRelayerFeeNullifiersOffset]
 	cmtRelayer := p.publicSignal[relayerFeeNoteOffset]
 	fee := p.publicSignal[layout.PaymentRelayerFeeFeeOffset]
 
+	// Steps 3 and 4 — the Merkle root must be in the vault's rootHistory and
+	// the nullifier unspent.
 	vault := bind.NewBoundContract(h.vaultAddr, h.vaultABI, h.client, h.client, h.client)
-
-	// Step 3 — Merkle root must be in the vault's rootHistory.
-	var rootResult []interface{}
-	if err := vault.Call(&bind.CallOpts{}, &rootResult, "rootHistory", treeNum, root); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("rootHistory check: %s", err)})
-		return false
-	}
-	rootKnown, ok := rootResult[0].(bool)
-	if !ok || !rootKnown {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "merkle root is not a known vault root"})
-		return false
-	}
-
-	// Step 4 — Nullifier must not already be spent.
-	var nfResult []interface{}
-	if err := vault.Call(&bind.CallOpts{}, &nfResult, "nullifiers", treeNum, nullifier); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("nullifiers check: %s", err)})
-		return false
-	}
-	nfSpent, ok := nfResult[0].(bool)
-	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "unexpected type from nullifiers()"})
-		return false
-	}
-	if nfSpent {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "nullifier already spent"})
+	if !checkNote(c, vault, "", p.publicSignal[layout.PaymentRelayerFeeTreeNumbersOffset],
+		p.publicSignal[layout.PaymentRelayerFeeMerkleRootsOffset], p.publicSignal[layout.PaymentRelayerFeeNullifiersOffset]) {
 		return false
 	}
 
@@ -752,7 +770,7 @@ func (h *Handler) simulateIn(c *gin.Context, pending bool, keys []string, to com
 		if isRevertError(err) {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("%s() would revert: %s", method, err)})
 		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("simulate %s(): %s", method, err)})
+			chainError(c, http.StatusInternalServerError, fmt.Sprintf("simulate %s()", method), err)
 		}
 		return false
 	}
@@ -786,7 +804,7 @@ func (h *Handler) requireVault(c *gin.Context, field string, vaultId *big.Int, w
 	dvp := bind.NewBoundContract(h.dvpAddr, h.dvpABI, h.client, h.client, h.client)
 	var out []interface{}
 	if err := dvp.Call(&bind.CallOpts{}, &out, "vaultById", vaultId); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("vaultById(%s): %s", vaultId, err)})
+		chainError(c, http.StatusInternalServerError, fmt.Sprintf("vaultById(%s)", vaultId), err)
 		return false
 	}
 	got, ok := out[0].(common.Address)
@@ -849,6 +867,9 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 		return
 	}
 	p, err := parseRelayerFeeRequest(&req.RelayPaymentRelayerFeeRequest)
+	if err == nil {
+		err = checkNoteCiphertexts("cipherText", "encTxData", p.cipherText, p.encTxData, false)
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse: %s", err)})
 		return
@@ -858,9 +879,9 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 		return
 	}
 	recipient := common.HexToAddress(req.Recipient)
-	amount, ok := new(big.Int).SetString(req.Amount, 10)
-	if !ok || amount.Sign() <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid amount: %q (must be a positive integer)", req.Amount)})
+	amount, err := parseUint("amount", req.Amount, snarkScalarField)
+	if err != nil || amount.Sign() == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid amount: %q (must be a positive integer below the field order)", req.Amount)})
 		return
 	}
 
@@ -914,7 +935,7 @@ func (h *Handler) RelayPartialWithdraw(c *gin.Context) {
 	h.txMu.Unlock()
 	if err != nil {
 		h.release(nfKeys)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%s(): %s", method, err)})
+		chainError(c, http.StatusInternalServerError, method+"()", err)
 		return
 	}
 	txReceipt, ok := h.waitMined(c, tx, nfKeys)
@@ -980,6 +1001,9 @@ func (h *Handler) RelayPaymentUsdrFee(c *gin.Context) {
 	}
 
 	p, err := parseUsdrFeeRequest(&req)
+	if err == nil {
+		err = checkNoteCiphertexts("cipherText", "encTxData", p.cipherText, p.encTxData, false)
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("parse: %s", err)})
 		return
@@ -1071,28 +1095,7 @@ func (h *Handler) relayUsdrFee(c *gin.Context, p *parsedUsdrFee, pending bool, m
 	}
 	inputs = append(inputs, input{"usdr", usdrVault, h.usdrVaultAddr, usdrTreeNum, usdrRoot, usdrNullifier})
 	for _, in := range inputs {
-		var rootResult []interface{}
-		if err := in.vault.Call(&bind.CallOpts{}, &rootResult, "rootHistory", in.treeNum, in.root); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%s rootHistory check: %s", in.name, err)})
-			return
-		}
-		if rootKnown, ok := rootResult[0].(bool); !ok || !rootKnown {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%s: merkle root is not a known vault root", in.name)})
-			return
-		}
-
-		var nfResult []interface{}
-		if err := in.vault.Call(&bind.CallOpts{}, &nfResult, "nullifiers", in.treeNum, in.nullifier); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%s nullifiers check: %s", in.name, err)})
-			return
-		}
-		nfSpent, ok := nfResult[0].(bool)
-		if !ok {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("%s: unexpected type from nullifiers()", in.name)})
-			return
-		}
-		if nfSpent {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%s: nullifier already spent", in.name)})
+		if !checkNote(c, in.vault, in.name+": ", in.treeNum, in.root, in.nullifier) {
 			return
 		}
 	}
@@ -1228,7 +1231,7 @@ func (h *Handler) RelayTag(c *gin.Context) {
 	tx, err := registry.Transact(h.auth, "publishTag", tag, ctxt)
 	h.txMu.Unlock()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("publishTag(): %s", err)})
+		chainError(c, http.StatusInternalServerError, "publishTag()", err)
 		return
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), txTimeout)
@@ -1240,7 +1243,7 @@ func (h *Handler) RelayTag(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("wait mined: %s", err)})
+		chainError(c, http.StatusInternalServerError, "wait mined", err)
 		return
 	}
 	if txReceipt.Status == types.ReceiptStatusFailed {
@@ -1345,7 +1348,7 @@ func (h *Handler) RelayChannel(c *gin.Context) {
 	h.txMu.Unlock()
 	if err != nil {
 		h.release(claimKeys)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("openChannel(): %s", err)})
+		chainError(c, http.StatusInternalServerError, "openChannel()", err)
 		return
 	}
 	// Held past a timeout until mined, so a retry is not published twice.
@@ -1399,19 +1402,17 @@ func min(a, b int) int {
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
+// parseRequest decodes a /relay/payment request. Every number is checked
+// against its limit (parseUint): the vault id below 2^256, the proof's
+// coordinates below q and the public signals below r.
 func parseRequest(req *RelayPaymentRequest) (*parsed, error) {
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid vaultId: %q", req.VaultId)
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		return nil, err
 	}
-
-	var proof [8]*big.Int
-	for i, s := range req.Proof {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid proof[%d]: %q", i, s)
-		}
-		proof[i] = n
+	proof, err := parseProof("proof", req.Proof)
+	if err != nil {
+		return nil, err
 	}
 
 	sig, sigLayout, err := parsePaymentSignal(req.PublicSignal)
@@ -1446,48 +1447,40 @@ func parsePaymentSignal(signals []string) ([]*big.Int, paymentLayout, error) {
 		return nil, paymentLayout{}, fmt.Errorf("publicSignal has %d signals; want a Payment (%d) or Payment2in (%d) statement",
 			len(signals), layout.PaymentLen, layout.Payment2inLen)
 	}
-	sig := make([]*big.Int, len(signals))
-	for i, s := range signals {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, paymentLayout{}, fmt.Errorf("invalid publicSignal[%d]: %q", i, s)
-		}
-		sig[i] = n
+	sig, err := parseSignals("publicSignal", signals)
+	if err != nil {
+		return nil, paymentLayout{}, err
 	}
 	return sig, l, nil
 }
 
+// parseRelayerFeeRequest decodes a PaymentRelayerFeePublic request, checking
+// its numbers as parseRequest does; the fee salt and token id are field
+// elements, below r.
 func parseRelayerFeeRequest(req *RelayPaymentRelayerFeeRequest) (*parsedRelayerFee, error) {
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid vaultId: %q", req.VaultId)
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := parseProof("proof", req.Proof)
+	if err != nil {
+		return nil, err
 	}
 
-	var proof [8]*big.Int
-	for i, s := range req.Proof {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid proof[%d]: %q", i, s)
-		}
-		proof[i] = n
+	signals, err := parseSignals("publicSignal", req.PublicSignal[:])
+	if err != nil {
+		return nil, err
 	}
-
 	var sig [layout.PaymentRelayerFeeLen]*big.Int
-	for i, s := range req.PublicSignal {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid publicSignal[%d]: %q", i, s)
-		}
-		sig[i] = n
-	}
+	copy(sig[:], signals)
 
-	feeSalt, ok := new(big.Int).SetString(req.FeeSalt, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid feeSalt: %q", req.FeeSalt)
+	feeSalt, err := parseUint("feeSalt", req.FeeSalt, snarkScalarField)
+	if err != nil {
+		return nil, err
 	}
-	tokenId, ok := new(big.Int).SetString(req.TokenId, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid tokenId: %q", req.TokenId)
+	tokenId, err := parseUint("tokenId", req.TokenId, snarkScalarField)
+	if err != nil {
+		return nil, err
 	}
 
 	ctBytes, err := decodeHexField(req.CipherText, "cipherText")
@@ -1510,49 +1503,42 @@ func parseRelayerFeeRequest(req *RelayPaymentRelayerFeeRequest) (*parsedRelayerF
 	}, nil
 }
 
+// parseUsdrFeeRequest decodes both legs of a USDr-fee request, checking their
+// numbers as parseRelayerFeeRequest does, and the USDr leg's capsule and note:
+// both empty, or a capsule and a sealed note (checkNoteCiphertexts).
 func parseUsdrFeeRequest(req *RelayPaymentUsdrFeeRequest) (*parsedUsdrFee, error) {
-	vaultId, ok := new(big.Int).SetString(req.VaultId, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid vaultId: %q", req.VaultId)
+	vaultId, err := parseUint("vaultId", req.VaultId, uint256Limit)
+	if err != nil {
+		return nil, err
 	}
-	usdrVaultId, ok := new(big.Int).SetString(req.UsdrVaultId, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid usdrVaultId: %q", req.UsdrVaultId)
+	usdrVaultId, err := parseUint("usdrVaultId", req.UsdrVaultId, uint256Limit)
+	if err != nil {
+		return nil, err
 	}
 
-	var proof [8]*big.Int
-	for i, s := range req.Proof {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid proof[%d]: %q", i, s)
-		}
-		proof[i] = n
+	proof, err := parseProof("proof", req.Proof)
+	if err != nil {
+		return nil, err
 	}
-	var usdrProof [8]*big.Int
-	for i, s := range req.UsdrProof {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid usdrProof[%d]: %q", i, s)
-		}
-		usdrProof[i] = n
+	usdrProof, err := parseProof("usdrProof", req.UsdrProof)
+	if err != nil {
+		return nil, err
 	}
 
 	sig, mainLayout, err := parsePaymentSignal(req.PublicSignal)
 	if err != nil {
 		return nil, err
 	}
-	var usdrSig [layout.UsdrFeeLen]*big.Int
-	for i, s := range req.UsdrPublicSignal {
-		n, ok := new(big.Int).SetString(s, 10)
-		if !ok {
-			return nil, fmt.Errorf("invalid usdrPublicSignal[%d]: %q", i, s)
-		}
-		usdrSig[i] = n
+	usdrSignals, err := parseSignals("usdrPublicSignal", req.UsdrPublicSignal[:])
+	if err != nil {
+		return nil, err
 	}
+	var usdrSig [layout.UsdrFeeLen]*big.Int
+	copy(usdrSig[:], usdrSignals)
 
-	usdrFeeSalt, ok := new(big.Int).SetString(req.UsdrFeeSalt, 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid usdrFeeSalt: %q", req.UsdrFeeSalt)
+	usdrFeeSalt, err := parseUint("usdrFeeSalt", req.UsdrFeeSalt, snarkScalarField)
+	if err != nil {
+		return nil, err
 	}
 
 	ctBytes, err := decodeHexField(req.CipherText, "cipherText")
@@ -1569,6 +1555,9 @@ func parseUsdrFeeRequest(req *RelayPaymentUsdrFeeRequest) (*parsedUsdrFee, error
 	}
 	usdrEncBytes, err := decodeHexField(req.UsdrEncTxData, "usdrEncTxData")
 	if err != nil {
+		return nil, err
+	}
+	if err := checkNoteCiphertexts("usdrCipherText", "usdrEncTxData", usdrCtBytes, usdrEncBytes, true); err != nil {
 		return nil, err
 	}
 

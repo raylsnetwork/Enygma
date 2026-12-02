@@ -374,11 +374,11 @@ func (h *Handler) RelayTransfer(c *gin.Context) {
 
 	if err := h.verifyFeeSlot(c.Request.Context(), usdrPubSig, usdrCommitments, kIndex, req.UsdrFeeRandomness); err != nil {
 		log.Printf("[relay] bank=%s transfer: rejected, fee slot: %v", bankID, err)
-		status := http.StatusPaymentRequired
+		status, msg := http.StatusPaymentRequired, err.Error()
 		if _, transient := err.(*feeSlotLookupError); transient {
-			status = http.StatusBadGateway
+			status, msg = http.StatusBadGateway, "fee slot check: "+chainUnavailable
 		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		c.JSON(status, gin.H{"error": msg})
 		return
 	}
 
@@ -418,7 +418,7 @@ func (h *Handler) RelayTransfer(c *gin.Context) {
 	if err != nil {
 		h.release(claimKeys)
 		log.Printf("[relay] bank=%s transfer: submit failed: %v", bankID, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("transfer(): %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "transfer(): " + upstreamText(err)})
 		return
 	}
 
@@ -520,7 +520,7 @@ func (h *Handler) RelayTransferFee(c *gin.Context) {
 	if err != nil {
 		h.release(claimKeys)
 		log.Printf("[relay] bank=%s transfer_fee: submit failed: %v", bankID, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("transferWithFee(): %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "transferWithFee(): " + upstreamText(err)})
 		return
 	}
 
@@ -647,7 +647,7 @@ func (h *Handler) waitMined(c *gin.Context, route, bankID string, tx *types.Tran
 	h.release(keys)
 	if err != nil {
 		log.Printf("[relay] bank=%s %s: tx=%s wait mined failed: %v", bankID, route, tx.Hash().Hex(), err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("wait mined: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "wait mined: " + chainUnavailable})
 		return nil, false
 	}
 	return receipt, true

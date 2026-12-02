@@ -72,7 +72,7 @@ func TestRelayPayment_RefusesASignalThatIsNotThePaymentStatementLength(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, calls := postWithoutChain(t, "/relay/payment", func(h *Handler) gin.HandlerFunc { return h.RelayPayment },
-				RelayPaymentRequest{VaultId: "0", Receipt: receiptOf(tc.n, tc.nIn, 2), CipherText: "0x00", EncTxData: "0x00"})
+				RelayPaymentRequest{VaultId: "0", Receipt: receiptOf(tc.n, tc.nIn, 2), CipherText: capsuleHex, EncTxData: sealedHex})
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("got %d, want 400: %s", w.Code, w.Body.String())
 			}
