@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"enygma_dvp/layout"
+	"enygma_localchain/localchain/localchaintest"
 )
 
 // vkJSON returns a circom-format VK JSON with nPublic public inputs, its
@@ -31,9 +32,10 @@ func vkJSON(seed, nPublic int) VerificationKeyJSON {
 }
 
 // projectRoot writes a project root for init: two circuits, their VK JSONs,
-// a vk_slots.json pinning both and a config at the circuits' tree depth, but
-// no contract artifacts, so init fails loading the EnygmaDvp ABI once its
-// checks pass. edit changes the manifest before it is written.
+// a vk_slots.json pinning both and a config at the circuits' tree depth,
+// signing with the committed development key on a stand-in local node
+// (chain id 1337), but no contract artifacts, so init fails loading the
+// EnygmaDvp ABI once its checks pass. edit changes the manifest before it is written.
 func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	t.Helper()
 	// The caller points initProjectRoot at the root this returns; put the
@@ -41,6 +43,7 @@ func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	saved := initProjectRoot
 	t.Cleanup(func() { initProjectRoot = saved })
 	root := t.TempDir()
+	node := localchaintest.Start(t, 1337)
 	write := func(rel string, v any) {
 		data, err := json.Marshal(v)
 		if err != nil {
@@ -73,7 +76,7 @@ func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	write("vk_slots.json", map[string]any{"slots": slots})
 	write("enygmadvp.config.json", map[string]any{
 		"network": map[string]any{
-			"host": "127.0.0.1", "port": "1", "chain-id": "1337",
+			"host": node.Host, "port": node.Port, "chain-id": "1337",
 			"accounts": []map[string]string{{"private": "0x34d091c661db4c814d65c8ae9277b7055c0dde5a752ce5a3fdfd4ea11a8f7154"}},
 		},
 		"circom": map[string]any{

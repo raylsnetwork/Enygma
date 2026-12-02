@@ -69,6 +69,10 @@ test("a change to enygma_vkslots runs the DvP and retail suites, whose inits che
   assert.deepStrictEqual(suites(['enygma_vkslots/vkslots/vkslots.go']), ['dvp', 'retail']);
 });
 
+test("a change to enygma_localchain runs the DvP and retail suites, whose deploy and init commands check their signer with it", () => {
+  assert.deepStrictEqual(suites(['enygma_localchain/localchain/localchain.go']), ['dvp', 'retail']);
+});
+
 test("a change to retail's Payment-family circuits or keys runs the DvP and retail suites", () => {
   // enygma_dvp's gnark server proves retail's templates, with the keys make
   // dvp-keygen copies from retail.

@@ -10,6 +10,9 @@ interface IEnygmaErc20CoinVault {
     // The commitment is not an unspent note depositThroughEnygma inserted.
     error UnknownEnygmaNote();
 
+    // addEnygma has already granted the bridge role.
+    error EnygmaAlreadyAdded();
+
     function depositThroughEnygma(
         uint256[] memory depositParams
     ) external virtual returns (bool, uint256);

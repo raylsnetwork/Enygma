@@ -1,7 +1,7 @@
 # Enygma Retail Payments
 
 > **WARNING: Demo purposes only.**
-> `enygmapayment.config.json` contains private keys of this repository's own development mnemonic (the one in `enygma_dvp/hardhat.config.js`; they are not Hardhat's default accounts). They are public because this repository publishes them. Do **not** use these keys on any real network or to hold real funds. Replace them with your own keys before any non-local deployment.
+> `enygmapayment.config.json` contains private keys of this repository's own development mnemonic (the one in `enygma_dvp/hardhat.config.js`; they are not Hardhat's default accounts). They are public because this repository publishes them. Do **not** use these keys on any real network or to hold real funds. Replace them with your own keys before any non-local deployment: `scripts/cmd/deploy` and `scripts/cmd/init` refuse to sign with them unless the node is a local chain (a loopback `host` whose node reports chain id 1337 or 31337).
 
 ## Motivation
 

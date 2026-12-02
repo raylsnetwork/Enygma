@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"enygma_localchain/localchain"
+
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -116,6 +118,9 @@ func initContracts() error {
 
 	if err != nil {
 		return fmt.Errorf("signer: %w", err)
+	}
+	if err := localchain.RefuseDevKeyOffLocal(context.Background(), config.Network.Host, client, auth.From); err != nil {
+		return err
 	}
 
 	verifierABI, err := loadContractABI("core/contracts/Verifier.sol/Verifier")

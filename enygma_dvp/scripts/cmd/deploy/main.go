@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"enygma_localchain/localchain"
+
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -108,6 +110,9 @@ func deploy() error {
 	owner, err := getTransactOpts(config.Network.Accounts[0].Private, chainID)
 	if err != nil {
 		return fmt.Errorf("failed to create owner transact opts: %w", err)
+	}
+	if err := localchain.RefuseDevKeyOffLocal(context.Background(), config.Network.Host, client, owner.From); err != nil {
+		return err
 	}
 
 	fmt.Printf("owner: %s\n", owner.From.Hex())

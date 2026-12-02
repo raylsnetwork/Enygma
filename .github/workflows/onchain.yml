@@ -34,6 +34,7 @@ on:
       - "enygma_gnark_shared/**"
       - "enygma_retail_payments/**"
       - "enygma_vkslots/**"
+      - "enygma_localchain/**"
       - "Makefile"
       - "scripts/suite_changes.sh"
       - "scripts/suite_result.sh"

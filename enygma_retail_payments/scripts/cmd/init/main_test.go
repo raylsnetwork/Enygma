@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"enygma_localchain/localchain/localchaintest"
 	"enygma_retail_payments/layout"
 )
 
@@ -32,8 +33,10 @@ func vkJSON(seed, nPublic int) VerificationKeyJSON {
 
 // projectRoot writes a project root for init: two circuits, their VK JSONs,
 // a vk_slots.json pinning both, the repo's EnygmaDvp and Verifier ABIs, and
-// a config at the circuits' tree depth pointing at a port nothing listens
-// on, so init fails at its first RPC once its checks pass. edit changes the
+// a config at the circuits' tree depth, signing with the committed
+// development key on a stand-in local node (chain id 1337) that serves only
+// eth_chainId and eth_getCode, so init fails at its first other RPC once its
+// checks pass. edit changes the
 // manifest before it is written.
 func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	t.Helper()
@@ -42,6 +45,7 @@ func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	saved := initProjectRoot
 	t.Cleanup(func() { initProjectRoot = saved })
 	root := t.TempDir()
+	node := localchaintest.Start(t, 1337)
 	write := func(rel string, v any) {
 		data, err := json.Marshal(v)
 		if err != nil {
@@ -75,7 +79,7 @@ func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	write("enygmapayment.config.json", map[string]any{
 		"owner": map[string]any{"relayer-fixed-fee": "0", "usdr-fixed-fee": "0"},
 		"network": map[string]any{
-			"host": "127.0.0.1", "port": "1", "chain-id": "1337",
+			"host": node.Host, "port": node.Port, "chain-id": "1337",
 			"accounts": []map[string]string{{"private": "0x34d091c661db4c814d65c8ae9277b7055c0dde5a752ce5a3fdfd4ea11a8f7154"}},
 		},
 		"circom": map[string]any{
@@ -119,13 +123,14 @@ func TestInitRefusesKeysTheManifestDoesNotPin(t *testing.T) {
 	}
 }
 
-// With the manifest as written, init gets past its checks to its first
-// RPC, so each refusal above comes from the one entry its case changed.
+// With the manifest as written, init gets past its checks to its first RPC
+// the stand-in node does not serve, so each refusal above comes from the one
+// entry its case changed.
 func TestInitGetsPastAManifestThatPinsItsKeys(t *testing.T) {
 	initProjectRoot = projectRoot(t, func([]map[string]any) {})
 	err := initializePayment()
-	if err == nil || strings.Contains(err.Error(), "manifest") || !strings.Contains(err.Error(), "127.0.0.1:1") {
-		t.Fatalf("initializePayment = %v, want it to fail at its first RPC to 127.0.0.1:1", err)
+	if err == nil || strings.Contains(err.Error(), "manifest") || !strings.Contains(err.Error(), "localchaintest does not serve") {
+		t.Fatalf("initializePayment = %v, want it to fail at its first RPC the stand-in node does not serve", err)
 	}
 }
 

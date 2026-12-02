@@ -37,9 +37,13 @@ contract EnygmaErc20CoinVault is AbstractCoinVault, IEnygmaErc20CoinVault {
         _name = "ZkDvp - ERC20 Coin Vault";
     }
 
+    // Grants enygmaAddress the bridge role (DEFAULT_ENYGMA_ROLE), once: the
+    // role has no admin, so a holder can never be revoked, and every holder
+    // inserts and spends bridge notes. A second call reverts.
     function addEnygma(
         address enygmaAddress
     ) public onlyRole(DEFAULT_OWNER_ROLE) returns (bool) {
+        if (_enygmaAddress != address(0)) revert EnygmaAlreadyAdded();
         _assetContractAddress = enygmaAddress;
         _enygmaAddress = enygmaAddress;
         _setupRole(DEFAULT_ENYGMA_ROLE, _enygmaAddress);

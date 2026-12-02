@@ -12,6 +12,8 @@ import (
 
 	"enygma_vkslots/vkslots"
 
+	"enygma_localchain/localchain"
+
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -42,6 +44,10 @@ type InitConfig struct {
 			Tags     []string `json:"tags"`
 		} `json:"circuits"`
 	} `json:"circom"`
+	// EnygmaContract is the address of the Enygma (institutional payments)
+	// contract EnygmaErc20CoinVault bridges to. Empty, init leaves the vault
+	// unbridged: it grants the vault's bridge role to nobody.
+	EnygmaContract string `json:"enygma-contract"`
 }
 
 // ReceiptData represents deployment receipt information
@@ -184,6 +190,13 @@ func initializeDvp() error {
 	if err != nil {
 		return fmt.Errorf("failed to create transact opts: %w", err)
 	}
+	if err := localchain.RefuseDevKeyOffLocal(context.Background(), config.Network.Host, client, auth.From); err != nil {
+		return err
+	}
+	enygma, bridged, err := enygmaBridge(config.EnygmaContract, client)
+	if err != nil {
+		return err
+	}
 
 	// Load EnygmaDvp contract ABI
 	enygmaDvpABI, err := loadContractABI("core/contracts/EnygmaDvp.sol/EnygmaDvp")
@@ -225,7 +238,7 @@ func initializeDvp() error {
 	if err := d.addVaultsToGroups(); err != nil {
 		return err
 	}
-	if err := d.addEnygmaToVault(); err != nil {
+	if err := d.addEnygmaToVault(enygma, bridged); err != nil {
 		return err
 	}
 	if err := d.registerRelayerIfConfigured(config.Network.Accounts); err != nil {
@@ -451,22 +464,60 @@ func (d *dvpInitializer) addVaultsToGroups() error {
 	return nil
 }
 
-// addEnygmaToVault points EnygmaErc20CoinVault at the Enygma (institutional
-// payments) contract address.
-func (d *dvpInitializer) addEnygmaToVault() error {
+// codeReader reads an account's code: an ethclient.Client, or a stand-in in
+// the tests.
+type codeReader interface {
+	CodeAt(ctx context.Context, account common.Address, blockNumber *big.Int) ([]byte, error)
+}
+
+// enygmaBridge reads the config's enygma-contract, before init sends
+// anything: bridged is false when the config names none. It refuses an
+// address that is malformed, fails its EIP-55 checksum, or has no code on
+// the chain: EnygmaErc20CoinVault's bridge role cannot be revoked, and its
+// holder inserts and spends the vault's bridge notes, so it goes only to a
+// deployed Enygma contract.
+func enygmaBridge(configured string, chain codeReader) (enygma common.Address, bridged bool, err error) {
+	if configured == "" {
+		return common.Address{}, false, nil
+	}
+	if !common.IsHexAddress(configured) {
+		return common.Address{}, false, fmt.Errorf("enygma-contract %q is not an address", configured)
+	}
+	enygma = common.HexToAddress(configured)
+	// A mixed-case address carries an EIP-55 checksum: one that fails it is
+	// mistyped.
+	if digits := strings.TrimPrefix(strings.TrimPrefix(configured, "0x"), "0X"); digits != strings.ToLower(digits) && digits != strings.ToUpper(digits) && digits != enygma.Hex()[2:] {
+		return common.Address{}, false, fmt.Errorf("enygma-contract %q fails its EIP-55 checksum: copy the address again from its source", configured)
+	}
+	code, err := chain.CodeAt(context.Background(), enygma, nil)
+	if err != nil {
+		return common.Address{}, false, fmt.Errorf("read enygma-contract's code: %w", err)
+	}
+	if len(code) == 0 {
+		return common.Address{}, false, fmt.Errorf("enygma-contract %s has no code: EnygmaErc20CoinVault's bridge role goes only to the deployed Enygma contract, for good", enygma.Hex())
+	}
+	return enygma, true, nil
+}
+
+// addEnygmaToVault grants the Enygma (institutional payments) contract at
+// enygma EnygmaErc20CoinVault's bridge role (addEnygma). With none configured
+// (bridged false) it sends nothing, and the vault stays unbridged.
+func (d *dvpInitializer) addEnygmaToVault(enygma common.Address, bridged bool) error {
+	if !bridged {
+		fmt.Println("The config names no enygma-contract: EnygmaErc20CoinVault is left unbridged (no addEnygma).")
+		return nil
+	}
 	enygmaVaultABI, err := loadContractABI("core/contracts/vaults/EnygmaErc20CoinVault.sol/EnygmaErc20CoinVault")
 	if err != nil {
 		return fmt.Errorf("failed to load EnygmaErc20CoinVault ABI: %w", err)
 	}
 
 	enygmaVaultAddress := common.HexToAddress(d.receipts["EnygmaErc20CoinVault"].ContractAddress)
-	enygmaAddress := EnygmaAddress()
-
-	_, err = callContractMethod(d.client, d.auth, enygmaVaultABI, enygmaVaultAddress, "addEnygma", enygmaAddress)
+	_, err = callContractMethod(d.client, d.auth, enygmaVaultABI, enygmaVaultAddress, "addEnygma", enygma)
 	if err != nil {
 		return fmt.Errorf("failed to add Enygma to vault: %w", err)
 	}
-	fmt.Println("enygma was added into EnygmaErc20CoinVault")
+	fmt.Printf("Enygma %s was added to EnygmaErc20CoinVault\n", enygma.Hex())
 	return nil
 }
 
