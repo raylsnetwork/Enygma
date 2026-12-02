@@ -77,7 +77,7 @@ func TestOnePhase2ForSeveralProtocols(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := filepath.Join(p2, "state-1")
-	if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next); code != 0 {
+	if code, stdout, stderr := runCommand("contribute", "-in", start, "-out", next, "-srs-sha256", srsHash); code != 0 {
 		t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
 	}
 	keys := filepath.Join(dir, "keys")
@@ -153,6 +153,10 @@ func TestOnePhase2ForSeveralProtocols(t *testing.T) {
 	sealed.Rehearsal, sealed.Beacon, sealed.Included, sealed.Import = false, beaconRecord{DrandRound: 14}, []string{sha256Hex(t, next)}, importOf(ceremony.Hermez())
 	installed := t.TempDir()
 	var phase2Pin string
+	// The toy SRS stands in for Hermez's import, the one pinned.
+	pinned := pinnedSRS
+	t.Cleanup(func() { pinnedSRS = pinned })
+	pinnedSRS = sha256.Sum256(readFile(t, srs))
 	for _, p := range []string{"alpha", "beta"} {
 		if err := os.CopyFS(filepath.Join(installed, p), os.DirFS(filepath.Join(keys, p))); err != nil {
 			t.Fatal(err)

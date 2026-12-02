@@ -95,9 +95,9 @@ func TestSealHoldsEachStateToItsEntry(t *testing.T) {
 	beacon := strings.Repeat("a5", 32)
 	// swap writes another contribution on state-1 over dir's state-2, after
 	// its entry was accepted, and returns the new file's sha256.
-	swap := func(t *testing.T, dir string) string {
+	swap := func(t *testing.T, dir string, args ...string) string {
 		other := filepath.Join(t.TempDir(), "other")
-		if code, stdout, stderr := runCommand("contribute", "-in", filepath.Join(dir, "state-1"), "-out", other); code != 0 {
+		if code, stdout, stderr := runCommand(append([]string{"contribute", "-in", filepath.Join(dir, "state-1"), "-out", other}, args...)...); code != 0 {
 			t.Fatalf("contribute: exit %d\n%s%s", code, stdout, stderr)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "state-2"), readFile(t, other), 0o644); err != nil {
@@ -142,7 +142,7 @@ func TestSealHoldsEachStateToItsEntry(t *testing.T) {
 	})
 	t.Run("phase2-seal", func(t *testing.T) {
 		code, stdout, stderr := runCommand("phase2-seal", "-ceremony", "test", "-srs", srs, "-srs-sha256", srsHash, "-rehearsal", "-r1cs", r1cs,
-			"-circuits", "Cubic", "-unverified-beacon", beacon, "-transcript", p2, "-head", swap(t, p2), "-keys", filepath.Join(t.TempDir(), "keys"))
+			"-circuits", "Cubic", "-unverified-beacon", beacon, "-transcript", p2, "-head", swap(t, p2, "-srs-sha256", srsHash), "-keys", filepath.Join(t.TempDir(), "keys"))
 		refused(t, "phase2-seal", code, stdout, stderr)
 	})
 }

@@ -3,6 +3,7 @@ package ceremony
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"math/big"
 	"os"
@@ -29,6 +30,11 @@ func writePTAU(t testing.TB, p *testptau.PTAU) string {
 	return path
 }
 
+// toyImportSHA256 is the sha256 of the SRS imported from the toy powers of
+// tau TestImportedSRSSetsUpKeysThatProve writes, which no change but one to
+// the SRS's encoding changes.
+const toyImportSHA256 = "171c1b68368286e56057cc632367574e8ba1eaa284b642684683abbcf77b82b7"
+
 // TestImportedSRSSetsUpKeysThatProve (ADR 0010): an SRS imported from a
 // powers of tau records the file's sha256, BLAKE2b and count of
 // contributions, is the same file on every import, and is a rehearsal's
@@ -53,6 +59,11 @@ func TestImportedSRSSetsUpKeysThatProve(t *testing.T) {
 	}
 	if again, err := ImportPTAU(f.path("again"), ptau, true); err != nil || again.Hash != r.Hash {
 		t.Fatalf("a second import: sha256 %x (%v), the first's %x", again.Hash, err, r.Hash)
+	}
+	// The bytes of an import are pinned (HermezSRS): a change to the SRS's
+	// encoding changes this toy import's sha256, and Hermez's import's too.
+	if got := hex.EncodeToString(r.Hash[:]); got != toyImportSHA256 {
+		t.Fatalf("the toy import has sha256 %s, not %s: the SRS's encoding changed, so import Hermez's file again and pin its SRS in hermezSRS, then this", got, toyImportSHA256)
 	}
 
 	f.r1cs = f.path("r1cs")
@@ -105,6 +116,68 @@ func TestImportTakesOnlyHermez(t *testing.T) {
 	other.Contributions++
 	if !(Origin{Import: &other}).Rehearsal() {
 		t.Error("an SRS imported from a file claiming Hermez's digests and another count is not a rehearsal's")
+	}
+}
+
+// TestOnlyHermezsImportStartsAProductionPhase2: an SRS's origin is its own
+// word, so a toy import rewritten to say it is Hermez's starts no Phase 2
+// but a rehearsal's: only the SRS of the sha256 the program pins does
+// (HermezSRS). And an import of Hermez's file that gives another SRS than
+// the pin is refused, its output removed: the build is broken.
+func TestOnlyHermezsImportStartsAProductionPhase2(t *testing.T) {
+	ptau := writePTAU(t, testptau.New(3, 7, 11, 13, 1))
+	f := &fixture{dir: t.TempDir()}
+	toy := f.path("toy.srs")
+	if _, err := ImportPTAU(toy, ptau, true); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := readSRS(toy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Hermez()
+	s.origin.Import = &h
+	var buf bytes.Buffer
+	if err := write(&buf, KindSRS, s.encode); err != nil {
+		t.Fatal(err)
+	}
+	forged := f.path("forged.srs")
+	if err := os.WriteFile(forged, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if i, err := Inspect(forged); err != nil || i.Origin.Rehearsal() {
+		t.Fatalf("the forged SRS says %+v (%v), want Hermez's import", i.Origin, err)
+	}
+	f.r1cs = f.path("r1cs")
+	if err := os.Mkdir(f.r1cs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := testcircuits.WriteCircuit(f.r1cs, "Cubic", &testcircuits.Cubic{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.circuits, err = CircuitsIn(f.r1cs); err != nil {
+		t.Fatal(err)
+	}
+	pin := sha256.Sum256(buf.Bytes())
+	if _, err := NewPhase2(f.path("refused"), "test", SRS{Path: forged, SHA256: pin}, f.circuits); !errors.Is(err, ErrSRS) || !strings.Contains(err.Error(), "but is not that import") {
+		t.Fatalf("NewPhase2 from an SRS claiming Hermez's import: %v, want %v", err, ErrSRS)
+	}
+	if _, err := NewPhase2(f.path("rehearsal"), "test", SRS{Path: forged, SHA256: pin, Rehearsal: true}, f.circuits); err != nil {
+		t.Fatalf("NewPhase2 of a rehearsal from it: %v", err)
+	}
+
+	// A build whose pin is not its own import of the file pinned: here the
+	// toy file stands in for Hermez's.
+	data := readFile(t, ptau)
+	pinned, pinnedSRS := hermez, hermezSRS
+	t.Cleanup(func() { hermez, hermezSRS = pinned, pinnedSRS })
+	hermez, hermezSRS = Import{SHA256: sha256.Sum256(data), BLAKE2b: blake2b.Sum512(data), Contributions: 1}, [32]byte{1}
+	out := f.path("broken.srs")
+	if _, err := ImportPTAU(out, ptau, false); err == nil || !strings.Contains(err.Error(), "this build is broken") {
+		t.Fatalf("an import that is not the pinned SRS: %v", err)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused import left %s: %v", out, err)
 	}
 }
 

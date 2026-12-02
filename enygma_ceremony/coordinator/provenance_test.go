@@ -58,8 +58,9 @@ func TestStatusNamesPhase1(t *testing.T) {
 }
 
 // TestStatusNamesTheImport (ADR 0010): a Phase 2's status says what its
-// SRS was imported from, and whether that is Hermez's file, for
-// participants to compare with the announcement; and names no Phase 1.
+// SRS was imported from, and whether the SRS is Hermez's import, by its
+// bytes and not its word, for participants to compare with the
+// announcement; and names no Phase 1.
 func TestStatusNamesTheImport(t *testing.T) {
 	work := t.TempDir()
 	p := func(name string) string { return filepath.Join(work, name) }
@@ -95,7 +96,11 @@ func TestStatusNamesTheImport(t *testing.T) {
 	}
 	hermez := ceremony.Hermez()
 	srv.cfg.Origin = ceremony.Origin{Import: &hermez}
-	if st := srv.status(); st.Import == nil || !st.Import.Hermez || st.Import.SHA256 != hex.EncodeToString(hermez.SHA256[:]) {
+	if st := srv.status(); st.Import == nil || st.Import.Hermez || st.Import.SHA256 != hex.EncodeToString(hermez.SHA256[:]) {
+		t.Fatalf("status of a Phase 2 on an SRS saying it is Hermez's import, not its bytes: %+v", st.Import)
+	}
+	srv.start.SRS = ceremony.HermezSRS()
+	if st := srv.status(); st.Import == nil || !st.Import.Hermez {
 		t.Fatalf("status of a Phase 2 on Hermez's import: %+v", st.Import)
 	}
 }

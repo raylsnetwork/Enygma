@@ -30,6 +30,15 @@ func TestVerifyProductionKeys(t *testing.T) {
 			want: "not the record of an SRS imported from Hermez's powers of tau",
 		},
 		{
+			name: "an SRS record naming another SRS than the one pinned",
+			change: func(_ string, imported, phase2 *sealRecord) error {
+				imported.SRS = strings.Repeat("42", 32)
+				phase2.SRS = imported.SRS
+				return nil
+			},
+			want: "not Hermez's import, of sha256",
+		},
+		{
 			name: "an SRS sealed from a Phase 1",
 			change: func(_ string, imported, _ *sealRecord) error {
 				imported.Import, imported.Head, imported.Contributions, imported.Beacon = nil, strings.Repeat("ab", 32), 1, beaconRecord{DrandRound: 12}
@@ -183,6 +192,10 @@ func TestVerifyProductionKeys(t *testing.T) {
 				return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 			}
 			srsHash := write(srs, "imported SRS")
+			// This SRS stands in for Hermez's import, the one pinned.
+			pinned := pinnedSRS
+			t.Cleanup(func() { pinnedSRS = pinned })
+			pinnedSRS = sha256.Sum256([]byte("imported SRS"))
 			write(filepath.Join(r1cs, ceremony.ManifestFile), `{"Cubic":{"pk":"Cubic.pk","vk":"Cubic.vk"}}`)
 			head := strings.Repeat("ab", 32)
 			imported := sealRecord{Kind: "srs", SRS: srsHash, Import: importOf(ceremony.Hermez())}

@@ -21,6 +21,6 @@ With the SRS imported ([ADR 0010](0010-the-srs-is-imported-from-hermezs-powers-o
 ## Consequences
 
 - **A circuit change in either protocol after the Phase 2 opens reruns it for both**: their keys come from one chain, sealed together.
-- **A contribution covers every circuit of both**, so it takes longer and its state is larger than one protocol's: `enygma_payments` alone is a 37 MB state, retail's a few; the coordinator's turn length must fit the whole.
+- **A contribution covers every circuit of both**, so it takes longer and its state is larger than one protocol's: `enygma_payments` alone is a 37 MB state, retail's a few, and both 40 MB. Measured on the real exports and Hermez's import, on a 10-core laptop: a contribution takes 11 s (55 s on one core), a check 3.6 s, and `phase2-new` 19 minutes; the coordinator's turn length must fit the download, the contribution and the upload.
 - **Participants in DvP's and DvP Auctions' Phase 2 run the program again**, when those ship.
 - **The state format is unchanged**: a circuit's name, `<protocol>.<Circuit>`, fits the names it already took.

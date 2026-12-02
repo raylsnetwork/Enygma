@@ -37,6 +37,14 @@ type Import struct {
 // the link to it. It returns a copy, so no caller can move the pin.
 func Hermez() Import { return hermez }
 
+// HermezSRS is the sha256 of the SRS ImportPTAU writes from Hermez's file:
+// the same bytes on every import (ADR 0010), so every build knows the one
+// SRS a production Phase 2 starts from, and takes no other, whatever an
+// SRS says it was made from. It returns a copy, as Hermez does.
+func HermezSRS() [32]byte { return hermezSRS }
+
+var hermezSRS = [32]byte(mustHex("982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9"))
+
 var hermez = Import{
 	SHA256:        [32]byte(mustHex("e970efa7774da80101e0ac336d083ef3339855c98112539338d706b2b89ac694")),
 	BLAKE2b:       [64]byte(mustHex("7e6a9c2e5f05179ddfc923f38f917c9e6831d16922a902b0b4758b8e79c2ab8a81bb5f29952e16ee6c5067ed044d7857b5de120a90704c1d3b637fd94b95b13e")),
@@ -151,6 +159,19 @@ func ImportPTAU(out, ptau string, rehearsal bool) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("%w: %s: %v", ErrPTAU, ptau, err)
 	}
 	srs := &srsFile{n: p.n, origin: Origin{Import: &p.origin}, commons: *commons}
+	// The pin and the import must agree: a build whose import of Hermez's
+	// file gives another SRS would refuse every production Phase 2 on it.
+	// Checked before anything is written, so no such file ever exists.
+	if p.origin == hermez {
+		sum := sha256.New()
+		if err := write(sum, KindSRS, srs.encode); err != nil {
+			return Receipt{}, err
+		}
+		if got := [32]byte(sum.Sum(nil)); got != hermezSRS {
+			return Receipt{}, fmt.Errorf("this program imports Hermez's powers of tau as an SRS of sha256 %x, not the %x it pins: "+
+				"this build is broken; nothing written", got, hermezSRS)
+		}
+	}
 	h, err := create(out, KindSRS, srs.encode)
 	return Receipt{Info: srs.info(h)}, err
 }

@@ -176,7 +176,7 @@ func provenance(i ceremony.Info) string {
 		fmt.Fprintf(&b, "  on the SRS of sha256 %x\n", i.SRS)
 		b.WriteString(ceremony.Circuits(i, 0))
 	case ceremony.KindSRS:
-		fmt.Fprintf(&b, "  %s\n", originOf(i.Origin))
+		fmt.Fprintf(&b, "  %s\n", originOf(i))
 	}
 	return b.String()
 }
@@ -190,7 +190,7 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 	in := fs.String("in", "", "the latest state, as the coordinator hands it to you")
 	out := fs.String("out", "", "where to write your contribution (must not exist)")
 	prev := fs.String("prev", "", "the sha256 the state handed to you must have, such as the latest one a copy of the transcript you checked ends at: any other is refused")
-	srsPin := fs.String("srs-sha256", "", "a Phase 2: the sha256 of the SRS announced for it; a state that is not a Phase 2 on that SRS is refused before any randomness is drawn")
+	srsPin := fs.String("srs-sha256", "", "a rehearsal's Phase 2: the sha256 of the SRS announced for it, in place of Hermez's import, which the program takes otherwise; a state that is not a Phase 2 on that SRS is refused before any randomness is drawn")
 	return func(args []string, w io.Writer) error {
 		if *in == "" || *out == "" || len(args) != 0 {
 			return fmt.Errorf("%w: contribute takes -in and -out", errUsage)
@@ -229,6 +229,14 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		if len(wantSRS) == 1 && (info.Kind != ceremony.KindPhase2 || info.SRS != wantSRS[0]) {
 			return fmt.Errorf("%s is %s, not a Phase 2 on the SRS of sha256 %x given (-srs-sha256): not contributing", *in, describe(info), wantSRS[0])
+		}
+		// With none given, the SRS the program pins, as join takes it.
+		if len(wantSRS) == 0 && info.Kind == ceremony.KindPhase2 && info.SRS != pinnedSRS {
+			return fmt.Errorf("%s is %s, not one on the SRS of Hermez's powers of tau, of sha256 %x, that this program takes: not contributing "+
+				"(a rehearsal's contributor gives its SRS with -srs-sha256)", *in, describe(info), pinnedSRS)
+		}
+		if len(wantSRS) == 1 {
+			fmt.Fprint(w, rehearsalSRS(wantSRS[0]))
 		}
 		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
 		if len(want) == 1 && info.Hash != want[0] {
@@ -457,7 +465,7 @@ func phase1Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n  %s\n  sha256 %x: announce it, for every Phase 2 to start from\n  and its record to %s.json\n",
-			describe(r.Info), *out, originOf(r.Origin), r.Hash, *out)
+			describe(r.Info), *out, originOf(r.Info), r.Hash, *out)
 		return nil
 	}
 }
@@ -496,14 +504,14 @@ func srsImport(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(w, "Wrote %s to %s\n  %s\n  sha256 %x: announce it, for every Phase 2 to start from\n  and its record to %s.json\n",
-			describe(r.Info), *out, originOf(r.Origin), r.Hash, *out)
+			describe(r.Info), *out, originOf(r.Info), r.Hash, *out)
 		return nil
 	}
 }
 
 // phase2New writes the start of a protocol's Phase 2.
 func phase2New(fs *flag.FlagSet) func([]string, io.Writer) error {
-	name := fs.String("ceremony", "", "the ceremony's name, e.g. enygma_retail_payments")
+	name := fs.String("ceremony", "", "the Phase 2's name, as announced: enygma for retail and institutional payments' circuits (ADR 0011)")
 	srsIn := srsFlags(fs, false)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	out := fs.String("out", "", "where to write the start (must not exist)")

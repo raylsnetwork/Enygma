@@ -6,8 +6,9 @@ each check does and does not prove. The README has the detail of every command
 this is the order, and the checklists. It follows the 2026-11-27 audit's operating procedure (its
 §4.2), with what the tools now check themselves.
 
-What makes the keys sound is one contributor, in Phase 1 and in each protocol's Phase 2, who kept
-their randomness secret and whose contribution is in the chain that was sealed. The tools check
+What makes the keys sound is one contributor to Hermez's powers of tau, which the SRS is imported
+from, and one to the Phase 2, who kept their randomness secret and whose contribution is in the
+chain that was sealed. The ceremony runs the Phase 2 alone: participants run the program once. The tools check
 everything they can; the steps below are the rest, and none can be skipped.
 
 ## The announcement channel
@@ -72,15 +73,14 @@ its notice or its status: those come from the party the announcement is there to
    organization), filtered to the repository, for changes to its Actions variables, the
    `CEREMONY_*` ones, since the release, and again at each phase's close: any is announced, with
    what it changed.
-6. **Trusted contributors.** Line up at least one contributor for Phase 1 and for each protocol's
-   Phase 2 whom outsiders trust and who is independent of the operator. Each builds from the
+6. **Trusted contributors.** Line up at least one contributor for the Phase 2 whom outsiders trust and who is independent of the operator. Each builds from the
    announced commit (`go build`, not `go run`) or downloads and compares the sha256, contributes
    from a machine, VM or account that runs nothing else, and publishes their receipt (and the
    sha256 it was built on) through their own channel at once.
 7. **Plan the rescue.** The coordinator draws turns among the least-served networks, so an
    outsider needs many networks to crowd anyone out; still, a lined-up contributor who cannot get a
    turn contributes by hand, and the operator adds it with `rayls-ceremony append -sign-key <the key
-   file>` while the coordinator is stopped (README, Phase 1).
+   file>` while the coordinator is stopped (README, Phase 2's other commands).
 8. **The coordinator's host.** Linux (`coordinate` refuses Windows), a DNS name, ports 80 and 443,
    the disk for every state of the phase, the sample systemd unit with an account of its own.
    Behind a proxy of your own, give it `-trusted-proxy`. Start it with `-sign-key <the key file>`,
@@ -96,10 +96,14 @@ its notice or its status: those come from the party the announcement is there to
    least 5 minutes before R (see the close, below); to leave more time, choose a
    later round than `beacon` names (quicknet gives one every 3 s, so 200 rounds more is 10
    minutes): `coordinate` refuses only one too early.
-10. **Announce, for Phase 1:** the domain size, C, T and R. **For the Phase 2, also:** the
-   circuits' commit, each circuit's R1CS sha256 and the start's sha256 (`phase2-new` prints them),
-   and the SRS sha256 it starts from, once independently imported (below). One Phase 2, `enygma`,
-   covers retail's and institutional payments' circuits ([ADR 0011](../docs/adr/0011-one-phase-2-for-the-protocols-shipping-together.md)).
+10. **Announce, for the Phase 2:** C, T and R; the circuits' commit, each circuit's R1CS sha256
+   and the start's sha256 (`phase2-new` prints them); and the SRS sha256 it starts from,
+   `982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9`, which the program pins
+   (`version` prints it), once independently imported (below). One Phase 2, `enygma`, covers
+   retail's and institutional payments' circuits ([ADR 0011](../docs/adr/0011-one-phase-2-for-the-protocols-shipping-together.md)),
+   and its circuits are exported with `make ceremony-r1cs CEREMONY_R1CS=<a new directory>` at the
+   announced commit. Participants run the program with nothing added: `COMMANDS.txt` holds one run
+   line for each system.
 
 ## During a phase
 
@@ -150,12 +154,12 @@ with a new round. Choose a later round in advance when the checks below need mor
    started again, it carries on. If the stop is meant to end it, the program says to announce its
    head as for a close; then `systemctl disable` the unit too, so no reboot starts it again.
 2. Find every lined-up contributor in the chain: `rayls-ceremony verify -dir <phase dir> -entries -head
-   <the head> -size <n> -key <the key> -drand <R> -mine <their receipts>` (a Phase 2: `-ceremony
-   <protocol>`; for a phase announced as unsigned use `-unsigned` in place of `-key` and `-drand`). It checks the
+   <the head> -ceremony enygma -key <the key> -drand <R> -mine <their receipts>` (a rehearsal's
+   Phase 1: `-size <n>` for `-ceremony`; for a phase announced as unsigned use `-unsigned` in place of `-key` and `-drand`). It checks the
    entries make a chain to the head, each state has its entry's sha256, and each receipt is a
    contribution's, replaying nothing (every contribution was checked as it came in): as long as
-   reading every state once takes, at the disk's speed (a Phase 1 state at 2^18 is about 50 MB, so
-   1,000 of them on a disk reading 125 MB/s take about 7 minutes). For a large phase, or a slow
+   reading every state once takes, at the disk's speed (an `enygma` state is about 40 MB, so
+   1,000 of them on a disk reading 125 MB/s take about 5 minutes). For a large phase, or a slow
    disk, choose a later round (Timing, above). If
    any is missing, announce nothing and seal nothing: find out why, and if need be run the phase
    again.
@@ -167,12 +171,13 @@ with a new round. Choose a later round in advance when the checks below need mor
 ## Sealing
 
 1. Seal from the coordinator's own directory, checked whole with `rayls-ceremony verify -dir <phase dir>
-   -head <the head> -size <n> -key <the key> -drand <R> -mine <lined-up receipts>`; or, better, from
-   a local copy fetched from the published one, which also shows the published copy is the same
-   chain: `rayls-ceremony verify -static <published copy> -dir <copy> -head <the head> -size <n> -key <the
-   key> -drand <R> -mine <lined-up receipts>`
-   (a Phase 2: `-ceremony enygma -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
-   Either replays every step (about 45 s each at 2^18). Use a stopped, healthy coordinator directory or an immutable checked copy before sealing. The coordinator's own directory holds its `closed` file, if it has one (a phase
+   -head <the head> -ceremony enygma -srs ceremony.srs -srs-sha256 <announced> -r1cs <dir> -key <the
+   key> -drand <R> -mine <lined-up receipts>`; or, better, from a local copy fetched from the
+   published one, which also shows the published copy is the same chain: `rayls-ceremony verify
+   -static <published copy> -dir <copy>` and the same flags. (A rehearsal's Phase 1: `-size <n>`
+   for `-ceremony`, `-srs`, `-srs-sha256` and `-r1cs`.) Either replays every step
+   (for `enygma`, about 4 s each on 10 cores, 22 s of CPU: an hour for 1,000 contributions,
+   longer on fewer cores), after recomputing the start, which takes as long as `phase2-new` did. Use a stopped, healthy coordinator directory or an immutable checked copy before sealing. The coordinator's own directory holds its `closed` file, if it has one (a phase
    closed at C does; one ended by a stop does not), and its `schedule` (a phase started with
    `-close-at` and `-drand` does); copy both into a fetched copy, which holds the states and
    entries only. The static copy also omits the coordinator's pending-publication marker.
@@ -215,15 +220,15 @@ users look for them there, not on the coordinator's page.
 
 1. Re-export the circuits at the announced commit and compare their R1CS sha256s with the
    announcement.
-2. Reseal Phase 1 yourself, from a static copy, with the announced head, round and close, and
-   `-include` the published receipts of contributors you trust; compare the SRS's sha256.
-3. Reseal each protocol's Phase 2 with your own SRS and R1CS files, and `-include` the receipts you
+2. Import the SRS yourself from Hermez's powers of tau, checked as above (`srs-import`), and
+   compare its sha256 with the announced one, which the program pins.
+3. Reseal the Phase 2 with your own SRS and R1CS files, and `-include` the receipts you
    trust; compare every key's sha256, and
    `ceremony-seal.json`'s `srs_sha256`, with yours.
 4. `rayls-ceremony verify -static <copy> -dir <a new directory> -head <announced head> -key <announced
    key> -drand <announced round> -mine <receipts>` for the published receipt of every trusted
-   contributor, with the phase named: `-size <n>` for
-   Phase 1; for a Phase 2, `-ceremony enygma -srs <SRS> -srs-sha256 <announced> -r1cs <dir>`.
+   contributor, with the phase named: `-ceremony enygma -srs <SRS> -srs-sha256 <announced> -r1cs
+   <dir>` (a rehearsal's Phase 1: `-size <n>`).
    Without `-srs` and `-r1cs` a Phase 2 ends `NOT VERIFIED`; without `-size` or `-ceremony`, any
    phase a host serves passes for the one meant. `-key` and `-drand` check every entry is signed
    with the key announced, for the round announced (a program built for the key takes it as
@@ -262,10 +267,11 @@ The audit found each of these believed, and each false; they are why the steps a
   can sign a fork. What the signature adds is proof when it does: `verify -accepted` then shows it
   signed another contribution in that place, or left that one out.
 - **"Many contributed, so it is secure."** A busy queue and many valid contributions are what one
-  party with many identities looks like too. What counts is one contributor you trust in Phase 1
-  and in each protocol's Phase 2, found in the sealed chain (`-include`).
-- **"`verify` said OK, so this Phase 2 builds on the real Phase 1."** Only with the SRS's announced
-  sha256, which an independent reseal confirmed.
+  party with many identities looks like too. What counts is one contributor you trust in the
+  Phase 2, found in the sealed chain (`-include`), on an SRS from Hermez's powers of tau, whose
+  contributors you trust too.
+- **"`verify` said OK, so this Phase 2 builds on Hermez's powers of tau."** Only with the SRS's
+  announced sha256, the one the program pins, which an independent import confirmed.
 - **"The program came from GitHub, so the coordinator did not choose it."** The repository's admins
   can change a release; what protects participants is the announced commit and sha256s, the
   reviewers' rebuilds, and the tag and release protections above.

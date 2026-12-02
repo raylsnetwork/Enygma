@@ -101,7 +101,7 @@ TRACKED_KEYS := \
 	dvp-chain dvp-deploy dvp-init dvp-gnark dvp-keygen dvp-stack dvp-stack-stop dvp-test \
 	retail-setup retail-gnark retail-keygen retail-keys-check retail-test retail-tags-test shield-test shield-stack shield-stack-stop primer-refresh shield-fixtures shield-demo-restart shield-demo-stale shield-gnark-restart \
 	payments-burn-keygen payments-keygen payments-keys-check payments-stack payments-stack-stop payments-test \
-	auctions-gnark auctions-keygen ceremony-dist ceremony-repro ceremony-fuzz ceremony-vulncheck vulncheck
+	auctions-gnark auctions-keygen ceremony-dist ceremony-repro ceremony-fuzz ceremony-vulncheck vulncheck ceremony-r1cs
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -604,6 +604,18 @@ ceremony-dist: ## Build the ceremony program, rayls-ceremony, for each OS and CP
 		"On Windows, clone with: git clone -c core.autocrlf=false" \
 		> enygma_ceremony/dist/BUILD
 	@scripts/ceremony_release.sh sums enygma_ceremony/dist
+
+# The circuits of the enygma Phase 2 (ADR 0011), retail's and institutional
+# payments', each protocol's exported into its own directory of
+# CEREMONY_R1CS, named for it, as phase2-new -r1cs takes them. The directory
+# must be new: an export is never mixed with an older one's files.
+ceremony-r1cs: ## Export the enygma Phase 2's circuits, retail and institutional payments, into CEREMONY_R1CS=<a new directory>, one directory per protocol
+	@test -n "$(CEREMONY_R1CS)" || { echo "give the directory to export into: make ceremony-r1cs CEREMONY_R1CS=<a new directory>" >&2; exit 2; }
+	@test ! -e "$(CEREMONY_R1CS)" && test ! -L "$(CEREMONY_R1CS)" || { echo "$(CEREMONY_R1CS) exists: give a new directory" >&2; exit 1; }
+	@mkdir -p "$(CEREMONY_R1CS)" && out=$$(cd "$(CEREMONY_R1CS)" && pwd -P) && \
+	go -C enygma_retail_payments/gnark_circuits run ./cmd/export_r1cs -out "$$out/enygma_retail_payments" && \
+	go -C enygma_payments/gnark-server run ./cmd/export_r1cs -out "$$out/enygma_payments" && \
+	echo "Exported the enygma Phase 2's circuits to $$out: give it to phase2-new -r1cs"
 
 ceremony-repro: ## Rebuild the ceremony's release from two clean clones of HEAD at different paths, and fail unless their SHA256SUMS match
 	@scripts/ceremony_reproducible.sh

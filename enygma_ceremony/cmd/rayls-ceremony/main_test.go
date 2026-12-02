@@ -43,8 +43,12 @@ func TestCommandsRunACeremony(t *testing.T) {
 			return []string{"phase2-new", "-ceremony", "test", "-srs", p("srs"), "-srs-sha256", head("srs"), "-rehearsal",
 				"-r1cs", p("r1cs"), "-circuits", circuits, "-out", p("p2-0")}
 		},
-		func() []string { return []string{"contribute", "-in", p("p2-0"), "-out", p("p2-1")} },
-		func() []string { return []string{"contribute", "-in", p("p2-1"), "-out", p("p2-2")} },
+		func() []string {
+			return []string{"contribute", "-in", p("p2-0"), "-out", p("p2-1"), "-srs-sha256", head("srs")}
+		},
+		func() []string {
+			return []string{"contribute", "-in", p("p2-1"), "-out", p("p2-2"), "-srs-sha256", head("srs")}
+		},
 		func() []string { return []string{"check", "-prev", p("p2-1"), "-next", p("p2-2")} },
 		func() []string { return []string{"info", p("p2-2")} },
 		func() []string {
@@ -74,7 +78,7 @@ func TestCommandsRunACeremony(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := fmt.Sprintf("your contribution sha256 %x", sha256.Sum256(data))
-		printed := outputs[strings.Join([]string{"contribute", "-in", p("p2-1"), "-out", p("p2-2")}, " ")]
+		printed := outputs[strings.Join([]string{"contribute", "-in", p("p2-1"), "-out", p("p2-2"), "-srs-sha256", head("srs")}, " ")]
 		if !strings.Contains(printed, want) {
 			t.Fatalf("contribute printed\n%s\nwant a line with %q", printed, want)
 		}

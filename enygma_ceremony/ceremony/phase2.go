@@ -451,6 +451,12 @@ func start(ceremony string, srsIn SRS, circuits []Circuit) (*phase2State, []seal
 		}
 		return nil, nil, Origin{}, fmt.Errorf("%w: %s %s, so it is a rehearsal's", ErrSRS, srsIn.Path, why)
 	}
+	// What an SRS says it was made from is its own word: only the bytes of
+	// Hermez's import, which this program pins, start a production Phase 2.
+	if srsHash != hermezSRS && !srsIn.Rehearsal {
+		return nil, nil, Origin{}, fmt.Errorf("%w: %s, of sha256 %x, says it was imported from Hermez's powers of tau, but is not that import, the SRS of sha256 %x, so it is a rehearsal's",
+			ErrSRS, srsIn.Path, srsHash, hermezSRS)
+	}
 	s := &phase2State{ceremony: ceremony, srs: srsHash, circuits: make([]phase2Circuit, len(circuits))}
 	seal := make([]sealInput, len(circuits))
 	errs := make([]error, len(circuits))

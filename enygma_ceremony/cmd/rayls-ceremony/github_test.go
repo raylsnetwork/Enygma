@@ -50,12 +50,13 @@ func TestGitHubID(t *testing.T) {
 }
 
 // TestVersionNamesTheApp: version says the GitHub app the program was built
-// for.
+// for, and the one SRS it takes a Phase 2 on.
 func TestVersionNamesTheApp(t *testing.T) {
 	saved := defaultGitHubApp
 	t.Cleanup(func() { defaultGitHubApp = saved })
 	defaultGitHubApp = "Ov23.ceremony"
-	if code, stdout, stderr := runCommand("version"); code != 0 || !strings.Contains(stdout, "built for the GitHub app Ov23.ceremony") {
+	if code, stdout, stderr := runCommand("version"); code != 0 || !strings.Contains(stdout, "built for the GitHub app Ov23.ceremony") ||
+		!strings.Contains(stdout, "takes a Phase 2 only on the SRS of sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9") {
 		t.Fatalf("version: %d\n%s%s", code, stdout, stderr)
 	}
 }

@@ -138,10 +138,8 @@ notes() {
   # quoted between them: the same in every bash.
   local from_source_unix='d="$(mktemp -d)" && git clone --quiet --no-checkout '"'$repo.git'"' "$d/src" && git -C "$d/src" checkout --quiet --detach '"'$GITHUB_SHA'"' && [ "$(git -C "$d/src" rev-parse HEAD)" = '"'$GITHUB_SHA'"' ] && go -C "$d/src/enygma_ceremony" build -o "$d/rayls-ceremony" ./cmd/rayls-ceremony && "$d/rayls-ceremony" join -url '"'$CEREMONY_URL'$app_flag"
   local from_source_windows='$d = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()); git clone --quiet --no-checkout '"'$repo.git'"' "$d\src"; if ($LASTEXITCODE -ne 0) { throw "the clone failed" }; git -C "$d\src" checkout --quiet --detach '"'$GITHUB_SHA'"'; if ($LASTEXITCODE -ne 0) { throw "the checkout failed" }; if ((git -C "$d\src" rev-parse HEAD) -ne '"'$GITHUB_SHA'"') { throw "this is not the commit announced" }; go -C "$d\src\enygma_ceremony" build -o "$d\rayls-ceremony.exe" ./cmd/rayls-ceremony; if ($LASTEXITCODE -ne 0) { throw "the build failed" }; & "$d\rayls-ceremony.exe" join -url '"'$CEREMONY_URL'$app_flag"
-  # A Phase 2's pin, which no release can know: the participant adds the
-  # SRS's sha256 the announcement gives after it. Pasted as it is, the
-  # program stops, the flag given no value.
-  local pin=" join -srs-sha256" source_pin=" -srs-sha256"
+  # Nothing to add: the program takes a Phase 2 only on the SRS it pins,
+  # Hermez's powers of tau imported (ADR 0010), so one line runs it.
   local system label file checker
   # What COMMANDS.txt's commands from source pass to the program built.
   local passed="the coordinator's address"
@@ -157,21 +155,15 @@ notes() {
       echo "== $label =="
       echo "1. Download and check:"
       download "$file" "$checker"
-      echo "2. Compare $(sum "$file") with the announcement, then run, for Phase 1:"
+      echo "2. Compare $(sum "$file") with the announcement, then run:"
       runs "$file" "$checker" ""
-      echo "   or, for a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end:"
-      runs "$file" "$checker" "$pin"
     done
     echo
-    echo "== From source: the commit announced, not the tag's name, cloned into a new directory, built with go build (go run stamps no commit), and run; for Phase 1 =="
+    echo "== From source: the commit announced, not the tag's name, cloned into a new directory, built with go build (go run stamps no commit), and run =="
     printf '%s\n' "$from_source_unix"
-    echo "== or, for a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end =="
-    printf '%s\n' "$from_source_unix$source_pin"
     echo
-    echo "== From source, on Windows (PowerShell), for Phase 1 =="
+    echo "== From source, on Windows (PowerShell) =="
     printf '%s\n' "$from_source_windows"
-    echo "== or, for a Phase 2, this, adding a space and the SRS's sha256 the announcement gives at the end =="
-    printf '%s\n' "$from_source_windows$source_pin"
     echo
     echo "== Where a program came from: GitHub's runner built it, with this workflow, from that commit; and that a file is this release's. Put the file's name for FILE =="
     printf '%s\n' "gh attestation verify FILE --repo '$GITHUB_REPOSITORY' --signer-workflow '$workflow' --source-ref 'refs/tags/$TAG' --source-digest '$GITHUB_SHA' --deny-self-hosted-runners"

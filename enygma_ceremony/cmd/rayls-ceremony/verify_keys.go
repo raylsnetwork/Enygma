@@ -17,6 +17,22 @@ import (
 
 const phase2SealFile = "ceremony-seal.json"
 
+// pinnedSRS is the one SRS a production Phase 2 starts from, Hermez's
+// import (ceremony.HermezSRS): join takes a Phase 2 on no other, and
+// verify-keys an SRS record of no other. Tests of toy SRSs replace it.
+var pinnedSRS = ceremony.HermezSRS()
+
+// rehearsalSRS warns a participant who gave -srs-sha256 when it names
+// another SRS than the one pinned: the program then takes a Phase 2 on it,
+// which is sound only as whoever made that SRS, so only a rehearsal's.
+func rehearsalSRS(pin [32]byte) string {
+	if pin == pinnedSRS {
+		return ""
+	}
+	return fmt.Sprintf("WARNING: -srs-sha256 names the SRS of sha256 %x, not Hermez's powers of tau imported (%x).\n"+
+		"Contribute with it only to a rehearsal announced as one: keys from it are only as sound as whoever made it.\n", pin, pinnedSRS)
+}
+
 // verifyKeys is the release check after independently importing the SRS
 // again and replaying Phase 2. The approved digests must come from that
 // review, outside the installed bundle. A Phase 2 of several protocols
@@ -173,6 +189,10 @@ func readApprovedSeal(path, pin, kind string) (sealRecord, error) {
 	case "srs":
 		if record.Import == nil || *record.Import != *importOf(ceremony.Hermez()) {
 			return sealRecord{}, fmt.Errorf("%s is not the record of an SRS imported from Hermez's powers of tau", path)
+		}
+		// The record's word is not enough: the SRS is that import's bytes.
+		if record.SRS != hex.EncodeToString(pinnedSRS[:]) {
+			return sealRecord{}, fmt.Errorf("%s names the SRS of sha256 %s, not Hermez's import, of sha256 %x", path, record.SRS, pinnedSRS)
 		}
 	case "keys":
 		if record.Contributions < 1 || record.Beacon.Unverified || record.Beacon.DrandRound == 0 {
