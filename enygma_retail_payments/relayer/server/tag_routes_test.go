@@ -5,7 +5,9 @@ package server
 // that reverts (#480).
 
 import (
+	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -92,4 +94,59 @@ func TestTagRoutes_RelayAtTheRegistryLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// /relay/tag refuses a second JSON value after the object (#544): otherwise a
+// window-mode body glued on is ignored while the tag still publishes.
+func TestRelayTag_RefusesTrailingJSON(t *testing.T) {
+	var mined atomic.Bool
+	mined.Store(true)
+	_, r := tagHandler(t, &mined)
+	tag := "0x" + strings.Repeat("eb", 32)
+	body := `{"tag":"` + tag + `","ctxt":"0x01"}{"tags":["` + tag + `"],"startBlock":2,"ctxts":["0x01"]}`
+	sentTxData.Store([]byte(nil))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/relay/tag", strings.NewReader(body)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("trailing JSON: got %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if data, _ := sentTxData.Load().([]byte); len(data) != 0 {
+		t.Fatal("published a tag from a body with trailing JSON")
+	}
+}
+
+// /relay/tag caps the body above a CTXT_MAX request and refuses anything
+// larger (#544). A body of exactly tagBodyMax still reaches decoding.
+func TestRelayTag_BodyCap(t *testing.T) {
+	var mined atomic.Bool
+	mined.Store(true)
+	_, r := tagHandler(t, &mined)
+	tag := "0x" + strings.Repeat("ec", 32)
+
+	t.Run("over the cap", func(t *testing.T) {
+		// One JSON object larger than tagBodyMax: MaxBytesReader must answer
+		// 413 before the ctxt-length check can turn it into a plain 400.
+		body := `{"tag":"` + tag + `","ctxt":"0x` + strings.Repeat("ab", tagBodyMax) + `"}`
+		if len(body) <= tagBodyMax {
+			t.Fatalf("fixture body %d not over tagBodyMax %d", len(body), tagBodyMax)
+		}
+		sentTxData.Store([]byte(nil))
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/relay/tag", bytes.NewReader([]byte(body)))
+		req.ContentLength = -1
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("over-cap body: got %d, want 413: %s", w.Code, w.Body.String())
+		}
+		if data, _ := sentTxData.Load().([]byte); len(data) != 0 {
+			t.Fatal("published a tag from an over-cap body")
+		}
+	})
+
+	t.Run("ctxt at CTXT_MAX still succeeds", func(t *testing.T) {
+		req := RelayTagRequest{Tag: tag, Ctxt: strings.Repeat("01", tagCtxtMax)}
+		if w := postJSON(r, "/relay/tag", req); w.Code != http.StatusOK {
+			t.Fatalf("ctxt at CTXT_MAX: got %d, want 200: %s", w.Code, w.Body.String())
+		}
+	})
 }

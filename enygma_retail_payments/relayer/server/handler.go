@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -86,6 +87,12 @@ const (
 	tagCtxtMax       = 4096  // TagRegistry.CTXT_MAX
 	channelC2Max     = 4096  // TagChannelRegistry.C2_MAX
 	channelBitmapMax = 16384 // TagChannelRegistry.BITMAP_MAX: 131,072 users
+
+	// tagBodyMax sits above the largest accepted /relay/tag body: a 32-byte
+	// tag and a tagCtxtMax-byte ctxt, both hex-encoded (with 0x), wrapped in
+	// {"tag":…,"ctxt":…}. Hex doubles each field; 128 covers the JSON keys,
+	// quotes, braces and the two 0x prefixes.
+	tagBodyMax = 2*tagCtxtMax + 2*32 + 128
 )
 
 // decodeTag decodes a 32-byte hex tag (0x prefix optional, any case).
@@ -1149,8 +1156,8 @@ func (h *Handler) relayUsdrFee(c *gin.Context, p *parsedUsdrFee, pending bool, m
 // field (tags, startBlock, ctxts) is refused.
 //
 // Validation steps:
-//  1. Decode the request strictly, then the tag and ctxt (at most
-//     TagRegistry's CTXT_MAX).
+//  1. Decode exactly one JSON object (refuse trailing values), under
+//     tagBodyMax, then the tag and ctxt (at most TagRegistry's CTXT_MAX).
 //  2. Verify TagRegistry is configured (503 if not).
 //  3. Claim the tag as in-flight to prevent concurrent duplicate submissions.
 //  4. Simulate publishTag (422 if it would revert), so the relayer never
@@ -1158,11 +1165,31 @@ func (h *Handler) relayUsdrFee(c *gin.Context, p *parsedUsdrFee, pending bool, m
 //  5. Serialize with txMu to prevent nonce races.
 //  6. Submit publishTag(tag, ctxt).
 func (h *Handler) RelayTag(c *gin.Context) {
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, tagBodyMax)
 	var req RelayTagRequest
-	dec := json.NewDecoder(c.Request.Body)
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%s (/relay/tag takes tag and ctxt only)", err)})
+		status := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		c.JSON(status, gin.H{"error": fmt.Sprintf("%s (/relay/tag takes tag and ctxt only)", err)})
+		return
+	}
+	// A second value after the object (e.g. a window-mode body glued on) is
+	// refused: DisallowUnknownFields only sees fields of the first value.
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		status := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		} else if err == nil {
+			err = errors.New("trailing JSON after the tag object")
+		}
+		c.JSON(status, gin.H{"error": fmt.Sprintf("%s (/relay/tag takes tag and ctxt only)", err)})
 		return
 	}
 
