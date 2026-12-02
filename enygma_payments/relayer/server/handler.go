@@ -133,8 +133,9 @@ func NewHandler(cfg *config.Config) (*Handler, error) {
 
 	// Build a transactor. Nonce is left nil so go-ethereum fetches it
 	// per-submission; GasLimit is left at cfg.GasLimit (0 by default, i.e.
-	// "auto-estimate via eth_estimateGas" — see config.Config.GasLimit's
-	// doc for why that matters, Fix H-10).
+	// "estimate via eth_estimateGas, plus the epoch-roll headroom
+	// headroomBackend adds" — see config.Config.GasLimit's doc for why that
+	// matters, Fix H-10).
 	auth, err := bind.NewKeyedTransactorWithChainID(privKey, cfg.ChainID)
 	if err != nil {
 		return nil, fmt.Errorf("build transactor: %w", err)
@@ -152,7 +153,7 @@ func NewHandler(cfg *config.Config) (*Handler, error) {
 	}
 
 	// Bind the Enygma contract.
-	instance, err := enygma.NewEnygma(common.HexToAddress(contractAddrStr), client)
+	instance, err := newEnygmaBinding(common.HexToAddress(contractAddrStr), client)
 	if err != nil {
 		return nil, fmt.Errorf("bind Enygma contract at %s: %w", contractAddrStr, err)
 	}
@@ -454,9 +455,19 @@ func (h *Handler) RelayTransfer(c *gin.Context) {
 // ZK proof (enygma_fee circuit, layout.TransferFeeLen public signals,
 // including the Fix L-01 domain separator, supplied by the caller like every
 // other signal).
-// The fee amount is at publicSignal[layout.TransferFeeFeeAmountOffset] and is
-// visible to the relayer without revealing any other private information.
+// The fee amount is at publicSignal[layout.TransferFeeFeeAmountOffset]. It is
+// the contract's protocolFee, burned from supply: transferWithFee pays the
+// relayer nothing. So a relayer that charges for relaying
+// (Config.VerifyFeeSlot, on by default) refuses this route with 402, as
+// /relay/transfer refuses a transfer that does not pay it; only a relayer
+// that deliberately does not charge relays it.
 func (h *Handler) RelayTransferFee(c *gin.Context) {
+	if h.cfg.VerifyFeeSlot {
+		log.Printf("[relay] bank=%s transfer_fee: rejected, the route does not pay the relayer", bankIDFromContext(c))
+		c.JSON(http.StatusPaymentRequired, gin.H{"error": "transferWithFee does not pay the relayer, and this relayer charges for relaying: send the transfer to /relay/transfer with a USDr fee"})
+		return
+	}
+
 	var req RelayTransferFeeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

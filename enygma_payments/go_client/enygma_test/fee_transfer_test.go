@@ -227,6 +227,9 @@ func TestFeeTransferFlow(t *testing.T) {
 		"RELAYER_CONTRACT_ADDR="+enygmaAddr.Hex(),
 		"RELAYER_PORT="+feeRelayerPort,
 		fmt.Sprintf("RELAYER_PROTOCOL_FEE=%d", PROTOCOL_FEE),
+		// transferWithFee pays the relayer nothing (its fee is burned), so
+		// only a relayer that does not charge relays /relay/transfer_fee.
+		"RELAYER_VERIFY_FEE_SLOT=false",
 		"GIN_MODE=release",
 	)
 	relayerStderr, _ := os.CreateTemp("", "relayer-stderr-*.txt")

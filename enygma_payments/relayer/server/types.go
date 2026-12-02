@@ -37,8 +37,10 @@ type RelayTransferRequest struct {
 
 // RelayTransferFeeRequest is the JSON body accepted by POST /relay/transfer_fee.
 //
-// Used for Enygma-to-Enygma confidential transfers with a public relayer fee
-// (the enygma_fee circuit). The public signal must have exactly
+// Used for Enygma-to-Enygma confidential transfers with a public protocol fee
+// (the enygma_fee circuit), which the contract burns from supply: it does not
+// pay the relayer, so a relayer that charges refuses the route (see
+// Config.VerifyFeeSlot). The public signal must have exactly
 // layout.TransferFeeLen elements, laid out as layout.TransferFee*.
 type RelayTransferFeeRequest struct {
 	Proof        [8]string  `json:"proof"        binding:"required"`

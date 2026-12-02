@@ -5,6 +5,7 @@ go 1.26.11
 require (
 	enygma_payments/go_client v0.0.0
 	enygma_payments/layout v0.0.0
+	enygma_payments/relayer v0.0.0
 	github.com/ethereum/go-ethereum v1.17.10
 	github.com/iden3/go-iden3-crypto v0.0.17
 )
@@ -41,10 +42,12 @@ require (
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/sync v0.23.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
 
 replace enygma_payments/go_client => ../
 
 replace enygma_payments/layout => ../../layout
+
+replace enygma_payments/relayer => ../../relayer

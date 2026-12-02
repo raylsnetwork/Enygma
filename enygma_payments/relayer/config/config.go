@@ -60,7 +60,9 @@ type Config struct {
 
 	// GasLimit is the gas limit applied to every on-chain submission.
 	// Default: 0, meaning "let go-ethereum's bind package estimate it via
-	// eth_estimateGas".
+	// eth_estimateGas", and sign with that estimate plus the headroom an
+	// epoch roll before mining needs (the gas package: about 90k gas per
+	// registered account, at most EIP-7825's 2^24 cap).
 	//
 	// Fix H-10 (mechanism 1 of 4): a nonzero GasLimit here makes
 	// bind.BoundContract skip eth_estimateGas entirely (see
@@ -78,9 +80,12 @@ type Config struct {
 	// deliberate, logged opt-out of the pre-flight check, not the default.
 	GasLimit uint64
 
-	// VerifyFeeSlot makes /relay/transfer reject a transfer unless the USDr
-	// fee note in THIS relayer's own participant slot opens to the contract's
-	// usdrFixedFeeAmount. Default: true.
+	// VerifyFeeSlot makes the relayer refuse every relay that does not pay
+	// it. Default: true. /relay/transfer is rejected unless the USDr fee note
+	// in THIS relayer's own participant slot opens to the contract's
+	// usdrFixedFeeAmount; /relay/transfer_fee is rejected outright, because
+	// transferWithFee's public fee is the protocol's, burned from supply, and
+	// pays the relayer nothing.
 	//
 	// The USDr circuit only requires the non-sender credits to add up to the
 	// fee; which slot receives them, and in what split, is left to the
@@ -91,7 +96,7 @@ type Config struct {
 	// (usdrFeeRandomness) of the commitment in the relayer's slot; a
 	// commitment that opens to (fee, r) is binding, so a false opening
 	// simply fails to match. Set RELAYER_VERIFY_FEE_SLOT=false only for a
-	// relayer that deliberately does not charge.
+	// relayer that deliberately does not charge: it then relays both routes.
 	VerifyFeeSlot bool
 }
 
@@ -141,7 +146,8 @@ func Load() (*Config, error) {
 	case "false", "0", "no":
 		cfg.VerifyFeeSlot = false
 		log.Printf("config: RELAYER_VERIFY_FEE_SLOT=false — this relayer will relay transfers " +
-			"WITHOUT checking that the USDr fee is paid to its own slot.")
+			"WITHOUT checking that the USDr fee is paid to its own slot, and will relay " +
+			"/relay/transfer_fee, which pays it nothing.")
 	}
 
 	// Parse API keys. RELAYER_API_KEYS is "bankId:token,bankId:token,...".

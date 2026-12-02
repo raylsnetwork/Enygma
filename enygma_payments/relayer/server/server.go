@@ -28,7 +28,7 @@ const maxRequestBodyBytes = 256 * 1024
 //	GET  /health          — liveness + chain/balance probe (public, no auth)
 //	GET  /relay/info      — contract + relayer addresses (public, no auth)
 //	POST /relay/transfer  — relay Enygma.transfer() (requires Bearer token)
-//	POST /relay/transfer_fee — relay Enygma.transferWithFee() (requires Bearer token)
+//	POST /relay/transfer_fee — relay Enygma.transferWithFee() (requires Bearer token; 402 while the relayer charges, see Config.VerifyFeeSlot)
 func New(cfg *config.Config) (*gin.Engine, error) {
 	h, err := NewHandler(cfg)
 	if err != nil {
