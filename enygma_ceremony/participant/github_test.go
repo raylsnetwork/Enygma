@@ -3,6 +3,7 @@ package participant
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,12 @@ func newSignInRig(t *testing.T, app, notice, grant string, admit ...bool) *signI
 		r.githubAsked.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch req.URL.Path {
+		case "/user":
+			if req.Header.Get("Authorization") != "Bearer gho_x" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprint(w, `{"login":"octocat","id":583231}`)
 		case "/login/device/code":
 			fmt.Fprint(w, `{"device_code":"dc","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}`)
 		case "/login/oauth/access_token":
@@ -45,7 +52,7 @@ func newSignInRig(t *testing.T, app, notice, grant string, admit ...bool) *signI
 		case "/v1/register":
 			r.registered.Add(1)
 			if len(admit) > 0 && admit[0] {
-				fmt.Fprint(w, `{"token":"session","participant":"octocat"}`)
+				fmt.Fprint(w, `{"token":"session","participant":"octocat","identity":"github:583231"}`)
 				return
 			}
 			http.Error(w, `{"error":"stop here"}`, http.StatusForbidden)
@@ -62,7 +69,7 @@ func newSignInRig(t *testing.T, app, notice, grant string, admit ...bool) *signI
 func (r *signInRig) run(t *testing.T, builtFor string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	c := &Client{URL: r.coord.URL, GitHub: r.github.URL, Out: &out, Patience: time.Second, GitHubApp: builtFor}
+	c := &Client{URL: r.coord.URL, GitHub: r.github.URL, githubAPI: r.github.URL, Out: &out, Patience: time.Second, GitHubApp: builtFor}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := c.Run(ctx)
@@ -120,7 +127,7 @@ func TestOneCode(t *testing.T) {
 	r := newSignInRig(t, "Ov23.ceremony", "Welcome, contributors", `{"access_token":"gho_x","token_type":"bearer","scope":""}`, true)
 	out, _ := r.run(t, "Ov23.ceremony")
 	code := strings.Index(out, "WDJB-MJHT")
-	for _, want := range []string{"exactly one GitHub code", "the one this program was given (built in, or -github-app; client ID Ov23.ceremony)", "its name and owner", "goes to " + r.coord.URL + " alone"} {
+	for _, want := range []string{"exactly one GitHub code", "the one this program was given (built in, or -github-app; client ID Ov23.ceremony)", "its name and owner", "checks your account directly with GitHub and sends the sign-in to the coordinator at " + r.coord.URL} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the sign-in does not say %q:\n%s", want, out)
 		}
@@ -185,14 +192,14 @@ func TestCoordinatorTextHidesCodes(t *testing.T) {
 		case "/v1/config":
 			fmt.Fprint(w, `{"auth":"open"}`)
 		case "/v1/register":
-			fmt.Fprint(w, `{"token":"session","participant":"ZXCV-BNMA"}`)
+			fmt.Fprint(w, `{"token":"session","participant":"ZXCV-BNMA","identity":"open:joined"}`)
 		case "/v1/turn":
 			fmt.Fprint(w, `{"status":"closed","notice":"one more step: ASDF-GHJK"}`)
 		}
 	}))
 	defer coord.Close()
 	var out bytes.Buffer
-	c := &Client{URL: coord.URL, Out: &out, Patience: time.Second}
+	c := &Client{Name: "ZXCV-BNMA", URL: coord.URL, Out: &out, Patience: time.Second}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err = c.Run(ctx)
@@ -301,5 +308,36 @@ func TestToldToWaitIsNotUnreachable(t *testing.T) {
 	c = client(time.Second, 600*time.Millisecond, &waited)
 	if err := c.patiently(ctx, script(unreachable, unreachable, told, unreachable, unreachable)); err != nil {
 		t.Fatalf("unreachable, told to wait, unreachable: %v, want Patience counted from the wait", err)
+	}
+}
+
+func TestRegistrationMatchesIndependentAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    coordinator.Auth
+		want    attribution
+		session coordinator.Session
+		match   bool
+	}{
+		{"open display name", coordinator.AuthOpen, attribution{name: "Alice Smith"}, coordinator.Session{Participant: "Alice Smith", Identity: "open:public"}, true},
+		{"other open name", coordinator.AuthOpen, attribution{name: "Alice Smith"}, coordinator.Session{Participant: "Alice", Identity: "open:public"}, false},
+		{"open registration requires an open identity", coordinator.AuthOpen, attribution{name: "Alice"}, coordinator.Session{Participant: "Alice", Identity: "github:123"}, false},
+		{"GitHub account", coordinator.AuthGitHub, attribution{name: "octocat", id: "github:583231"}, coordinator.Session{Participant: "octocat", Identity: "github:583231"}, true},
+		{"GitHub ID mismatch", coordinator.AuthGitHub, attribution{name: "octocat", id: "github:583231"}, coordinator.Session{Participant: "octocat", Identity: "github:1"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				_ = json.NewEncoder(w).Encode(tc.session)
+			}))
+			defer srv.Close()
+			c := &Client{HTTP: srv.Client(), URL: srv.URL, Out: io.Discard, cfg: coordinator.ClientConfig{Auth: tc.mode}}
+			err := c.register(t.Context(), coordinator.Registration{}, tc.want)
+			if (err == nil) != tc.match {
+				t.Fatalf("registration: %v, want match %t", err, tc.match)
+			}
+			if err == nil && c.registered.id != tc.session.Identity {
+				t.Fatalf("registration ID %q, want %q", c.registered.id, tc.session.Identity)
+			}
+		})
 	}
 }

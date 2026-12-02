@@ -151,6 +151,7 @@ func TestGitHubPhase(t *testing.T) {
 		}
 	}))
 	defer github.Close()
+	var renamed atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/applications/Iv1.test/token" { // GitHub's "check a token", for the app
 			body, _ := io.ReadAll(r.Body)
@@ -165,14 +166,18 @@ func TestGitHubPhase(t *testing.T) {
 			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 			return
 		}
-		fmt.Fprint(w, `{"login":"octocat","id":583231,"created_at":"2011-01-25T18:44:36Z"}`)
+		login := "octocat"
+		if renamed.Load() {
+			login = "renamed"
+		}
+		fmt.Fprintf(w, `{"login":%q,"id":583231,"created_at":"2011-01-25T18:44:36Z"}`, login)
 	}))
 	defer api.Close()
 
 	p := newPhase(t, coordinator.Config{Auth: coordinator.AuthGitHub, GitHubClientID: "Iv1.test", GitHubClientSecret: "test-secret", GitHubAPI: api.URL})
 	var out bytes.Buffer
 	c := p.client(t, "")
-	c.GitHub, c.Out = github.URL, &out
+	c.GitHub, c.githubAPI, c.Out = github.URL, api.URL, &out
 	first := runAll(t, c)[0]
 	if !strings.Contains(out.String(), "WDJB-MJHT") {
 		t.Fatalf("the program did not show the code to enter:\n%s", out.String())
@@ -190,8 +195,9 @@ func TestGitHubPhase(t *testing.T) {
 
 	t.Run("running again reports the contribution the account made, given its sha256", func(t *testing.T) {
 		polls.Store(0)
+		renamed.Store(true) // GitHub account IDs survive a login rename
 		again := p.client(t, "")
-		again.GitHub, again.Mine = github.URL, fmt.Sprintf("%x", first.SHA256)
+		again.GitHub, again.githubAPI, again.Mine = github.URL, api.URL, fmt.Sprintf("%x", first.SHA256)
 		r := runAll(t, again)[0]
 		if !r.Already || r.Index != first.Index || r.SHA256 != first.SHA256 {
 			t.Fatalf("%+v, want contribution %d %x, already made", r, first.Index, first.SHA256)
@@ -202,7 +208,7 @@ func TestGitHubPhase(t *testing.T) {
 	t.Run("running again without its sha256 does not take the coordinator's word", func(t *testing.T) {
 		polls.Store(0)
 		again := p.client(t, "")
-		again.GitHub = github.URL
+		again.GitHub, again.githubAPI = github.URL, api.URL
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := again.Run(ctx); err == nil || !strings.Contains(err.Error(), "this program made no such contribution") {
@@ -856,7 +862,7 @@ func TestGivesUpOnACoordinatorThatForgetsItsTurnAtOnce(t *testing.T) {
 	mux.Handle("GET /v1/config", answer(coordinator.ClientConfig{Auth: coordinator.AuthOpen}))
 	mux.HandleFunc("POST /v1/register", func(w http.ResponseWriter, r *http.Request) {
 		joins.Add(1)
-		answer(coordinator.Session{Token: "forgotten at once"})(w, r)
+		answer(coordinator.Session{Token: "forgotten at once", Participant: "alice", Identity: "open:forgotten"})(w, r)
 	})
 	mux.Handle("POST /v1/turn", answer(coordinator.Reply{
 		Status: coordinator.Go, SHA256: strings.Repeat("0", 64), Deadline: time.Now().Add(time.Hour),

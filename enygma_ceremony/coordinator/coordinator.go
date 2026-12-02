@@ -260,6 +260,7 @@ type Registration struct {
 type Session struct {
 	Token       string `json:"token"`
 	Participant string `json:"participant"` // the name the transcript will show
+	Identity    string `json:"identity"`    // the public identity the transcript will show
 }
 
 // Reply answers a participant asking for their turn.
@@ -1558,13 +1559,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var p participant
 	switch s.cfg.Auth {
 	case AuthOpen:
-		name := "anonymous"
-		if strings.TrimSpace(reg.Name) != "" {
-			var err error
-			if name, err = cleanName(reg.Name); err != nil {
-				s.fail(w, http.StatusBadRequest, err.Error())
-				return
-			}
+		name, err := OpenName(reg.Name)
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, err.Error())
+			return
 		}
 		p = participant{name: name, identity: identity("open:" + randomToken()), addr: addr, network: network}
 	case AuthGitHub:
@@ -1604,7 +1602,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Log.Printf("%s registered (%s), from %s", p.name, p.identity, p.addr)
-	s.reply(w, Session{Token: string(token), Participant: p.name})
+	s.reply(w, Session{Token: string(token), Participant: p.name, Identity: string(p.identity)})
 }
 
 // githubHeld answers a registration from addr refused because GitHub

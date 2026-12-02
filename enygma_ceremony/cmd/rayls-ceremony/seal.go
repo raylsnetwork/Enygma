@@ -72,6 +72,7 @@ func circuitsFlags(fs *flag.FlagSet) (*string, func(w io.Writer) ([]ceremony.Cir
 
 // chain lists a seal's contributions, in order.
 type chain struct {
+	start     [32]byte // the archived state-0 digest from the transcript's first link
 	paths     []string
 	digests   [][32]byte // the sha256 each one's entry gives
 	noEntries bool       // the contributions were given as files, with no entries
@@ -90,7 +91,7 @@ type chain struct {
 
 // sealed is c as the library seals it: up to its head, with its receipts.
 func (c chain) sealed() ceremony.Chain {
-	sc := ceremony.Chain{Paths: c.paths, Include: c.include, Digests: c.digests, NoEntries: c.noEntries}
+	sc := ceremony.Chain{Start: c.start, Paths: c.paths, Include: c.include, Digests: c.digests, NoEntries: c.noEntries}
 	_, _ = hex.Decode(sc.Head[:], []byte(c.head)) // checked by chainFlags
 	return sc
 }
@@ -244,6 +245,8 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, uncheckedRe
 	if err != nil {
 		return chain{}, err
 	}
+	var startHash [32]byte
+	_, _ = hex.Decode(startHash[:], []byte(t.Start)) // Load computed it from the archived state-0.
 	if key == nil && !uncheckedRehearsal {
 		if err := checkUnsigned(t); err != nil {
 			return chain{}, err
@@ -253,6 +256,9 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, uncheckedRe
 		start, err := ceremony.Inspect(transcript.Path(dir, 0))
 		if err != nil {
 			return chain{}, err
+		}
+		if start.Hash != startHash {
+			return chain{}, errors.New("state-0 changed between reading its transcript and checking the signatures")
 		}
 		if _, err := transcript.CheckSigned(t, key, transcript.Phase(start)); err != nil {
 			return chain{}, fmt.Errorf("NOT SIGNED: %w", err)
@@ -273,7 +279,7 @@ func loadChain(dir, head string, w io.Writer, key ed25519.PublicKey, uncheckedRe
 	if err := entryTimes(t); err != nil {
 		return chain{}, err
 	}
-	c := chain{head: head, closes: closes, round: round, scheduled: scheduled, scheduledRound: scheduledRound}
+	c := chain{start: startHash, head: head, closes: closes, round: round, scheduled: scheduled, scheduledRound: scheduledRound}
 	for _, e := range t.Contributions {
 		// The seal holds each file, as it reads it to replay, to the sha256
 		// its entry gives (audit 2026-12-01).

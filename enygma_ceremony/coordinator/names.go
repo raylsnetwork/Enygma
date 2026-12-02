@@ -43,6 +43,14 @@ var (
 	errNameMarks = fmt.Errorf("a name holds at most %d accents or marks above or below a character, and %d of any kind on one", maxMarks, maxAllMarks)
 )
 
+// OpenName returns the display name requested for open registration.
+func OpenName(s string) (string, error) {
+	if strings.TrimSpace(s) == "" {
+		return "anonymous", nil
+	}
+	return cleanName(s)
+}
+
 // cleanName returns the name a participant asked to be shown by, as the
 // transcript shows it: trimmed, its runs of spaces made one. Letters, digits,
 // spaces and punctuation of any script will do: "Jane Smith", "Zoë", "李雷".

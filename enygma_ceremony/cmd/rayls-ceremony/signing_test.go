@@ -769,6 +769,33 @@ func TestSignedPhase2Join(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "OK: test's Phase 2") || !strings.Contains(stdout, "accepted and signed") {
 		t.Fatalf("verify of the signed Phase 2, with the acceptance: exit %d\n%s%s", code, stdout, stderr)
 	}
+
+	t.Run("seal binds the signed archive to the requested start", func(t *testing.T) {
+		oldFetch := fetchBeacon
+		t.Cleanup(func() { fetchBeacon = oldFetch })
+		fetchBeacon = func(uint64) ([32]byte, error) { return [32]byte{0xa5}, nil }
+		seal := func(name, out string) (int, string) {
+			code, stdout, stderr := runCommand("phase2-seal", "-transcript", copied, "-head", mine,
+				"-include", mine, "-key", pub, "-drand", fmt.Sprint(round), "-close-at", closeAt.Format(time.RFC3339),
+				"-ceremony", name, "-srs", p("srs"), "-srs-sha256", srs, "-rehearsal",
+				"-r1cs", r1cs, "-circuits", circuits, "-keys", out)
+			return code, stdout + stderr
+		}
+		keys := p("signed-keys")
+		if code, output := seal("test", keys); code != 0 {
+			t.Fatalf("matching signed archive: exit %d\n%s", code, output)
+		}
+		if _, err := os.Stat(filepath.Join(keys, phase2SealFile)); err != nil {
+			t.Fatal(err)
+		}
+		other := p("other-keys")
+		if code, output := seal("other", other); code != 1 || !strings.Contains(output, "archived state-0 has sha256") {
+			t.Fatalf("different genesis: exit %d\n%s", code, output)
+		}
+		if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("genesis mismatch left a key bundle: %v", err)
+		}
+	})
 }
 
 // evidenceLine is the evidence verify printed in stdout, whole: its one

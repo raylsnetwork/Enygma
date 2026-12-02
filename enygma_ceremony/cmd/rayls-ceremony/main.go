@@ -20,15 +20,16 @@ import (
 	"enygma_ceremony/ceremony"
 	"enygma_ceremony/internal/durable"
 	"enygma_ceremony/internal/termsafe"
+	"enygma_ceremony/transcript"
 )
 
 const usage = `usage: rayls-ceremony [<command> [flags]]
 
 participant
   (no command)                            join the ceremony this program was built for, and contribute
-  join        [-url URL] [-github-app ID] [-sign-key KEY] [-srs-sha256 SHA256] [-name NAME] [-mine SHA256]
+  join        [-url URL] [-github-app ID] [-sign-key KEY] [-srs-sha256 SHA256] [-name NAME] [-mine SHA256] [-max-bytes N]
                                           join a coordinator, contribute on your turn, upload
-  contribute  -in STATE -out STATE [-prev SHA256] [-srs-sha256 SHA256]
+  contribute  -in STATE -out STATE [-transcript DIR] [-prev SHA256] [-srs-sha256 SHA256] [-max-bytes N]
                                           add your randomness to a state handed to you by hand
 
 anyone
@@ -189,14 +190,19 @@ var contributeByHand = ceremony.Contribute
 func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 	in := fs.String("in", "", "the latest state, as the coordinator hands it to you")
 	out := fs.String("out", "", "where to write your contribution (must not exist)")
+	prefix := fs.String("transcript", "", "directory containing state-0 through the input state; required after the first turn of the production Phase 2")
+	maxBytes := fs.Int64("max-bytes", transcript.DefaultMaxBytes, "maximum total bytes to read from the Phase 2 transcript")
 	prev := fs.String("prev", "", "the sha256 the state handed to you must have, such as the latest one a copy of the transcript you checked ends at: any other is refused")
 	srsPin := fs.String("srs-sha256", "", "a rehearsal's Phase 2: the sha256 of the SRS announced for it, in place of Hermez's import, which the program takes otherwise; a state that is not a Phase 2 on that SRS is refused before any randomness is drawn")
 	return func(args []string, w io.Writer) error {
 		if *in == "" || *out == "" || len(args) != 0 {
 			return fmt.Errorf("%w: contribute takes -in and -out", errUsage)
 		}
-		if err := emptyGiven(fs, "prev", "srs-sha256"); err != nil {
+		if err := emptyGiven(fs, "prev", "srs-sha256", "transcript"); err != nil {
 			return err
+		}
+		if *maxBytes < 1 {
+			return fmt.Errorf("%w: -max-bytes must be positive", errUsage)
 		}
 		want, err := sha256List(*prev)
 		if err != nil || len(want) > 1 {
@@ -238,6 +244,10 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if len(wantSRS) == 1 {
 			fmt.Fprint(w, rehearsalSRS(wantSRS[0]))
 		}
+		production := info.Kind == ceremony.KindPhase2 && info.SRS == pinnedSRS
+		if *prefix != "" && !production {
+			return fmt.Errorf("%w: -transcript checks ancestry from the pinned production Phase 2 opening", errUsage)
+		}
 		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
 		if len(want) == 1 && info.Hash != want[0] {
 			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): not contributing", *in, info.Hash, want[0])
@@ -264,6 +274,14 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		if copied != info.Hash {
 			return fmt.Errorf("%s changed after it was described: it had sha256 %x as described, and %x copied: not contributing", *in, info.Hash, copied)
+		}
+		if production {
+			if info.Index > 0 && *prefix == "" {
+				return fmt.Errorf("%w: give -transcript <directory containing state-0 through state-%d> to verify this Phase 2 input before contributing", errUsage, info.Index)
+			}
+			if err := transcript.CheckPhase2Prefix(*prefix, info, pinnedPhase2Start, *maxBytes); err != nil {
+				return fmt.Errorf("verifying the Phase 2 input: %w", err)
+			}
 		}
 		fmt.Fprintln(w, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
 		r, err := contributeByHand(state, made)

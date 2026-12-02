@@ -171,6 +171,9 @@ func SealPhase1(out string, beacon Beacon, chain Chain) (Receipt, error) {
 		}
 		if prev == nil {
 			prev = &phase1State{n: next.n, mpc: *mpcsetup.NewPhase1(next.n)}
+			if err := chain.checkStart(KindPhase1, prev); err != nil {
+				return Receipt{}, err
+			}
 		}
 		if err := checkPhase1Step(prev, next); err != nil {
 			return Receipt{}, fmt.Errorf("contribution %d (%s): %w", i+1, path, err)

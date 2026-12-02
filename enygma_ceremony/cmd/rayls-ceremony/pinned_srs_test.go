@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"net/http/httptest"
 	"path/filepath"
@@ -26,6 +27,62 @@ func TestOriginSaysHermezsOnlyOfItsImport(t *testing.T) {
 	srs.Hash[0] ^= 1
 	if got := originOf(srs); !strings.HasPrefix(got, "NOT Hermez's import") {
 		t.Errorf("the origin of an SRS saying it is Hermez's import, not its bytes: %q", got)
+	}
+}
+
+// A matching SRS field is insufficient for join, no-argument mode, and an
+// explicit production SRS pin. Only a descendant of the pinned start may
+// reach the contribution child.
+func TestParticipantChecksPinnedStartAndPrefix(t *testing.T) {
+	needsCoordinator(t)
+	dir := t.TempDir()
+	srs := filepath.Join(t.TempDir(), "ceremony.srs")
+	if _, err := ceremony.ImportPTAU(srs, toyPTAU(t, 7), true); err != nil {
+		t.Fatal(err)
+	}
+	actualSRS := sha256.Sum256(readFile(t, srs))
+	circuits, err := ceremony.CircuitsIn(cubic(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := ceremony.NewPhase2(filepath.Join(dir, "state-0"), "enygma", ceremony.SRS{
+		Path: srs, SHA256: actualSRS, Rehearsal: true,
+	}, circuits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := coordinator.New(coordinator.Config{Dir: dir, Auth: coordinator.AuthOpen, Turn: 2 * time.Second,
+		Presence: 4 * time.Second, Poll: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewServer(srv.Handler())
+	defer host.Close()
+	oldURL, oldSRS, oldStart := defaultURL, pinnedSRS, pinnedPhase2Start
+	t.Cleanup(func() { defaultURL, pinnedSRS, pinnedPhase2Start = oldURL, oldSRS, oldStart })
+	defaultURL, pinnedSRS = host.URL, actualSRS
+	args := [][]string{nil, {"join", "-url", host.URL}, {"join", "-url", host.URL, "-srs-sha256", sha256Hex(t, srs)}}
+	for _, cmd := range args {
+		code, output, why := runCommand(cmd...)
+		if code != 1 || !strings.Contains(why, "pinned Phase 2 start") || strings.Contains(output, "Contributing.") {
+			t.Fatalf("%q on unpinned start: exit %d\n%s%s", cmd, code, output, why)
+		}
+	}
+	if len(srv.States()) != 0 {
+		t.Fatal("participant uploaded before authenticating the start")
+	}
+	pinnedPhase2Start = start.Hash
+	for i, cmd := range args {
+		code, output, why := runCommand(cmd...)
+		if code != 0 || len(srv.States()) != i+1 || !strings.Contains(output, "your contribution sha256") {
+			t.Fatalf("%q on verified prefix: exit %d\n%s%s", cmd, code, output, why)
+		}
+	}
+	for _, limit := range []string{"0", "1"} {
+		code, output, why := runCommand("join", "-url", host.URL, "-max-bytes", limit)
+		if code == 0 || !strings.Contains(why, "-max-bytes") || strings.Contains(output, "Contributing.") || len(srv.States()) != len(args) {
+			t.Fatalf("join -max-bytes %s: exit %d\n%s%s", limit, code, output, why)
+		}
 	}
 }
 

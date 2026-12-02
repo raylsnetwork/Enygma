@@ -46,6 +46,8 @@ type Receipt struct {
 //     signed, for one file is never sealed as another's. Only a chain of
 //     files with no entries (NoEntries, a rehearsal's) goes without.
 type Chain struct {
+	// Start is the SHA-256 of the archived state-0 linked by the first entry.
+	Start   [32]byte
 	Paths   []string
 	Head    [32]byte
 	Include [][32]byte
@@ -53,7 +55,7 @@ type Chain struct {
 	// the order of Paths.
 	Digests [][32]byte
 	// NoEntries says the contributions were given as files, with no
-	// transcript entries to hold them to, and Digests is not used.
+	// transcript entries to hold them to. Start and Digests are unused.
 	NoEntries bool
 }
 
@@ -61,6 +63,21 @@ type Chain struct {
 func (c Chain) shape() error {
 	if !c.NoEntries && len(c.Digests) != len(c.Paths) {
 		return fmt.Errorf("%d entries' sha256s for %d contributions: a transcript's seal holds each to its entry", len(c.Digests), len(c.Paths))
+	}
+	return nil
+}
+
+// checkStart binds the replay's reconstructed state-0 to the transcript.
+func (c Chain) checkStart(kind Kind, state stateCodec) error {
+	if c.NoEntries {
+		return nil
+	}
+	h := sha256.New()
+	if err := write(h, kind, state.encode); err != nil {
+		return err
+	}
+	if got := [32]byte(h.Sum(nil)); got != c.Start {
+		return fmt.Errorf("%w: archived state-0 has sha256 %x, recomputed start has %x", ErrMismatch, c.Start, got)
 	}
 	return nil
 }

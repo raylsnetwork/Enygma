@@ -22,6 +22,8 @@ const phase2SealFile = "ceremony-seal.json"
 // verify-keys an SRS record of no other. Tests of toy SRSs replace it.
 var pinnedSRS = ceremony.HermezSRS()
 
+var pinnedPhase2Start = ceremony.CanonicalPhase2Start()
+
 // rehearsalSRS warns a participant who gave -srs-sha256 when it names
 // another SRS than the one pinned: the program then takes a Phase 2 on it,
 // which is sound only as whoever made that SRS, so only a rehearsal's.

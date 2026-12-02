@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"enygma_ceremony/coordinator"
 	"enygma_ceremony/internal/termsafe"
 )
 
@@ -62,7 +63,7 @@ func (c *Client) githubSignIn(ctx context.Context, clientID string) (string, err
 	}
 	fmt.Fprintf(c.Out, "This program asks for exactly one GitHub code, this one: enter no other, whoever asks. "+
 		"%s. It must ask for nothing beyond your public profile: no repositories, keys or organizations. "+
-		"The sign-in goes to %s alone.\n\n", app, printable(c.URL))
+		"This program checks your account directly with GitHub and sends the sign-in to the coordinator at %s.\n\n", app, printable(c.URL))
 	c.event(Event{Stage: StageSignIn, Code: userCode, CodeURL: uri})
 	// Whatever pacing comes back, within sane bounds (audit R-054): GitHub
 	// asks for 5 s and gives 15 minutes.
@@ -114,6 +115,45 @@ func (c *Client) githubSignIn(ctx context.Context, clientID string) (string, err
 		}
 	}
 	return "", errors.New("the GitHub code expired before the sign-in; run this again")
+}
+
+// githubIdentity reads the login and stable account ID before the coordinator
+// receives the token. The coordinator cannot select this endpoint.
+func (c *Client) githubIdentity(ctx context.Context, token string) (attribution, error) {
+	base := c.githubAPI
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/user", nil)
+	if err != nil {
+		return attribution{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return attribution{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return attribution{}, fmt.Errorf("GitHub answered %s", termsafe.Status(resp.StatusCode))
+	}
+	var user struct {
+		Login string `json:"login"`
+		ID    int64  `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&user); err != nil {
+		return attribution{}, err
+	}
+	name, err := coordinator.OpenName(user.Login)
+	if err != nil || name != user.Login || user.ID <= 0 {
+		return attribution{}, errors.New("GitHub returned an invalid account name or ID")
+	}
+	return attribution{name: name, id: fmt.Sprintf("github:%d", user.ID)}, nil
 }
 
 // githubForm posts form to GitHub's path and decodes the JSON reply into v.

@@ -82,7 +82,7 @@ func TestImportedSRSSetsUpKeysThatProve(t *testing.T) {
 	}
 	f.p2 = f.chain(t, "p2", 2, func(out string) (Receipt, error) { return NewPhase2(out, "test", rehearsal(t, srs), f.circuits) })
 	keys := f.path("keys")
-	sealed, err := SealPhase2(keys, "test", rehearsal(t, srs), f.circuits, beaconB, chainOf(t, f.p2[1:]))
+	sealed, err := SealPhase2(keys, "test", rehearsal(t, srs), f.circuits, beaconB, chainOf(t, f.p2))
 	if err != nil {
 		t.Fatal(err)
 	}
