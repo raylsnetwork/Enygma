@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"enygma_ceremony/ceremony"
@@ -79,6 +80,9 @@ func TestManualPhase2ChecksPrefixBeforeContribution(t *testing.T) {
 					t.Fatal(err)
 				}
 				return
+			}
+			if strings.Contains(stdout, "on the SRS of sha256") {
+				t.Fatalf("printed unverified production provenance: %s", stdout)
 			}
 			if code == 0 || calls != 0 {
 				t.Fatalf("exit %d with %d contributions: %s%s", code, calls, stdout, stderr)

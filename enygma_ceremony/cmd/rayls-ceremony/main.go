@@ -248,7 +248,6 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if *prefix != "" && !production {
 			return fmt.Errorf("%w: -transcript checks ancestry from the pinned production Phase 2 opening", errUsage)
 		}
-		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
 		if len(want) == 1 && info.Hash != want[0] {
 			return fmt.Errorf("%s has sha256 %x, not the %x given (-prev): not contributing", *in, info.Hash, want[0])
 		}
@@ -279,10 +278,12 @@ func contribute(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if info.Index > 0 && *prefix == "" {
 				return fmt.Errorf("%w: give -transcript <directory containing state-0 through state-%d> to verify this Phase 2 input before contributing", errUsage, info.Index)
 			}
+			fmt.Fprintf(w, "Verifying the production Phase 2 history through state %d.\n", info.Index)
 			if err := transcript.CheckPhase2Prefix(*prefix, info, pinnedPhase2Start, *maxBytes); err != nil {
 				return fmt.Errorf("verifying the Phase 2 input: %w", err)
 			}
 		}
+		fmt.Fprintf(w, "%s is %s; compare with the announcement.\n%s", *in, describe(info), provenance(info))
 		fmt.Fprintln(w, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
 		r, err := contributeByHand(state, made)
 		if err != nil {
