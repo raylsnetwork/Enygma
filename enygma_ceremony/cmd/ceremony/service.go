@@ -841,7 +841,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	githubSecretFile := fs.String("github-client-secret-file", "", "-auth github: a file holding the app's client secret, with which the coordinator admits only the app's own tokens")
 	githubMinAge := fs.Duration("github-min-age", 30*24*time.Hour, "-auth github: how old a GitHub account must be")
 	maxPerAddress := fs.Int("max-per-address", 3, "participants from one network address queued, or holding the turn, at once: at least 1 (-no-address-limit lifts the bound)")
-	noAddressLimit := fs.Bool("no-address-limit", false, "no bound on the participants from one network address: lifts -max-per-address, -max-per-network, -max-contributions-per-address, and the 16 registrations one address holds at once")
+	noAddressLimit := fs.Bool("no-address-limit", false, "no bound on the participants from one network address: lifts -max-per-address, -max-per-network, -max-contributions-per-address, -max-contributions-per-network, and the 16 registrations one address holds at once")
 	ipv6Prefix := fs.Int("ipv6-prefix", 64, "how many leading bits of an IPv6 address count as one network address, for the limits")
 	fairPrefix4 := fs.Int("fair-prefix4", 0, "how many leading bits of an IPv4 address make the network turns are shared out by: a free turn goes to the earliest queued from a network drawn at random among those given the fewest (24 when 0)")
 	fairPrefix6 := fs.Int("fair-prefix6", 0, "how many leading bits of an IPv6 address make the network turns are shared out by (48, or -ipv6-prefix when that is fewer, when 0)")
@@ -852,6 +852,8 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	maxTurns := fs.Int("max-turns", 3, "turns one identity is given without contributing")
 	maxContributions := fs.Int("max-contributions", 1000, "contributions the phase takes in all; each is a state file kept for the phase's life")
 	maxContributionsPerAddress := fs.Int("max-contributions-per-address", 10, "contributions the phase takes from one network address (-no-address-limit lifts the bound)")
+	maxContributionsPerNetwork := fs.Int("max-contributions-per-network", 10, "contributions the phase takes from one network (-fair-prefix4, -fair-prefix6): spending -max-contributions takes "+
+		"-max-contributions divided by this many networks (-no-address-limit lifts the bound)")
 	minFreeMiB := fs.Int64("min-free-mib", 1024, "MiB of disk space under -dir to keep free, besides room for another state: below it, no turns are given")
 	maxSessions := fs.Int("max-sessions", 10000, "registrations kept at once, and network addresses whose registrations are counted")
 	listen := fs.String("listen", "", "the address to serve on: with -tls-cert, :443 by default; behind a TLS proxy (-trusted-proxy) or with -insecure-http, 127.0.0.1:8080 by default; not with -acme-domain, which serves on :443 and :80")
@@ -916,8 +918,8 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				"(a rehearsal with no round: -rehearsal)", errUsage)
 		case *githubMinAge <= 0, *maxQueue < 1, *maxTurns < 1, *ipv6Prefix < 1, *ipv6Prefix > 128:
 			return fmt.Errorf("%w: -github-min-age, -max-queue and -max-turns are positive, and -ipv6-prefix from 1 to 128", errUsage)
-		case *maxContributions < 1, *maxContributionsPerAddress < 1, *minFreeMiB < 1, *maxSessions < 1:
-			return fmt.Errorf("%w: -max-contributions, -max-contributions-per-address, -min-free-mib and -max-sessions are positive", errUsage)
+		case *maxContributions < 1, *maxContributionsPerAddress < 1, *maxContributionsPerNetwork < 1, *minFreeMiB < 1, *maxSessions < 1:
+			return fmt.Errorf("%w: -max-contributions, -max-contributions-per-address, -max-contributions-per-network, -min-free-mib and -max-sessions are positive", errUsage)
 		}
 		// The secret is read from a file, never given on the command line,
 		// where any user of the machine could read it.
@@ -1031,7 +1033,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			GitHubClientID: *githubClientID, GitHubClientSecret: githubSecret, GitHubMinAge: *githubMinAge,
 			MaxPerAddress: *maxPerAddress, NoAddressLimit: *noAddressLimit, TrustedProxies: proxies, Deny: deny,
 			IPv6Prefix: *ipv6Prefix, MaxQueue: *maxQueue, MaxTurns: *maxTurns,
-			MaxContributions: *maxContributions, MaxContributionsPerAddress: *maxContributionsPerAddress,
+			MaxContributions: *maxContributions, MaxContributionsPerAddress: *maxContributionsPerAddress, MaxContributionsPerNetwork: *maxContributionsPerNetwork,
 			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
 			Turn: turnGiven(fs, *turn), TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,

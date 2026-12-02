@@ -249,6 +249,9 @@ func TestCoordinateNeedsTLS(t *testing.T) {
 		{"coordinate", "-dir", dir, "-insecure-http", "-auth", "github", "-github-client-id", "Iv1.test"},
 		// Audit R-012, R-013: limits are positive.
 		{"coordinate", "-dir", dir, "-insecure-http", "-max-contributions", "0"},
+		// An empty directory: were the limit taken, coordinate would fail
+		// there (exit 1), not serve.
+		{"coordinate", "-dir", t.TempDir(), "-insecure-http", "-max-contributions-per-network", "0"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-min-free-mib", "-1"},
 		{"coordinate", "-dir", dir, "-insecure-http", "-max-sessions", "0"},
 		// Audit I13, L12: a turn is more than zero, a beacon round is for a

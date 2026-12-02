@@ -109,6 +109,99 @@ func TestContributionLimits(t *testing.T) {
 	})
 }
 
+// TestContributionsPerNetwork (audit CER-2): a phase takes so many
+// contributions from one network (an IPv6 /48, an IPv4 /24), whichever of
+// its addresses they come from, so one host with a routed IPv6 prefix, a
+// /64 for every ten contributions, cannot spend every contribution the
+// phase takes and close it to everyone else. The log warns of a network
+// holding a large share of the phase, and of the phase nearing its limit.
+func TestContributionsPerNetwork(t *testing.T) {
+	t.Run("one network spends only its own", func(t *testing.T) {
+		var logged bytes.Buffer
+		h := newHarness(t, Config{Auth: AuthOpen, MaxContributions: 12, Log: log.New(&logged, "", 0)})
+		logs := func() string { // written under the server's lock
+			h.srv.mu.Lock()
+			defer h.srv.mu.Unlock()
+			return logged.String()
+		}
+		perNetwork := h.srv.cfg.MaxContributionsPerNetwork
+		if perNetwork != 10 {
+			t.Fatalf("MaxContributionsPerNetwork is %d by default, want 10", perNetwork)
+		}
+		// Each from a /64 of its own, in one /48: no address nears its limit.
+		for n := range perNetwork {
+			name := fmt.Sprint("mallory-", n)
+			h.addrs[name] = fmt.Sprintf("2001:db8:aaaa:%x::1", n)
+			h.register(name, Registration{Name: "mallory"})
+			wantStatus(t, name, h.ask(name), Go, 0)
+			h.mustContribute(name)
+		}
+		h.addrs["fresh /64"] = "2001:db8:aaaa:ff::1"
+		h.register("fresh /64", Registration{Name: "mallory"})
+		code, body := h.do("fresh /64", http.MethodPost, "/v1/turn", nil)
+		if code != http.StatusForbidden || !strings.Contains(string(body), "10 contributions have come from your network: ") {
+			t.Fatalf("one more from a fresh /64 of the /48: %d %s, want 403, its network has made its contributions", code, body)
+		}
+		if !strings.Contains(logs(), "WARNING: network 2001:db8:aaaa::/48 has made 10 of the phase's 10 contributions") {
+			t.Errorf("no warning of one network's share in the log:\n%s", logs())
+		}
+		if strings.Contains(logs(), "contributions it takes (-max-contributions)") {
+			t.Errorf("warned of the phase's limit at 10 of 12:\n%s", logs())
+		}
+		// Another network is served, and the phase, at 11 of 12, is warned of.
+		h.addrs["honest"] = "198.51.100.7"
+		h.register("honest", Registration{Name: "a lined-up contributor"})
+		wantStatus(t, "honest", h.ask("honest"), Go, 0)
+		h.mustContribute("honest")
+		if !strings.Contains(logs(), "WARNING: the phase has taken 11 of the 12 contributions it takes (-max-contributions)") {
+			t.Errorf("no warning of the phase nearing its limit in the log:\n%s", logs())
+		}
+	})
+	const a, b = "192.0.2.1", "198.51.100.1"
+	t.Run("charged to both networks", func(t *testing.T) {
+		h := newHarness(t, Config{Auth: AuthOpen, MaxContributionsPerNetwork: 1})
+		for n, addr := range map[string]string{"alice": a, "bob": "192.0.2.2", "carol": "198.51.100.2"} {
+			h.addrs[n] = addr
+			h.register(n, Registration{})
+		}
+		wantStatus(t, "alice", h.ask("alice"), Go, 0)
+		h.addrs["alice"] = b // uploads over another network
+		h.mustContribute("alice")
+		for _, n := range []string{"bob", "carol"} {
+			if code, body := h.do(n, http.MethodPost, "/v1/turn", nil); code != http.StatusForbidden {
+				t.Errorf("%s, from a network alice's contribution counted against: %d %s, want 403", n, code, body)
+			}
+		}
+	})
+	t.Run("refused from a network that has made its contributions", func(t *testing.T) {
+		h := newHarness(t, Config{Auth: AuthOpen, MaxContributionsPerNetwork: 1})
+		for n, addr := range map[string]string{"carol": b, "alice": a} {
+			h.addrs[n] = addr
+			h.register(n, Registration{})
+		}
+		wantStatus(t, "carol", h.ask("carol"), Go, 0)
+		h.mustContribute("carol")
+		wantStatus(t, "alice", h.ask("alice"), Go, 0)
+		h.addrs["next"] = "203.0.113.1"
+		h.register("next", Registration{})
+		h.ask("next")
+		h.addrs["alice"] = "198.51.100.99" // carol's network, another address
+		if code, body, _ := h.contribute("alice"); code != http.StatusForbidden || !strings.Contains(string(body), "from your network: ") {
+			t.Fatalf("alice's upload from carol's network: %d %s, want 403", code, body)
+		}
+		wantStatus(t, "next", h.ask("next"), Go, 0) // the refusal ended alice's turn
+	})
+	t.Run("lifted with the address limits", func(t *testing.T) {
+		h := newHarness(t, Config{Auth: AuthOpen, NoAddressLimit: true, MaxContributionsPerNetwork: 1})
+		for i, n := range []string{"alice", "bob"} {
+			h.addrs[n] = fmt.Sprintf("192.0.2.%d", i+1)
+			h.register(n, Registration{})
+			wantStatus(t, n, h.ask(n), Go, 0)
+			h.mustContribute(n)
+		}
+	})
+}
+
 // TestRegistrationsAreBounded (audit R-013, M12): the coordinator keeps so
 // many registrations at once; full, it forgets the one used longest ago
 // whose participant is neither queued nor at their turn, and asks for more

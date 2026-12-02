@@ -297,11 +297,19 @@ in:
     (`-presence`), or else its latest; so to fill the queue against newcomers, someone needs about
     `-max-queue` networks, one entry each;
   - one identity is given at most `-max-turns` (3) turns without contributing;
-  - the phase takes at most `-max-contributions` (1000) contributions, and
-    `-max-contributions-per-address` (10) from one network address, counted against both the
-    address the turn was given to and the one the contribution was uploaded from. The per-address
-    count starts again when the coordinator restarts. Each contribution is a state file kept for
-    the phase's life (50 MB at 2^18);
+  - the phase takes at most `-max-contributions` (1000) contributions,
+    `-max-contributions-per-address` (10) from one network address, and
+    `-max-contributions-per-network` (10) from one network (below), each counted against both the
+    address, and network, the turn was given to and the ones the contribution was uploaded from.
+    A network is one ticket in the draw but holds many addresses (a home's IPv6 `/56` holds 256
+    `/64`s), so without the per-network count one host could take every turn nobody else was
+    asking for, a fresh `/64` every ten contributions, until the phase had taken all it takes
+    and answered everyone else closed; with it, that takes `-max-contributions` divided by
+    `-max-contributions-per-network` networks (100 by default), the same order as filling the
+    queue. The counts start again when the coordinator restarts. The log warns, once, when one
+    network has made at least 10 contributions and more than a quarter of the phase's, and when
+    the phase has taken nine tenths of `-max-contributions`. Each contribution is a state file
+    kept for the phase's life (50 MB at 2^18);
   - no turn is given while the disk under `-dir` has less free space than two states the size of
     the latest plus `-min-free-mib` (1024). The coordinator logs a warning, and turns resume once there is room;
   - it keeps at most `-max-sessions` (10,000) registrations at once, one address at most 16 (or
@@ -351,8 +359,8 @@ in:
   still follow the phase. SIGHUP never stops the coordinator; a file it cannot read keeps the
   networks denied before. These
   limits cannot be turned off by accident: `-max-per-address` and `-max-per-network` are at least
-  1, and `-no-address-limit` lifts them and the per-address contribution limit, for a phase whose
-  participants all come from one address.
+  1, and `-no-address-limit` lifts them and the per-address and per-network contribution limits,
+  for a phase whose participants all come from one address.
 - **One coordinator to a phase.** `coordinate` locks `<dir>/.lock`, and refuses a directory
   another coordinator is serving. It syncs each accepted contribution, and the directory, to disk
   before telling its participant it is in (on macOS, out of the drive's cache too). The states

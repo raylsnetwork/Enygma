@@ -9,8 +9,12 @@
 #                                      from DIST/SHA256SUMS
 #   ceremony_release.sh publish DIST   publish DIST as the tag's release, only
 #                                      while the tag is the commit built
+#   ceremony_release.sh sums DIST      write DIST/SHA256SUMS, the programs'
+#                                      sha256s (make ceremony-dist)
+#   ceremony_release.sh check-sums DIST  fail unless DIST/SHA256SUMS holds
+#                                      one sha256 for each program
 #
-# It reads TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
+# check, notes and publish read TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
 # ceremony's GitHub OAuth app, for a GitHub phase; may be empty),
 # CEREMONY_SIGN_KEY (the public half of the key the coordinator signs its
 # acceptances with; empty only for a rehearsal's release, tagged
@@ -48,6 +52,37 @@ check() {
 FILES=(ceremony-darwin-arm64 ceremony-darwin-amd64 ceremony-linux-amd64 ceremony-linux-arm64
   ceremony-windows-amd64.exe ceremony-windows-arm64.exe)
 
+# sums writes DIST/SHA256SUMS, the sha256 of each program in DIST
+# (ceremony-*), with sha256sum, or with shasum where there is none (most
+# minimal Linux images have no shasum, macOS before 14 no sha256sum), and
+# prints it. It fails when hashing fails, and unless SHA256SUMS then holds
+# one sha256 for each of FILES and nothing else (check_sums): a hashing
+# tool missing, or failing, leaves no empty or partial SHA256SUMS behind a
+# build that succeeded, for ceremony_reproducible.sh to compare (audit
+# CER-3).
+sums() {
+  local dist=$1 tool=(sha256sum)
+  command -v sha256sum >/dev/null || tool=(shasum -a 256)
+  (cd "$dist" && "${tool[@]}" ceremony-*) > "$dist/SHA256SUMS" ||
+    die "hashing the programs in $dist with ${tool[*]} failed"
+  check_sums "$dist"
+  cat "$dist/SHA256SUMS"
+}
+
+# check_sums fails unless DIST/SHA256SUMS holds one sha256 for each of
+# FILES, and no other line.
+check_sums() {
+  local dist=$1 f lines
+  [[ -f "$dist/SHA256SUMS" ]] || die "no $dist/SHA256SUMS"
+  lines=$(wc -l < "$dist/SHA256SUMS")
+  [[ $lines -eq ${#FILES[@]} ]] ||
+    die "$dist/SHA256SUMS holds $((lines)) lines, not one for each of the ${#FILES[@]} programs"
+  for f in "${FILES[@]}"; do
+    [[ "$(awk -v f="$f" '$2 == f { print $1 }' "$dist/SHA256SUMS")" =~ ^[0-9a-f]{64}$ ]] ||
+      die "no sha256 for $f in $dist/SHA256SUMS"
+  done
+}
+
 notes() {
   local dist=$1
   check
@@ -55,10 +90,7 @@ notes() {
   local dl="$repo/releases/download/$TAG"
   local workflow="$GITHUB_REPOSITORY/.github/workflows/ceremony-release.yml"
   sum() { awk -v f="$1" '$2 == f { print $1 }' "$dist/SHA256SUMS"; }
-  local f
-  for f in "${FILES[@]}"; do
-    [[ "$(sum "$f")" =~ ^[0-9a-f]{64}$ ]] || die "no sha256 for $f in $dist/SHA256SUMS"
-  done
+  check_sums "$dist"
 
   # Two steps for each system, in COMMANDS.txt: download and check, then
   # run. Between them, the participant compares the sha256 with the
@@ -244,5 +276,7 @@ case "${1:-}" in
 check) check ;;
 notes) [[ $# -eq 2 ]] || die "notes DIST"; notes "$2" ;;
 publish) [[ $# -eq 2 ]] || die "publish DIST"; publish "$2" ;;
-*) die "usage: ceremony_release.sh check | notes DIST | publish DIST" ;;
+sums) [[ $# -eq 2 ]] || die "sums DIST"; sums "$2" ;;
+check-sums) [[ $# -eq 2 ]] || die "check-sums DIST"; check_sums "$2" ;;
+*) die "usage: ceremony_release.sh check | notes DIST | publish DIST | sums DIST | check-sums DIST" ;;
 esac

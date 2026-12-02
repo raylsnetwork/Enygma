@@ -87,9 +87,10 @@ type Config struct {
 	GitHubAPI string
 	// MaxPerAddress bounds how many participants from one network address
 	// may be queued or holding the turn at once (3 when zero); NoAddressLimit
-	// lifts the bound, MaxContributionsPerAddress, MaxPerNetwork, and the
-	// registrations one address holds at once (maxSessionsPerAddress), for a
-	// phase whose participants all come from one address.
+	// lifts the bound, MaxContributionsPerAddress, MaxPerNetwork,
+	// MaxContributionsPerNetwork, and the registrations one address holds at
+	// once (maxSessionsPerAddress), for a phase whose participants all come
+	// from one address.
 	MaxPerAddress  int
 	NoAddressLimit bool
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For says where
@@ -142,12 +143,20 @@ type Config struct {
 	// otherwise hold up the queue again and again.
 	MaxTurns int
 	// MaxContributions bounds the contributions the phase accepts (1000 when
-	// zero), and MaxContributionsPerAddress those accepted from one network
-	// address (10 when zero; counted since the coordinator started). An open
-	// phase's every registration is a new identity, and every contribution a
-	// state file kept for the phase's life (audit R-012).
+	// zero), MaxContributionsPerAddress those accepted from one network
+	// address (10 when zero), and MaxContributionsPerNetwork those accepted
+	// from one network (FairPrefix4, FairPrefix6) (10 when zero); each
+	// counted since the coordinator started. An open phase's every
+	// registration is a new identity, and every contribution a state file
+	// kept for the phase's life (audit R-012). A network is one ticket in the
+	// draw but holds hundreds of addresses (a home's IPv6 /56 holds 256
+	// /64s): counted by address alone, one host could take every turn nobody
+	// else is asking for, until the phase has taken MaxContributions and
+	// answers everyone else closed (audit CER-2). Counted by network too,
+	// that takes MaxContributions / MaxContributionsPerNetwork networks.
 	MaxContributions           int
 	MaxContributionsPerAddress int
+	MaxContributionsPerNetwork int
 	// MinFree is the disk space under Dir, besides room for one more state,
 	// below which no turn is given (1 GiB when zero) (audit R-012).
 	MinFree int64
@@ -350,8 +359,17 @@ type Server struct {
 	// state under way: one each, publicDownloads in all.
 	downloading map[string]bool
 	// contributedFrom counts the contributions accepted from each network
-	// address since this coordinator started (Config.MaxContributionsPerAddress).
-	contributedFrom map[string]int
+	// address since this coordinator started (Config.MaxContributionsPerAddress),
+	// and contributedFromNetwork from each network (participant.network,
+	// Config.MaxContributionsPerNetwork).
+	contributedFrom        map[string]int
+	contributedFromNetwork map[string]int
+	// warnedNetworks holds the networks whose share of the phase's
+	// contributions has been warned of, and warnedFull is the phase's
+	// nearing MaxContributions warned of (watchContributions): each once
+	// since this coordinator started.
+	warnedNetworks map[string]bool
+	warnedFull     bool
 	// lastSweep is when advance last forgot unused registrations and
 	// addresses: at most every sweepEvery, not on every request (audit R-013).
 	lastSweep      time.Time
@@ -530,6 +548,7 @@ func New(cfg Config) (_ *Server, err error) {
 		{"FairPrefix4", &cfg.FairPrefix4, 24}, {"FairPrefix6", &cfg.FairPrefix6, -1},
 		{"MaxQueue", &cfg.MaxQueue, 1000}, {"MaxPerNetwork", &cfg.MaxPerNetwork, 10}, {"MaxTurns", &cfg.MaxTurns, 3},
 		{"MaxContributions", &cfg.MaxContributions, 1000}, {"MaxContributionsPerAddress", &cfg.MaxContributionsPerAddress, 10},
+		{"MaxContributionsPerNetwork", &cfg.MaxContributionsPerNetwork, 10},
 		{"MaxSessions", &cfg.MaxSessions, 10000},
 	} {
 		switch {
@@ -616,7 +635,8 @@ func New(cfg Config) (_ *Server, err error) {
 		githubAsking: map[string]int{}, githubRefusedFrom: map[string]int{},
 		byAddr:     map[string]map[[32]byte]bool{},
 		registered: map[string]registrations{}, turnEnded: map[[32]byte]time.Time{}, turnsGiven: map[identity]int{}, turnsByNetwork: map[string]int{},
-		downloading: map[string]bool{}, contributedFrom: map[string]int{},
+		downloading: map[string]bool{}, contributedFrom: map[string]int{}, contributedFromNetwork: map[string]int{},
+		warnedNetworks: map[string]bool{},
 	}
 	s.lock = lock
 	if s.start, err = ceremony.Inspect(s.path(0)); err != nil {
@@ -1057,7 +1077,7 @@ func (s *Server) draw(now time.Time) int {
 	// entry goes.
 	least, picks, seen := math.MaxInt, []int(nil), map[string]bool{}
 	for i, w := range s.queue {
-		if now.Sub(w.seen) > s.cfg.Presence || s.addressDone(w.p.addr) {
+		if now.Sub(w.seen) > s.cfg.Presence || s.spent(w.p) != "" {
 			continue
 		}
 		switch n := s.served(w.p); {
@@ -1116,11 +1136,52 @@ func (s *Server) sweep(now time.Time) {
 // full reports whether the phase has taken Config.MaxContributions. s.mu is held.
 func (s *Server) full() bool { return len(s.entries) >= s.cfg.MaxContributions }
 
-// addressDone reports whether addr has made Config.MaxContributionsPerAddress
-// contributions, which NoAddressLimit lifts with the other bound on an
-// address. s.mu is held.
-func (s *Server) addressDone(addr string) bool {
-	return !s.cfg.NoAddressLimit && s.contributedFrom[addr] >= s.cfg.MaxContributionsPerAddress
+// spent says why the phase takes no more contributions from p: its network
+// address has made Config.MaxContributionsPerAddress (audit R-012), or its
+// network Config.MaxContributionsPerNetwork (audit CER-2); "" when it takes
+// more. NoAddressLimit lifts both, with the other bounds on an address and
+// a network. s.mu is held.
+func (s *Server) spent(p participant) string {
+	switch {
+	case s.cfg.NoAddressLimit:
+		return ""
+	case s.contributedFrom[p.addr] >= s.cfg.MaxContributionsPerAddress:
+		return fmt.Sprintf("%d contributions have come from your network address: this phase takes no more from it", s.cfg.MaxContributionsPerAddress)
+	case s.contributedFromNetwork[p.network] >= s.cfg.MaxContributionsPerNetwork:
+		return fmt.Sprintf("%d contributions have come from your network: this phase takes no more from it", s.cfg.MaxContributionsPerNetwork)
+	}
+	return ""
+}
+
+// networkShareFloor and networkShareWarn: watchContributions warns of a
+// network that has made at least networkShareFloor contributions, more than
+// 1/networkShareWarn of the phase's; and of a phase within a tenth of
+// Config.MaxContributions.
+const (
+	networkShareFloor = 10
+	networkShareWarn  = 4
+)
+
+// watchContributions logs a warning, once since this coordinator started,
+// when one of networks holds a large share of the phase's contributions, and
+// when the phase nears Config.MaxContributions, after which it answers
+// every participant closed: what an operator watching the log looks for
+// when one party spends the phase's contributions (audit CER-2). s.mu is
+// held.
+func (s *Server) watchContributions(networks ...string) {
+	n := len(s.entries)
+	for _, network := range networks {
+		c := s.contributedFromNetwork[network]
+		if !s.warnedNetworks[network] && c >= networkShareFloor && c*networkShareWarn > n {
+			s.warnedNetworks[network] = true
+			s.cfg.Log.Printf("WARNING: network %s has made %d of the phase's %d contributions: if it is one party's, deny it (-deny-file)", network, c, n)
+		}
+	}
+	if near := s.cfg.MaxContributions - s.cfg.MaxContributions/10; !s.warnedFull && n >= near {
+		s.warnedFull = true
+		s.cfg.Log.Printf("WARNING: the phase has taken %d of the %d contributions it takes (-max-contributions): at %d it gives no more turns, "+
+			"and answers every participant closed, lined-up contributors too", n, s.cfg.MaxContributions, s.cfg.MaxContributions)
+	}
 }
 
 // platformSafeguarded is safeguarded, for New to read: a test of the
@@ -1830,10 +1891,9 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 		case s.full(): // audit R-012
 			s.reply(w, Reply{Status: Closed, Notice: fmt.Sprintf("this phase has taken the %d contributions it takes", s.cfg.MaxContributions)})
 			return
-		case s.addressDone(p.addr): // audit R-012
+		case s.spent(p) != "": // audit R-012, CER-2
 			s.queue = slices.DeleteFunc(s.queue, func(w waiter) bool { return w.p.identity == p.identity })
-			s.fail(w, http.StatusForbidden, fmt.Sprintf(
-				"%d contributions have come from your network address: this phase takes no more from it", s.cfg.MaxContributionsPerAddress))
+			s.fail(w, http.StatusForbidden, s.spent(p))
 			return
 		}
 		if !s.queued(p) {
@@ -1913,7 +1973,7 @@ func (s *Server) place(p participant, now time.Time) (position, draw int) {
 	}
 	mine, networks, behind := s.served(s.queue[me].p), map[string]bool{}, false
 	for i, w := range s.queue {
-		if now.Sub(w.seen) > s.cfg.Presence || s.addressDone(w.p.addr) { // as draw passes them over
+		if now.Sub(w.seen) > s.cfg.Presence || s.spent(w.p) != "" { // as draw passes them over
 			continue
 		}
 		n := s.served(w.p)
@@ -2172,17 +2232,20 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	t := s.holder(w, p)
+	spent := ""
+	if t != nil {
+		// Both the address, and network, the turn was given to and the
+		// ones uploading count (audit L1, CER-2): checked on one and
+		// charged to the other, a host with two addresses was never counted.
+		spent = cmp.Or(s.spent(p), s.spent(t.p))
+	}
 	switch {
 	case t != nil && t.uploading:
 		s.fail(w, http.StatusConflict, "your upload is already coming in")
 		t = nil
-	case t != nil && (s.addressDone(p.addr) || s.addressDone(t.p.addr)):
-		// Both the address the turn was given to and the one uploading
-		// count (audit L1): checked on one and charged to the other, a
-		// host with two addresses was never counted.
-		s.fail(w, http.StatusForbidden, fmt.Sprintf(
-			"%d contributions have come from your network address: this phase takes no more from it", s.cfg.MaxContributionsPerAddress))
-		s.endTurn("upload refused: its address has made its contributions")
+	case spent != "":
+		s.fail(w, http.StatusForbidden, spent)
+		s.endTurn("upload refused: its address, or its network, has made its contributions")
 		s.advance(s.cfg.now())
 		t = nil
 	}
@@ -2307,6 +2370,11 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 	if p.addr != t.p.addr {
 		s.contributedFrom[p.addr]++
 	}
+	s.contributedFromNetwork[t.p.network]++
+	if p.network != t.p.network {
+		s.contributedFromNetwork[p.network]++
+	}
+	s.watchContributions(t.p.network, p.network)
 	s.turnTimes = append(s.turnTimes, now.Sub(t.started))
 	if len(s.turnTimes) > 10 {
 		s.turnTimes = s.turnTimes[1:]

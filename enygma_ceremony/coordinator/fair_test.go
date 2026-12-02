@@ -375,8 +375,9 @@ func TestGitHubAccountTurnsCount(t *testing.T) {
 }
 
 // TestPlaceSkipsWhatIsNotDrawn: a queued participant's place does not count
-// those the draw passes over, such as one from an address that has made
-// its contributions, and counts a network once in the draw.
+// those the draw passes over, such as one from an address, or a network
+// (audit CER-2), that has made its contributions, and counts a network once
+// in the draw.
 func TestPlaceSkipsWhatIsNotDrawn(t *testing.T) {
 	h := newHarness(t, Config{Auth: AuthOpen})
 	s := h.srv
@@ -389,6 +390,16 @@ func TestPlaceSkipsWhatIsNotDrawn(t *testing.T) {
 	s.contributedFrom[done.addr] = s.cfg.MaxContributionsPerAddress
 	if position, draw := s.place(me, now); position != 1 || draw != 1 {
 		t.Fatalf("place %d of %d, want 1 of 1: one from an address that has made its contributions is never drawn", position, draw)
+	}
+	// One from a fresh address of a network that has made its contributions.
+	spent := participant{identity: "spent", addr: "2001:db8:aaaa:ff::/64", network: "2001:db8:aaaa::/48"}
+	s.queue = []waiter{{p: spent, seen: now}, {p: me, seen: now}}
+	s.contributedFromNetwork[spent.network] = s.cfg.MaxContributionsPerNetwork
+	if position, draw := s.place(me, now); position != 1 || draw != 1 {
+		t.Fatalf("place %d of %d, want 1 of 1: one from a network that has made its contributions is never drawn", position, draw)
+	}
+	if i := s.draw(now); i != 1 {
+		t.Fatalf("the draw picked queue entry %d, want 1: one from a network that has made its contributions is never drawn", i)
 	}
 	// Three from one network are one network in the draw.
 	s.queue = nil
