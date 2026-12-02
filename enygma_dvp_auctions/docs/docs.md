@@ -323,14 +323,15 @@ All endpoints return `{ proof: [8]bigint, publicSignal: []bigint }`.
 
 ### Steps
 ```bash
-# 1. Deploy contracts
-cd scripts && CC=/usr/bin/clang go build -o /tmp/deploy ./cmd/deploy
-cd .. && /tmp/deploy
+# 1. Deploy contracts (built in a private directory, never a fixed name in /tmp)
+bin=$(mktemp -d)
+cd scripts && CC=/usr/bin/clang go build -o "$bin/deploy" ./cmd/deploy
+cd .. && "$bin/deploy"
 # → build/receipts.json
 
 # 2. Initialize (register VKs, grant vault roles)
-cd scripts && CC=/usr/bin/clang go build -o /tmp/init ./cmd/init
-cd .. && /tmp/init
+cd scripts && CC=/usr/bin/clang go build -o "$bin/init" ./cmd/init
+cd .. && "$bin/init"
 ```
 
 ### Key files

@@ -7,7 +7,7 @@
 //
 // Example:
 //
-//	go run ./cmd/export_verifier/ /tmp/PrivateMintVerifier.sol
+//	out=$(mktemp -d) && go run ./cmd/export_verifier/ "$out/PrivateMintVerifier.sol"
 package main
 
 import (

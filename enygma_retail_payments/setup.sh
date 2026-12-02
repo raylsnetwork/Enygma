@@ -13,6 +13,12 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 DVP_ROOT="$(cd "$ROOT/../enygma_dvp" && pwd)"
 cd "$ROOT"
 
+# The verifier source and the deploy and init binaries are written to a
+# private directory of this run's own, never to fixed names in the shared
+# /tmp, where another user could swap what is compiled or run.
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/retail-setup.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
 echo "==> [1/5] Compiling Solidity contracts (enygma_dvp)..."
 cd "$DVP_ROOT"
 npx hardhat compile
@@ -33,11 +39,11 @@ go run ./cmd/export_vk/ ../build
 # This must run every time after go run ./cmd/keygen because Groth16
 # Setup() produces fresh random keys — the on-chain verifier bytecode
 # must always match the keys the server is using.
-go run ./cmd/export_verifier/ /tmp/PrivateMintVerifier.sol
-python3 - << 'PYEOF'
-import json, subprocess, re
+go run ./cmd/export_verifier/ "$WORK_DIR/PrivateMintVerifier.sol"
+python3 - "$WORK_DIR/PrivateMintVerifier.sol" << 'PYEOF'
+import json, subprocess, re, sys
 
-sol = "/tmp/PrivateMintVerifier.sol"
+sol = sys.argv[1]
 cr = subprocess.run(["solc","--bin","--optimize","--no-cbor-metadata",sol],capture_output=True,text=True)
 rt = subprocess.run(["solc","--bin-runtime","--optimize","--no-cbor-metadata",sol],capture_output=True,text=True)
 ab = subprocess.run(["solc","--abi","--optimize",sol],capture_output=True,text=True)
@@ -58,8 +64,8 @@ PYEOF
 cd "$ROOT"
 
 echo "==> [5/5] Deploying and initialising contracts..."
-CC=/usr/bin/clang go build -C scripts -o /tmp/rp_deploy ./cmd/deploy && /tmp/rp_deploy
-CC=/usr/bin/clang go build -C scripts -o /tmp/rp_init ./cmd/init   && /tmp/rp_init
+CC=/usr/bin/clang go build -C scripts -o "$WORK_DIR/rp_deploy" ./cmd/deploy && "$WORK_DIR/rp_deploy"
+CC=/usr/bin/clang go build -C scripts -o "$WORK_DIR/rp_init" ./cmd/init   && "$WORK_DIR/rp_init"
 
 echo ""
 echo "Setup complete."

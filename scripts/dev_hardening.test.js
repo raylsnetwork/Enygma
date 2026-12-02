@@ -185,3 +185,80 @@ test('headless Chrome rejects a command when its pipe closes', async t => {
   fakeChrome(t, 'process.exit(4);');
   await assert.rejects(withChrome(() => assert.fail('Chrome did not open a page')), /Chrome (closed|exited)|EPIPE/);
 });
+
+// A fixed path in a shared temp directory: another local user can create it
+// first, so a build into it can leave their program there (go build keeps a
+// file that carries the build ID it is about to write) and a write into it
+// can be swapped before it is compiled or run. ${TMPDIR:-/tmp} and mktemp
+// templates name no fixed path; neither does a path ending in /tmp.
+const FIXED_TMP = /(?:^|[^\w}.-])(?:\/private|\/var)?\/tmp\/[\w.$-]/;
+// The scripts that build and run a program, or write and compile a file.
+const BUILD_AND_RUN = [
+  'enygma_dvp/scripts/deploy.sh',
+  'enygma_dvp/scripts/init.sh',
+  'enygma_retail_payments/setup.sh',
+  'enygma_dvp/demo/run.sh',
+  'enygma_retail_payments/demo/run.sh',
+  'enygma_payments/demo/run.sh',
+];
+
+test('no tracked file names a fixed path in the shared temp directory', () => {
+  const fixed = ['', 'tmp', 'deploy_contracts'].join('/');
+  for (const line of [`go build -o ${fixed} ./cmd/deploy`, `cd .. && ${fixed}`, `exec /private${fixed}`])
+    assert.match(line, FIXED_TMP, `the pattern misses ${line}`);
+  for (const line of ['mktemp -d "${TMPDIR:-/tmp}/x.XXXXXX"', 'os.MkdirTemp("/tmp", "enygma-")', 'go build -o "$BIN_DIR/deploy_contracts"'])
+    assert.doesNotMatch(line, FIXED_TMP, `the pattern flags ${line}`);
+
+  const files = git(ROOT, 'ls-files', '-z').split('\0').filter(Boolean);
+  for (const script of BUILD_AND_RUN) assert.ok(files.includes(script), `${script} is not tracked`);
+  const found = [];
+  let read = 0;
+  for (const file of files) {
+    const full = path.join(ROOT, file);
+    if (!fs.lstatSync(full, { throwIfNoEntry: false })?.isFile()) continue;
+    const bytes = fs.readFileSync(full);
+    if (bytes.subarray(0, 8000).includes(0)) continue; // binary
+    read++;
+    bytes.toString('utf8').split('\n').forEach((line, i) => {
+      if (FIXED_TMP.test(line)) found.push(`${file}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  assert.ok(read > BUILD_AND_RUN.length, `read only ${read} text files`);
+  assert.deepEqual(found, [], 'build, write and run in a private mktemp -d directory instead');
+});
+
+test('deploy.sh and init.sh build and run in a private directory they remove', t => {
+  const dir = scratch(t, 'private-build-');
+  const tmp = path.join(dir, 'tmp');
+  const stubs = path.join(dir, 'stubs');
+  const project = path.join(dir, 'enygma_dvp');
+  for (const d of [tmp, stubs, path.join(project, 'scripts'), path.join(project, 'gnark_circuits')]) fs.mkdirSync(d, { recursive: true });
+  for (const script of ['deploy.sh', 'init.sh'])
+    fs.copyFileSync(path.join(ROOT, 'enygma_dvp/scripts', script), path.join(project, 'scripts', script));
+  const log = path.join(dir, 'ran.log');
+  // go build -o OUT writes a program at OUT that logs where it ran from and
+  // that directory's mode; it refuses an OUT outside the test's TMPDIR.
+  // go run and node do nothing.
+  fs.writeFileSync(path.join(stubs, 'go'), `#!/bin/sh
+[ "$1" = build ] || exit 0
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+case $out in "$TMPDIR"/*) ;; *) echo "go stub: -o $out is outside TMPDIR" >&2; exit 1 ;; esac
+printf '#!/bin/sh\\nd=$(dirname "$0"); echo "$d $(stat -c %%a "$d" 2>/dev/null || stat -f %%Lp "$d")" >> ${log}\\n' > "$out"
+chmod +x "$out"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(stubs, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+  for (const script of ['deploy.sh', 'init.sh']) {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync('bash', [path.join(project, 'scripts', script)], {
+      encoding: 'utf8', timeout: 20000,
+      env: { ...process.env, PATH: `${stubs}:${process.env.PATH}`, TMPDIR: tmp },
+    });
+    assert.equal(r.status, 0, `${script}: ${r.stdout}${r.stderr}`);
+    assert.ok(fs.existsSync(log), `${script} did not run the program it built`);
+    const [binDir, mode] = fs.readFileSync(log, 'utf8').trim().split(' ');
+    assert.equal(path.dirname(binDir), tmp, `${script} built outside a directory of its own in TMPDIR: ${binDir}`);
+    assert.equal(mode, '700', `${script} built in ${binDir}, mode ${mode}`);
+    assert.ok(!fs.existsSync(binDir), `${script} left its build directory ${binDir}`);
+  }
+});

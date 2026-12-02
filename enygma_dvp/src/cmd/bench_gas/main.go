@@ -9,7 +9,7 @@
 //
 // Run from enygma_dvp/ (repo root):
 //
-//	CC=/usr/bin/clang go build -o /tmp/bench_gas ./src/cmd/bench_gas && /tmp/bench_gas
+//	bin=$(mktemp -d) && CC=/usr/bin/clang go build -o "$bin/bench_gas" ./src/cmd/bench_gas && "$bin/bench_gas"
 package main
 
 import (

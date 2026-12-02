@@ -20,17 +20,18 @@ npx hardhat node
 ### 2. Deploy and initialize contracts
 
 ```bash
-# Build and run the deploy script (from repo root)
-cd scripts && go build -o /tmp/deploy_contracts ./cmd/deploy
-cd .. && /tmp/deploy_contracts
+# Build and run the deploy script (from repo root), in a private build directory
+bin=$(mktemp -d)
+cd scripts && go build -o "$bin/deploy_contracts" ./cmd/deploy
+cd .. && "$bin/deploy_contracts"
 # → writes build/receipts.json
 
 # Export gnark verifying keys to circom format
 cd gnark_circuits && go run ./cmd/export_vk_init/ ../build
 
 # Build and run the init script (from repo root)
-cd scripts && go build -o /tmp/init_contracts ./cmd/init
-cd .. && /tmp/init_contracts
+cd scripts && go build -o "$bin/init_contracts" ./cmd/init
+cd .. && "$bin/init_contracts"
 ```
 
 > **Poseidon artifact warning**: if you ran `npx hardhat compile` before deploying,

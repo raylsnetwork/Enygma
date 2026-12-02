@@ -148,12 +148,13 @@ bash ../enygma_retail_payments/scripts/copy_dvp_abis.sh
 cd ../enygma_retail_payments/gnark_circuits
 go run ./cmd/export_vk/ ../build
 
-# Deploy contracts (writes build/receipts.json)
+# Deploy contracts (writes build/receipts.json), built in a private directory
 cd ../enygma_retail_payments
-go build -C scripts -o /tmp/rp_deploy ./cmd/deploy && /tmp/rp_deploy
+bin=$(mktemp -d)
+go build -C scripts -o "$bin/rp_deploy" ./cmd/deploy && "$bin/rp_deploy"
 
 # Initialize contracts on-chain (registers VK and vault)
-go build -C scripts -o /tmp/rp_init ./cmd/init && /tmp/rp_init
+go build -C scripts -o "$bin/rp_init" ./cmd/init && "$bin/rp_init"
 ```
 
 </details>

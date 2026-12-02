@@ -244,9 +244,10 @@ npx hardhat node
 # Regenerate Poseidon artifacts (required after any npx hardhat compile)
 node scripts/regen_poseidon.js
 
-# Build and deploy
-cd scripts && go build -o /tmp/deploy_contracts ./cmd/deploy
-cd .. && /tmp/deploy_contracts
+# Build and deploy (in a private build directory, never a fixed name in /tmp)
+bin=$(mktemp -d)
+cd scripts && go build -o "$bin/deploy_contracts" ./cmd/deploy
+cd .. && "$bin/deploy_contracts"
 # → saves contract addresses to build/receipts.json
 ```
 
@@ -257,8 +258,9 @@ cd .. && /tmp/deploy_contracts
 cd gnark_circuits && go run ./cmd/export_vk_init/ ../build
 
 # Register VKs on-chain
-cd scripts && go build -o /tmp/init_contracts ./cmd/init
-cd .. && /tmp/init_contracts
+bin=$(mktemp -d)
+cd scripts && go build -o "$bin/init_contracts" ./cmd/init
+cd .. && "$bin/init_contracts"
 ```
 
 4. Running tests

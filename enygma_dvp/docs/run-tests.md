@@ -47,8 +47,9 @@ Poseidon artifacts regenerated
 ### Step 2 — Deploy contracts
 
 ```bash
-cd scripts && CC=/usr/bin/clang go build -o /tmp/deploy_contracts ./cmd/deploy
-cd .. && /tmp/deploy_contracts
+bin=$(mktemp -d)   # a private build directory, never a fixed name in /tmp
+cd scripts && CC=/usr/bin/clang go build -o "$bin/deploy_contracts" ./cmd/deploy
+cd .. && "$bin/deploy_contracts"
 ```
 
 Expected output ends with:
@@ -74,8 +75,9 @@ Done: 25/25 VKs exported to ../build
 ### Step 4 — Initialise contracts (register VKs, vaults, tokens)
 
 ```bash
-cd ../scripts && CC=/usr/bin/clang go build -o /tmp/init_contracts ./cmd/init
-cd .. && /tmp/init_contracts
+bin=$(mktemp -d)
+cd ../scripts && CC=/usr/bin/clang go build -o "$bin/init_contracts" ./cmd/init
+cd .. && "$bin/init_contracts"
 ```
 
 Expected output ends with:

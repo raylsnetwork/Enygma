@@ -5,9 +5,8 @@ package tests
 // Prerequisites (all must be running/completed before this test):
 //
 //	1. Hardhat node:      npx hardhat node
-//	2. Deploy contracts:  cd scripts &&  go build -o /tmp/deploy ./cmd/deploy && cd .. && /tmp/deploy
-//	3. Export VKs:        cd gnark_circuits && go run ./cmd/export_vk_init/ ../build
-//	4. Init contracts:    cd scripts &&  go build -o /tmp/init ./cmd/init && cd .. && /tmp/init
+//	2. Deploy contracts:  make dvp-deploy  (from the repo root)
+//	3-4. Export VKs and init contracts:  make dvp-init
 //	5. Gnark server:      cd gnark_circuits && go run ./cmd/server
 //
 // Run with:

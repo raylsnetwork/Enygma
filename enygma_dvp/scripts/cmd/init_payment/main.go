@@ -13,10 +13,12 @@
 // cmd/deploy_payment.
 //
 // Build & run (from enygma_dvp/, after cmd/deploy_payment and
-// `go run ./gnark_circuits/cmd/export_vk_payment ./build`):
+// `go run ./gnark_circuits/cmd/export_vk_payment ./build`), in a private
+// build directory:
 //
-//	CC=/usr/bin/clang go build -C scripts -o /tmp/init_payment ./cmd/init_payment
-//	/tmp/init_payment
+//	bin=$(mktemp -d)
+//	CC=/usr/bin/clang go build -C scripts -o "$bin/init_payment" ./cmd/init_payment
+//	"$bin/init_payment"
 package main
 
 import (
