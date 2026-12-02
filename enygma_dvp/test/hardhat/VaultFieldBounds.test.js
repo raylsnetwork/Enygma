@@ -4,13 +4,16 @@ const { expectRevert } = require("./helpers.js");
 
 const FIELD = ethers.BigNumber.from("21888242871839275222246405745257275088548364400416034343698204186575808495617");
 const FIELD_MAX = FIELD.sub(1);
+// The vaults' verifier: a vault needs one, but these cases stop before any
+// proof check.
+const VERIFIER = "0x000000000000000000000000000000000000dEaD";
 
 async function deployVault(vaultName, tokenName) {
   const [owner, recipient] = await ethers.getSigners();
   const token = await (await ethers.getContractFactory(tokenName)).deploy("Asset", "A");
   const hash = await (await ethers.getContractFactory("MockPoseidonWrapper")).deploy();
   const vault = await (await ethers.getContractFactory(vaultName)).deploy(owner.address);
-  await (await vault.initializeVault(0, 1, token.address, 8, hash.address, ethers.constants.AddressZero, owner.address)).wait();
+  await (await vault.initializeVault(0, 1, token.address, 8, hash.address, VERIFIER, owner.address)).wait();
   return { owner, recipient, vault, token };
 }
 
@@ -25,6 +28,8 @@ function emptyReceipt(numberOfOutputs = 2, length = 8) {
   };
 }
 
+// Erc20CoinVault's bounds are tighter than the field: an amount below
+// MAX_VALUE (10^36) and its TOKEN_ID (0), so r - 1 is refused as well as r.
 describe("ERC20 vault field bounds", function () {
   let owner, recipient, vault, token;
 
@@ -37,20 +42,20 @@ describe("ERC20 vault field bounds", function () {
     depositV2: (vault, params) => vault.depositV2(params, "0x", "0x"),
   };
   for (const [name, deposit] of Object.entries(deposits)) {
-    it(`${name} accepts r minus one and rejects r as the amount`, async function () {
+    it(`${name} rejects r minus one and r as the amount`, async function () {
       await (await token.mint(owner.address, FIELD)).wait();
       await (await token.approve(vault.address, FIELD)).wait();
-      await expectRevert(vault, deposit(vault, [FIELD, 11, 22, 0]), "ValueOutOfField");
-      await (await deposit(vault, [FIELD_MAX, 11, 22, 0])).wait();
-      expect((await token.balanceOf(vault.address)).toString()).to.equal(FIELD_MAX.toString());
+      await expectRevert(vault, deposit(vault, [FIELD, 11, 22, 0]), "AmountOutOfRange");
+      await expectRevert(vault, deposit(vault, [FIELD_MAX, 11, 22, 0]), "AmountOutOfRange");
+      expect((await token.balanceOf(vault.address)).toString()).to.equal("0");
     });
 
-    it(`${name} accepts r minus one and rejects r as the token ID`, async function () {
+    it(`${name} rejects r minus one and r as the token ID`, async function () {
       await (await token.mint(owner.address, 1)).wait();
       await (await token.approve(vault.address, 1)).wait();
-      await expectRevert(vault, deposit(vault, [1, 11, 22, FIELD]), "ValueOutOfField");
-      await (await deposit(vault, [1, 11, 22, FIELD_MAX])).wait();
-      expect((await token.balanceOf(vault.address)).toNumber()).to.equal(1);
+      await expectRevert(vault, deposit(vault, [1, 11, 22, FIELD]), "InvalidTokenId");
+      await expectRevert(vault, deposit(vault, [1, 11, 22, FIELD_MAX]), "InvalidTokenId");
+      expect((await token.balanceOf(vault.address)).toString()).to.equal("0");
     });
   }
 
@@ -61,15 +66,16 @@ describe("ERC20 vault field bounds", function () {
   };
   for (const [name, withdraw] of Object.entries(withdrawals)) {
     it(`${name} checks the amount and token ID before the withdrawal receipt`, async function () {
-      await expectRevert(vault, withdraw(vault, [FIELD, 0], recipient.address), "ValueOutOfField");
-      await expectRevert(vault, withdraw(vault, [1, FIELD], recipient.address), "ValueOutOfField");
-      await expectRevert(vault, withdraw(vault, [FIELD_MAX, FIELD_MAX], recipient.address), "InvalidPaymentMessage");
+      await expectRevert(vault, withdraw(vault, [FIELD, 0], recipient.address), "AmountOutOfRange");
+      await expectRevert(vault, withdraw(vault, [1, FIELD], recipient.address), "InvalidTokenId");
+      await expectRevert(vault, withdraw(vault, [FIELD_MAX, FIELD_MAX], recipient.address), "AmountOutOfRange");
+      await expectRevert(vault, withdraw(vault, [1, 0], recipient.address), "InvalidPaymentMessage");
     });
   }
 
-  it("legacy withdraw checks the field bound before the opening", async function () {
-    await expectRevert(vault, vault.withdraw([FIELD], recipient.address, emptyReceipt()), "ValueOutOfField");
-    await expectRevert(vault, vault.withdraw([FIELD_MAX], recipient.address, emptyReceipt()), "InvalidOpening");
+  it("legacy withdraw is retired, whatever the amount", async function () {
+    await expectRevert(vault, vault.withdraw([FIELD], recipient.address, emptyReceipt()), "Erc20LegacyPathRetired");
+    await expectRevert(vault, vault.withdraw([FIELD_MAX], recipient.address, emptyReceipt()), "Erc20LegacyPathRetired");
   });
 });
 

@@ -6,6 +6,9 @@ const { deployPoseidonWrapper } = require("./poseidonWrapper.js");
 
 const TREE_DEPTH = 8;
 const NFT_ID = 7;
+// The standalone vault's verifier: a vault needs one, but its DvP-only inserts
+// verify nothing.
+const VERIFIER = "0x000000000000000000000000000000000000dEaD";
 const ZERO_PROOF = { a: { x: 0, y: 0 }, b: { x: [0, 0], y: [0, 0] }, c: { x: 0, y: 0 } };
 
 function receipt(statement, numberOfInputs = 0, numberOfOutputs = 0) {
@@ -69,7 +72,7 @@ describe("EnygmaDvp edge cases (#477)", function () {
   async function deployStandaloneVault() {
     const wrapper = await deployPoseidonWrapper();
     const vault = await (await ethers.getContractFactory("Erc721CoinVault")).deploy(owner.address);
-    await (await vault.initializeVault(0, 1, owner.address, TREE_DEPTH, wrapper.address, ethers.constants.AddressZero, owner.address)).wait();
+    await (await vault.initializeVault(0, 1, owner.address, TREE_DEPTH, wrapper.address, VERIFIER, owner.address)).wait();
     // A real leaf first, so the root is not the empty tree's (which a
     // rollover into a new tree would also leave).
     await (await vault.registerCoins([42])).wait();

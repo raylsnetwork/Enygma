@@ -97,7 +97,7 @@ func TestScanForErc20Notes_ReturnsTheGoodNoteAmongBadEvents(t *testing.T) {
 func TestScanForErc20NotesWithRejected_NamesEachBadEventAndWhy(t *testing.T) {
 	w := newWallet(t)
 
-	owned, rejected, err := core.ScanForErc20NotesWithRejected(w.view.DecapsKey, w.spend.PublicKey, badErc20Batch(t, w))
+	owned, rejected, err := core.ScanForErc20NotesWithRejected(w.view.DecapsKey, w.spend.PublicKey, big.NewInt(10), badErc20Batch(t, w))
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestScanForErc20NotesWithRejected_DoesNotReportSomeoneElsesNote(t *testing.
 	w, other := newWallet(t), newWallet(t)
 	events := []core.OnChainErc20Event{goodErc20Event(t, other, big.NewInt(10), big.NewInt(5))}
 
-	owned, rejected, err := core.ScanForErc20NotesWithRejected(w.view.DecapsKey, w.spend.PublicKey, events)
+	owned, rejected, err := core.ScanForErc20NotesWithRejected(w.view.DecapsKey, w.spend.PublicKey, big.NewInt(10), events)
 	if err != nil || len(owned) != 0 || len(rejected) != 0 {
 		t.Fatalf("owned = %+v, rejected = %+v, err = %v; want nothing", owned, rejected, err)
 	}
@@ -235,13 +235,13 @@ func TestScanners_RejectAnEventMissingAValue(t *testing.T) {
 		bad := goodErc20Event(t, w, big.NewInt(10), big.NewInt(6))
 		bad.Commitment = nil
 		events := []core.OnChainErc20Event{bad, goodErc20Event(t, w, big.NewInt(10), big.NewInt(5))}
-		owned, rejected, err := core.ScanForErc20NotesWithRejected(w.view.DecapsKey, w.spend.PublicKey, events)
+		owned, rejected, err := core.ScanForErc20NotesWithRejected(w.view.DecapsKey, w.spend.PublicKey, big.NewInt(10), events)
 		if err != nil || len(owned) != 1 || owned[0].Amount.Cmp(big.NewInt(5)) != 0 || !slices.Equal(rejected, want) {
 			t.Fatalf("owned = %+v, rejected = %+v, err = %v; want the note of 5 and %+v", owned, rejected, err, want)
 		}
 		// Every wallet's scan reports it, not only the one its payload opens for.
 		other := newWallet(t)
-		if _, rejected, err := core.ScanForErc20NotesWithRejected(other.view.DecapsKey, other.spend.PublicKey, events[:1]); err != nil || !slices.Equal(rejected, want) {
+		if _, rejected, err := core.ScanForErc20NotesWithRejected(other.view.DecapsKey, other.spend.PublicKey, big.NewInt(10), events[:1]); err != nil || !slices.Equal(rejected, want) {
 			t.Fatalf("another wallet's scan: rejected = %+v, err = %v; want %+v", rejected, err, want)
 		}
 	})
@@ -299,7 +299,7 @@ func TestScanForErc20NotesWithRejected_ReportsAChangeNoteAsAMismatch(t *testing.
 	capsule, payload, _ := seal(t, owner, token, change)
 	ev := core.OnChainErc20Event{Commitment: commitment, CipherText: capsule, EncTxData: payload}
 
-	owned, rejected, err := core.ScanForErc20NotesWithRejected(owner.view.DecapsKey, pk, []core.OnChainErc20Event{ev})
+	owned, rejected, err := core.ScanForErc20NotesWithRejected(owner.view.DecapsKey, pk, token, []core.OnChainErc20Event{ev})
 	want := []core.RejectedEvent{{Index: 0, Reason: core.RejectCommitmentMismatch}}
 	if err != nil || len(owned) != 0 || !slices.Equal(rejected, want) {
 		t.Fatalf("owned = %+v, rejected = %+v, err = %v; want no note and %+v", owned, rejected, err, want)
