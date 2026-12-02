@@ -452,8 +452,17 @@ describe("EnygmaAuction — attack scenarios", function () {
   });
 });
 
-// ── E. Is the 750,000-gas floor of challengeSettlement() enough? ─────────────
-describe("EnygmaAuction — challengeSettlement gas floor", function () {
+// ── E. A challenge's gas cannot turn an honest claim into a voided one ──────
+// challengeSettlement() reads a verifier call that fails as "proof invalid" and
+// voids the claim. verifyFinalProof() therefore gives the verifier a fixed
+// stipend (1,500,000 gas, about twice what the AuctionFinal proof costs) and
+// reverts when it cannot give all of it, so the verifier never fails for lack
+// of gas. The tests use the real Verifier + GenericGroth16Verifier through
+// RoutingVerifier (the real gas cost of verification, result read as valid),
+// or a probe that reverts unless it received the whole stipend.
+describe("EnygmaAuction — challengeSettlement gas", function () {
+  const FINAL = 3;
+  const STIPEND = 1_500_000;
   const G1 = ["1", "2"];
   const G2 = [
     ["11559732032986387107991004021392285783925812861821192530917403151452391805634",
@@ -461,61 +470,129 @@ describe("EnygmaAuction — challengeSettlement gas floor", function () {
     ["4082367875863433681332203403145435568316851327593401208105741076214120093531",
      "8495653923123431417604973247489272438418190587263600148770280649306958101930"],
   ];
+  // [ax, ay, bx1, bx0, by1, by0, cx, cy] with b off the G2 curve: the pairing
+  // precompile fails on it, spending all the gas it was given, and the
+  // verifier reverts.
+  const MALFORMED_PROOF = [0, 0, 1, 2, 3, 4, 0, 0];
 
-  async function realVerifierWithFinalVk(finalSlot) {
+  async function realVerifierWithFinalVk() {
     const generic = await (await ethers.getContractFactory("GenericGroth16Verifier")).deploy();
     const real = await (await ethers.getContractFactory("Verifier")).deploy();
     await real.initializeVerifier(await generic.getAddress());
     const mkVk = (nIc) => ({ alpha1: G1, beta2: G2, gamma2: G2, delta2: G2, ic: Array.from({ length: nIc }, () => G1) });
-    for (let i = 0; i <= finalSlot; i++) await real.addVerificationKey(mkVk(i === finalSlot ? 39 : 2));
+    for (let i = 0; i <= FINAL; i++) await real.addVerificationKey(mkVk(i === FINAL ? 39 : 2));
     return real;
   }
 
-  it("E: a valid optimistic claim is not voided by a challenger who supplies just enough gas", async function () {
-    const FINAL = 3;
-    const real = await realVerifierWithFinalVk(FINAL);
-    const { auction } = await deploy("RoutingVerifier", [await real.getAddress(), FINAL], [10, 11, 12, FINAL, 14, 15]);
-    // Mirror EnygmaAuction.test.js's honest single-batch path; the routed proof is always "valid".
+  // An auction ready for its claim, mirroring EnygmaAuction.test.js's honest
+  // single-batch path, and the claim's arguments: 38 public inputs, so the
+  // real verifier performs all 38 scalar multiplications.
+  async function readyForClaim(verifierFactoryName, verifierArgs) {
+    const deployed = await deploy(verifierFactoryName, verifierArgs, [10, 11, 12, FINAL, 14, 15]);
+    const { auction } = deployed;
     await openAuction(auction, { deadlineDelta: 10 });
     await auction.submitBid(ZERO_PROOF, bidStatement({ auctionId: 1, nullifier: 500, commitA: 600, commitB: 700 }), "0x", "0x");
     await time.increase(20);
     await auction.submitBatch(1, ZERO_PROOF, batchStatement({ auctionId: 1, commits: [600], winnerCommit: 600, winnerPk: 900, winnerAmount: 1000 }));
     const stmt = finalStatement({ auctionId: 1, batches: [{ commit: 600, pk: 900, amount: 1000 }],
       winner: 600, winnerPk: 900, winnerCommitB: 700, winningAmount: 1000 });
-    // 38 real field elements as public inputs so the verifier performs all 38 scalar multiplications.
-    await auction.settleOptimistic(ZERO_PROOF, stmt, batchIdsArr([1]));
+    return { ...deployed, claimArgs: [ZERO_PROOF, stmt, batchIdsArr([1])] };
+  }
 
-    const need = await ethers.provider.estimateGas({
-      to: await auction.getAddress(),
-      data: auction.interface.encodeFunctionData("verifyFinalProof", [1]),
-    });
-    console.log(`      gas to run verifyFinalProof (incl. 21k intrinsic + calldata): ${need}`);
+  const honestRouting = async () => readyForClaim("RoutingVerifier", [await (await realVerifierWithFinalVk()).getAddress(), FINAL]);
 
-    // Find the smallest gas limit at which a challenge finalizes an honest claim,
-    // and the smallest at which it gets past the contract's own 750k gasleft() check.
-    const snap = await takeSnapshot();
-    const outcome = async (gasLimit) => {
-      try {
-        await auction.challengeSettlement(1, { gasLimit });
-        const s = Number((await auction.getAuctionCore(1)).state);
-        return s === SETTLED ? "finalized" : s === BIDDING ? "VOIDED" : `state ${s}`;
-      } catch (e) {
-        return e.message.includes("insufficient gas") ? "rejected(gas)" : "reverted";
-      } finally { await snap.restore(); }
-    };
-    let firstPastCheck = null, firstFinalized = null, last = null;
-    for (let g = 700_000; g <= 1_500_000; g += 10_000) {
+  // The outcome of one challenge sent as its own transaction, from `snap`.
+  const challengeOutcome = (auction, snap) => async (gasLimit) => {
+    try {
+      await auction.challengeSettlement(1, { gasLimit });
+      const s = Number((await auction.getAuctionCore(1)).state);
+      return s === SETTLED ? "finalized" : s === BIDDING ? "VOIDED" : `state ${s}`;
+    } catch (e) {
+      return e.message.includes("insufficient gas for verification") ? "rejected(gas)" : "reverted";
+    } finally { await snap.restore(); }
+  };
+
+  // Runs outcome(g) for g in [from, to] by step; returns the first gas limit of each outcome.
+  async function scan(outcome, from, to, step) {
+    const firstAt = {};
+    for (let g = from; g <= to; g += step) {
       const r = await outcome(g);
-      if (r !== last) { console.log(`      gasLimit ${g}: ${r}`); last = r; }
-      if (r !== "rejected(gas)" && firstPastCheck === null) firstPastCheck = { g, r };
-      if (r === "finalized" && firstFinalized === null) firstFinalized = g;
-      if (firstFinalized) break;
+      if (!(r in firstAt)) firstAt[r] = g;
     }
-    console.log(`      first gasLimit past the 750k check: ${firstPastCheck && firstPastCheck.g} -> ${firstPastCheck && firstPastCheck.r}`);
-    console.log(`      first gasLimit that finalizes the honest claim: ${firstFinalized}`);
-    if (firstPastCheck && firstPastCheck.r === "VOIDED") {
-      expect.fail(`VULNERABLE: with gasLimit=${firstPastCheck.g} the challenge passes the gas check but voids an HONEST claim ` +
-        `(needs ${firstFinalized} to finalize)`);
+    return firstAt;
+  }
+
+  it("E1: a challenge sent on its own never voids an honest claim, whatever its gas", async function () {
+    this.timeout(300000);
+    const { auction, claimArgs } = await honestRouting();
+    await auction.settleOptimistic(...claimArgs);
+    const snap = await takeSnapshot();
+    const firstAt = await scan(challengeOutcome(auction, snap), 700_000, 2_400_000, 5_000);
+    console.log(`      first gas limit of each outcome: ${JSON.stringify(firstAt)}`);
+    expect(firstAt.VOIDED, `VULNERABLE: an honest claim was voided by a challenge with gasLimit ${firstAt.VOIDED}`).to.equal(undefined);
+    expect(firstAt["rejected(gas)"], "too little gas is refused").to.equal(700_000);
+    expect(firstAt.finalized, "enough gas proves the claim and settles").to.not.equal(undefined);
+    // Below the stipend's requirement the verdict is a revert, never "false".
+    const data = auction.interface.encodeFunctionData("verifyFinalProof", [1]);
+    await expect(ethers.provider.call({ to: await auction.getAddress(), data, gasLimit: 1_000_000 }))
+      .to.be.revertedWith("EnygmaAuction: insufficient gas for verification");
+  });
+
+  it("E2: a challenge in the claim's own transaction never voids an honest claim, whatever its gas", async function () {
+    this.timeout(300000);
+    // In the transaction that wrote the claim, clearing its slots costs 100 gas
+    // each instead of 2,900, so the void branch fits in very little gas.
+    const { auction, claimArgs } = await honestRouting();
+    const bundle = await (await ethers.getContractFactory("SameTxChallenger")).deploy();
+    await auction.grantAuctioneer(await bundle.getAddress());
+    const claimData = auction.interface.encodeFunctionData("settleOptimistic", claimArgs);
+    const challengeData = auction.interface.encodeFunctionData("challengeSettlement", [1]);
+    const snap = await takeSnapshot();
+    const outcome = async (challengeGas) => {
+      await (await bundle.claimThenChallenge(await auction.getAddress(), claimData, challengeGas, challengeData, { gasLimit: 12_000_000 })).wait();
+      const s = Number((await auction.getAuctionCore(1)).state);
+      await snap.restore();
+      return s === SETTLED ? "finalized" : s === BIDDING ? "VOIDED" : s === PENDING_SETTLEMENT ? "claim stands" : `state ${s}`;
+    };
+    const firstAt = await scan(outcome, 700_000, 1_900_000, 2_000);
+    console.log(`      first challenge gas of each outcome: ${JSON.stringify(firstAt)}`);
+    expect(firstAt.VOIDED, `VULNERABLE: an honest claim was voided in its own transaction by a ${firstAt.VOIDED}-gas challenge`).to.equal(undefined);
+    expect(firstAt["claim stands"]).to.equal(700_000);
+    expect(firstAt.finalized, "enough gas proves the claim and settles").to.not.equal(undefined);
+  });
+
+  it("E3: the verifier is always called with the whole stipend", async function () {
+    this.timeout(300000);
+    const { auction, claimArgs } = await readyForClaim("StipendProbeVerifier", [FINAL, STIPEND, 1_000]);
+    await auction.settleOptimistic(...claimArgs);
+    const snap = await takeSnapshot();
+    const outcome = challengeOutcome(auction, snap);
+    // The smallest gas limit the challenge accepts, then every 100 gas above it.
+    let lo = 1_000_000, hi = 2_400_000;
+    expect(await outcome(hi)).to.equal("finalized");
+    while (hi - lo > 100) {
+      const mid = Math.floor((lo + hi) / 2);
+      if ((await outcome(mid)) === "rejected(gas)") lo = mid; else hi = mid;
     }
+    const firstAt = await scan(outcome, hi, hi + 30_000, 100);
+    console.log(`      challenge accepted from gasLimit ${hi}; first gas limit of each outcome above it: ${JSON.stringify(firstAt)}`);
+    expect(firstAt.VOIDED, `VULNERABLE: the verifier ran with less than the stipend at gasLimit ${firstAt.VOIDED}`).to.equal(undefined);
+    expect(firstAt["rejected(gas)"]).to.equal(undefined);
+  });
+
+  it("E4: a claim whose proof makes the verifier revert is still voided, for the stipend's gas", async function () {
+    this.timeout(300000);
+    const { auction, claimArgs } = await honestRouting();
+    await auction.settleOptimistic(MALFORMED_PROOF, ...claimArgs.slice(1));
+    const [, challenger] = await ethers.getSigners();
+    const tx = auction.connect(challenger).challengeSettlement(1, { gasLimit: 3_000_000 });
+    await expect(tx).to.emit(auction, "AuctionSettlementChallenged").withArgs(1, challenger.address, true);
+    const { gasUsed } = await (await tx).wait();
+    console.log(`      gas used by the challenge that voids it: ${gasUsed}`);
+    // The pairing precompile spends all the gas it is given on the malformed
+    // point: the stipend caps that, whatever gas limit the challenger sends.
+    expect(Number(gasUsed)).to.be.lessThan(STIPEND + 200_000);
+    expect(Number((await auction.getAuctionCore(1)).state)).to.equal(BIDDING);
+    expect((await auction.getOptimisticClaim(1)).pending).to.equal(false);
   });
 });

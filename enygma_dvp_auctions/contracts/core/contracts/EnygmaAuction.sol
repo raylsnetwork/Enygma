@@ -609,23 +609,16 @@ contract EnygmaAuction is IEnygmaAuction, AccessControl, ReentrancyGuard {
     ///         within the challenge window. Resolves immediately and deterministically
     ///         — Groth16 verification is a one-shot check. Invalid proof voids the
     ///         claim and reopens bidding; valid proof finalizes settlement.
-    // Minimum gas that must remain before entering the verifyProof call inside
-    // challengeSettlement. Prevents a griefer from supplying exactly enough gas
-    // to reach the try block but not enough for verifyProof to complete: Solidity
-    // try/catch catches OOG the same as an explicit false return, so an OOG would
-    // void a valid optimistic claim and reopen bidding.
-    //
-    // gasleft() is measured at challengeSettlement(), but the actual pairing
-    // check happens two external CALLs deeper: challengeSettlement ->
-    // this.verifyFinalProof (a real CALL, per the BUGFIX comment below) ->
-    // IVerifier.verifyProof. EIP-150's 63/64 rule retains 1/64 of the gas at
-    // the caller on each CALL boundary, so only roughly (63/64)^2 ≈ 96.9% of
-    // gasleft() at this check actually reaches verifyProof. To still
-    // guarantee the same ~600k margin above the ~200k-400k BN254 Groth16
-    // pairing cost AT the pairing call itself (600_000 / (63/64)^2 ≈
-    // 618,865), plus headroom for the two CALL opcodes' own base/calldata
-    // overhead, this is set well above that recalculated floor.
-    uint256 private constant CHALLENGE_VERIFY_GAS = 750_000;
+    // Gas verifyFinalProof() gives the verifier call, exactly. Verifying the
+    // 38-input AuctionFinal proof costs about 712,000 gas from that call (93
+    // cold storage loads for the key, 38 ecMul and 39 ecAdd, a 4-pair
+    // pairing); this is about twice that. A proof that verifies never needs
+    // more, so a verifier call that fails with this much gas failed because
+    // the proof is false or malformed, never for lack of gas.
+    uint256 private constant CHALLENGE_VERIFY_GAS = 1_500_000;
+    // Gas spent between verifyFinalProof()'s gasleft() check and the CALL
+    // (ABI-encoding the proof and the 38 inputs, the cold account access).
+    uint256 private constant VERIFY_CALL_OVERHEAD = 20_000;
 
     // BUGFIX: this used to be an `internal` helper (`_verifyFinalProof`) called
     // directly from challengeSettlement(). That alone wasn't enough — the
@@ -648,10 +641,20 @@ contract EnygmaAuction is IEnygmaAuction, AccessControl, ReentrancyGuard {
         OptimisticClaim storage claim = _claims[auctionId];
         uint256[] memory inputs = new uint256[](38);
         for (uint256 i = 0; i < 38; i++) inputs[i] = claim.statement[i];
+        SnarkProof memory proof = _makeSnarkProof(claim.proof);
 
-        try IVerifier(_verifier).verifyProof(VK_FINAL, _makeSnarkProof(claim.proof), inputs) returns (bool ok) {
+        // A CALL is given at most 63/64 of the gas left (EIP-150). With less than
+        // this, the verifier would run with less than CHALLENGE_VERIFY_GAS and an
+        // out-of-gas would read as "invalid", so the whole call reverts instead.
+        require(
+            gasleft() >= CHALLENGE_VERIFY_GAS + CHALLENGE_VERIFY_GAS / 63 + VERIFY_CALL_OVERHEAD,
+            "EnygmaAuction: insufficient gas for verification"
+        );
+        try IVerifier(_verifier).verifyProof{gas: CHALLENGE_VERIFY_GAS}(VK_FINAL, proof, inputs) returns (bool ok) {
             return ok;
         } catch {
+            // The verifier reverted with CHALLENGE_VERIFY_GAS to spend: the proof
+            // is malformed (a point off the curve, a coordinate out of range).
             return false;
         }
     }
@@ -672,8 +675,9 @@ contract EnygmaAuction is IEnygmaAuction, AccessControl, ReentrancyGuard {
     function challengeSettlement(uint256 auctionId) external nonReentrant returns (bool) {
         if (_auctions[auctionId].state != AuctionState.PENDING_SETTLEMENT) revert NoPendingSettlement();
         if (block.timestamp >= _claims[auctionId].challengeDeadline) revert ChallengeWindowClosed();
-        require(gasleft() >= CHALLENGE_VERIFY_GAS, "EnygmaAuction: insufficient gas for verification");
 
+        // Reverts, and the whole challenge with it, when too little gas is left
+        // to give the verifier CHALLENGE_VERIFY_GAS.
         bool valid = this.verifyFinalProof(auctionId);
 
         if (!valid) {
