@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"enygma_vkslots/keygate"
+	"enygma_vkslots/keygate/keygatetest"
+
 	"enygma_dvp/layout"
 )
 
@@ -30,8 +33,8 @@ func vkJSON(seed, nPublic int) VerificationKeyJSON {
 	return vk
 }
 
-// projectRoot writes a project root for init: two circuits, their VK JSONs,
-// a vk_slots.json pinning both and a config at the circuits' tree depth, but
+// projectRoot writes a project root for init: the three circuits whose keys
+// a ceremony seals, their VK JSONs, a vk_slots.json pinning them and a config at the circuits' tree depth, but
 // no contract artifacts, so init fails loading the EnygmaDvp ABI once its
 // checks pass. edit changes the manifest before it is written.
 func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
@@ -57,7 +60,7 @@ func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 	circuits := []struct {
 		name          string
 		seed, nPublic int
-	}{{"Payment", 1, 8}, {"DvPInitiator", 2, 8}}
+	}{{"Payment", 1, 8}, {"DvPInitiator", 2, 8}, {"DvPDestination", 3, 6}}
 	var cfgCircuits []map[string]any
 	var slots []map[string]any
 	for i, c := range circuits {
@@ -165,4 +168,124 @@ func withTreeDepth(t *testing.T, root *string, name string, depth int) {
 	saved := *root
 	*root = dir
 	t.Cleanup(func() { *root = saved })
+}
+
+// offLocalChain gives the project root at initProjectRoot the EnygmaDvp ABI
+// init loads (an empty one: no test here gets to a call) and points its
+// config at a node on 127.0.0.1 that answers chain id 1: not a local
+// development chain.
+func offLocalChain(t *testing.T) *keygatetest.Node {
+	t.Helper()
+	abiPath := filepath.Join(initProjectRoot, "artifacts", "contracts", "core", "contracts", "EnygmaDvp.sol", "EnygmaDvp.json")
+	if err := os.MkdirAll(filepath.Dir(abiPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abiPath, []byte(`{"abi": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	node := keygatetest.NewNode(t, 1)
+	editJSON(t, filepath.Join(initProjectRoot, "enygmadvp.config.json"), func(config map[string]any) {
+		network := config["network"].(map[string]any)
+		network["host"], network["port"] = node.Host, node.Port
+	})
+	return node
+}
+
+// editJSON rewrites the JSON object at path with edit.
+func editJSON(t *testing.T, path string, edit func(map[string]any)) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	edit(v)
+	if data, err = json.Marshal(v); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Off a local chain, init runs the production key check before it sends
+// anything: without the ceremony settings it stops there, and with them
+// ceremony verify-keys refuses the development keys.
+func TestInitOffALocalChainRunsTheProductionKeyCheckFirst(t *testing.T) {
+	initProjectRoot = projectRoot(t, func([]map[string]any) {})
+	node := offLocalChain(t)
+	keygatetest.NoSettings(t)
+	if err := initializeDvp(); err == nil || !strings.Contains(err.Error(), "set CEREMONY_SRS") {
+		t.Fatalf("initializeDvp without the settings = %v, want it to ask for CEREMONY_SRS", err)
+	}
+	keygatetest.Settings(t)
+	if err := initializeDvp(); err == nil || !strings.Contains(err.Error(), keygatetest.KeyRootRefusal) {
+		t.Fatalf("initializeDvp with the settings = %v, want verify-keys to refuse with %q", err, keygatetest.KeyRootRefusal)
+	}
+	if node.Sent() {
+		t.Fatalf("init sent a transaction before the check passed: %v", node.Methods())
+	}
+}
+
+// verifiedKeys makes the production key check pass, exporting each
+// projectRoot circuit's key made from seed+offset into the check's directory.
+func verifiedKeys(t *testing.T, offset int) {
+	t.Helper()
+	saved := keygate.Run
+	keygate.Run = func(_ string, args ...string) error {
+		if len(args) != 3 || args[0] != "enygma_dvp" || args[1] != "export_vk_init" {
+			return fmt.Errorf("the check run with %v", args)
+		}
+		for _, c := range []struct {
+			name          string
+			seed, nPublic int
+		}{{"Payment", 1, 8}, {"DvPInitiator", 2, 8}, {"DvPDestination", 3, 6}} {
+			data, err := json.Marshal(vkJSON(c.seed+offset, c.nPublic))
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(args[2], c.name+".json"), data, 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { keygate.Run = saved })
+}
+
+// Off a local chain, init registers the keys the check exported, not build/'s,
+// and only under a manifest that pins each sealed key's hash and carries no
+// development mark.
+func TestInitOffALocalChainRegistersOnlyTheVerifiedKeys(t *testing.T) {
+	for name, tc := range map[string]struct {
+		offset int
+		edit   func(map[string]any)
+		want   string
+	}{
+		"other keys":  {3, func(map[string]any) {}, "slot 0 (Payment): the manifest pins vk hash"},
+		"development": {0, func(m map[string]any) { m["development"] = true }, `"development": true`},
+		"no vkHash": {0, func(m map[string]any) {
+			delete(m["slots"].([]any)[2].(map[string]any), "vkHash")
+		}, "slot 2 (DvPDestination): the manifest pins no vk hash"},
+		// Past its checks, init goes on to its next step, which the
+		// project root has no artifact for.
+		"pinned": {0, func(map[string]any) {}, "failed to load Verifier ABI"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initProjectRoot = projectRoot(t, func([]map[string]any) {})
+			editJSON(t, filepath.Join(initProjectRoot, "vk_slots.json"), tc.edit)
+			node := offLocalChain(t)
+			verifiedKeys(t, tc.offset)
+			err := initializeDvp()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("initializeDvp = %v, want an error containing %q", err, tc.want)
+			}
+			if node.Sent() {
+				t.Fatalf("init sent a transaction: %v", node.Methods())
+			}
+		})
+	}
 }

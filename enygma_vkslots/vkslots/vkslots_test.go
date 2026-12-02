@@ -138,6 +138,58 @@ func TestLoadRefusesAManifestItCannotReadWhole(t *testing.T) {
 	}
 }
 
+func TestLoadReadsTheDevelopmentMark(t *testing.T) {
+	m, err := Load(writeFile(t, `{"development": true, "slots": [{"slot": 0, "circuit": "Payment"}]}`))
+	if err != nil || !m.Development {
+		t.Fatalf("Load = %+v, %v, want the development mark read", m, err)
+	}
+}
+
+// A manifest for a deployment off a local chain pins every sealed key's hash
+// and carries no development mark; the slots of other circuits (a DvP
+// placeholder) need none.
+func TestRequireProductionRefusesDevelopmentPinsAndUnpinnedSealedSlots(t *testing.T) {
+	pinned := func() Manifest {
+		return Manifest{Slots: []Slot{
+			{Slot: 0, Circuit: "Payment", VKHash: "0xab"},
+			{Slot: 1, Circuit: "OwnershipErc721"},
+			{Slot: 2, Circuit: "DvPInitiator", VKHash: "0xcd"},
+		}}
+	}
+	sealed := []string{"Payment", "DvPInitiator"}
+	if err := pinned().RequireProduction(sealed); err != nil {
+		t.Fatalf("RequireProduction = %v on a manifest pinning both sealed keys", err)
+	}
+	for name, tc := range map[string]struct {
+		edit func(*Manifest)
+		want string
+	}{
+		"development": {func(m *Manifest) { m.Development = true }, `"development": true`},
+		"no hash":     {func(m *Manifest) { m.Slots[2].VKHash = "" }, "slot 2 (DvPInitiator): the manifest pins no vk hash"},
+		"no slot":     {func(m *Manifest) { m.Slots[2].Circuit = "DvPDestination" }, "no slot for DvPInitiator"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := pinned()
+			tc.edit(&m)
+			if err := m.RequireProduction(sealed); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("RequireProduction = %v, want a refusal containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckProductionFileChecksTheKeysToo(t *testing.T) {
+	key := testKey(1, 4)
+	path := writeFile(t, `{"slots": [{"slot": 0, "circuit": "Payment", "vkHash": "`+key.Hash()+`"}]}`)
+	if err := CheckProductionFile(path, []NamedKey{{Circuit: "Payment", Key: key}}, []string{"Payment"}); err != nil {
+		t.Fatalf("CheckProductionFile = %v on the pinned key", err)
+	}
+	err := CheckProductionFile(path, []NamedKey{{Circuit: "Payment", Key: testKey(2, 4)}}, []string{"Payment"})
+	if err == nil || !strings.Contains(err.Error(), "the manifest pins vk hash") {
+		t.Fatalf("CheckProductionFile = %v, want the other key refused", err)
+	}
+}
+
 func writeFile(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "vk_slots.json")

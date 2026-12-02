@@ -16,6 +16,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+
+	"enygma_vkslots/keygate"
 )
 
 // ContractArtifact represents the structure of a Hardhat artifact JSON file.
@@ -51,7 +53,11 @@ type DeploymentReceipts map[string]ReceiptData
 
 var projectRoot string
 
+// repoRoot is the repository, the parent of the project root init() finds.
+var repoRoot string
+
 func init() {
+	defer func() { repoRoot = filepath.Dir(projectRoot) }()
 	cwd, err := os.Getwd()
 	if err != nil {
 		log.Fatal("Failed to get working directory:", err)
@@ -90,6 +96,13 @@ func deploy() error {
 		return fmt.Errorf("failed to connect to Ethereum client: %w", err)
 	}
 	defer client.Close()
+
+	// Off a local development chain, deploy nothing until the production key
+	// check has verified enygma_retail_payments's keys against the approved ceremony seals.
+	if err := keygate.Require(repoRoot, "enygma_retail_payments", config.Network.Host,
+		func() (*big.Int, error) { return client.ChainID(context.Background()) }); err != nil {
+		return err
+	}
 
 	chainID, ok := new(big.Int).SetString(config.Network.ChainID, 10)
 	if !ok {

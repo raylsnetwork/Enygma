@@ -226,7 +226,11 @@ could forge proofs. Production keys come from the multi-party ceremony instead:
 `go run ./cmd/export_r1cs -out <dir>` (from `gnark_circuits/`) writes every circuit the
 server proves as `<Name>.r1cs`, with `keys.json`, the paths the server loads their keys from.
 That is the input of [`enygma_ceremony`](../enygma_ceremony), which seals the keys at those
-paths.
+paths. Off a local development chain, `cmd/deploy` and `cmd/init` refuse to send anything
+until `scripts/verify_production_keys.sh` has checked the installed keys against the approved
+seals (`CEREMONY_SRS`, `CEREMONY_PHASE1_SEAL_SHA256`, `CEREMONY_PHASE2_SEAL_SHA256`), and init
+registers only that check's export, under a `vk_slots.json` that pins the sealed keys' hashes
+without `"development": true` (the committed one pins the development keys and carries it).
 
 ## Statement Layouts
 

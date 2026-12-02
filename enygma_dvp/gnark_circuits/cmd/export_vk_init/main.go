@@ -3,7 +3,7 @@
 //
 // Usage (run from gnark_circuits/ directory):
 //
-//	go run ./cmd/export_vk_init/ [-placeholder] [-config ../enygmadvp.config.json] <build_dir>
+//	go run ./cmd/export_vk_init/ [-placeholder] [-sealed-only] [-config ../enygmadvp.config.json] <build_dir>
 //
 // Example:
 //
@@ -17,6 +17,11 @@
 // given: then it gets an unprovable placeholder VK (see placeholderVK), which
 // keeps the slot numbering and verifies no proof. make dvp-stack passes it for
 // a local chain; slots 1-22 are never exercised by the integration tests.
+//
+// -sealed-only exports only the keys a setup ceremony seals (sealedCircuits)
+// and gives every other circuit the placeholder, whatever key file or earlier
+// JSON there is. scripts/verify_production_keys.sh runs it, once it has
+// verified those keys, for an init off a local chain.
 //
 // A Payment-family circuit (Payment, VK slot 0, which Erc20CoinVault reads as
 // its payment circuit) is the exception: before it writes anything, it
@@ -125,6 +130,26 @@ var retiredCircuits = map[string]bool{
 	"BatchErc1155":                           true,
 	"JoinSplitErc1155WithAuditor":            true,
 	"OwnershipErc1155NonFungibleWithAuditor": true,
+}
+
+// sealedCircuits are the circuits in the config whose keys a setup ceremony
+// seals: DvP's own (enygma_dvp's ceremony) and the Payment family
+// (enygma_retail_payments'). The other circuits' keys are legacy keys with no
+// circuit source, or none at all.
+var sealedCircuits = append([]string{"DvPInitiator", "DvPDestination"}, retailkeys.PaymentFamily...)
+
+// onlySealed returns retired, plus every circuit of circuits not in sealed.
+func onlySealed(circuits, sealed []string, retired map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for name, r := range retired {
+		out[name] = r
+	}
+	for _, name := range circuits {
+		if !slices.Contains(sealed, name) {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 func g1Fields(x, y *big.Int) []string {
@@ -361,10 +386,11 @@ func run(circuits []string, mapping map[string]string, retired map[string]bool, 
 
 func main() {
 	placeholder := flag.Bool("placeholder", false, "give a circuit with no key file an unprovable placeholder VK")
+	sealedOnly := flag.Bool("sealed-only", false, "export only the keys a setup ceremony seals; every other circuit gets the unprovable placeholder")
 	configPath := flag.String("config", "../enygmadvp.config.json", "enygmadvp.config.json, whose circuits init registers")
 	flag.Parse()
 	if flag.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: export_vk_init [-placeholder] [-config <path>] <build_dir>")
+		fmt.Fprintln(os.Stderr, "Usage: export_vk_init [-placeholder] [-sealed-only] [-config <path>] <build_dir>")
 		os.Exit(1)
 	}
 	buildDir := flag.Arg(0)
@@ -373,7 +399,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("read config: %v", err)
 	}
-	out, err := run(circuits, circuitMapping, retiredCircuits, retailkeys.KeysDir, retailkeys.Dir, buildDir, *placeholder)
+	retired := retiredCircuits
+	if *sealedOnly {
+		retired = onlySealed(circuits, sealedCircuits, retiredCircuits)
+	}
+	out, err := run(circuits, circuitMapping, retired, retailkeys.KeysDir, retailkeys.Dir, buildDir, *placeholder)
 	for _, name := range out.Exported {
 		fmt.Printf("  exported %s\n", name)
 	}

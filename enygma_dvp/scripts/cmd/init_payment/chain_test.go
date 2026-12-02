@@ -342,11 +342,7 @@ func (d *testDeployment) checkInitialized(t *testing.T, relayerFee, usdrFee int6
 		}
 	}
 	// The keys, in their slots: the two projectRoot's manifest pins.
-	vkeys, err := getPaymentVerificationKeys([]struct {
-		ID       int      `json:"id"`
-		Filename string   `json:"filename"`
-		Tags     []string `json:"tags"`
-	}{{Filename: "Payment"}, {Filename: "PaymentFee"}})
+	vkeys, err := getPaymentVerificationKeys(filepath.Join(initPaymentProjectRoot, "build"), paymentCircuits{{Filename: "Payment"}, {Filename: "PaymentFee"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,11 +553,7 @@ func TestInitRefusesADeploymentItCannotFinish(t *testing.T) {
 		want  func(d *testDeployment) string
 	}{
 		"a Verifier frozen with fewer keys": {func(t *testing.T, d *testDeployment) {
-			vkeys, err := getPaymentVerificationKeys([]struct {
-				ID       int      `json:"id"`
-				Filename string   `json:"filename"`
-				Tags     []string `json:"tags"`
-			}{{Filename: "Payment"}})
+			vkeys, err := getPaymentVerificationKeys(filepath.Join(initPaymentProjectRoot, "build"), paymentCircuits{{Filename: "Payment"}})
 			if err != nil {
 				t.Fatal(err)
 			}

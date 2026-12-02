@@ -196,6 +196,23 @@ func TestExportAll_RetiredCircuitAlwaysGetsThePlaceholder(t *testing.T) {
 	}
 }
 
+// With -sealed-only, a circuit no ceremony seals gets the placeholder even
+// when its key file is there (A), and a sealed circuit is exported from its
+// key file (D) or, with no key file, refused (B): never a placeholder.
+func TestOnlySealed_ExportsOnlyTheSealedKeys(t *testing.T) {
+	circuits, mapping, build := scenario(t)
+	circuits = append(circuits, "D", "R")
+	mapping["D"] = keyFile(t, t.TempDir(), "DVK.key")
+	retired := onlySealed(circuits, []string{"B", "D"}, map[string]bool{"R": true})
+	out, err := exportAll(circuits, mapping, retired, build, false)
+	if err == nil || !strings.Contains(err.Error(), "for B") {
+		t.Fatalf("exportAll = %v, want sealed B, which has no key file, refused", err)
+	}
+	if !slices.Equal(out.Exported, []string{"D"}) || !slices.Equal(out.Placeheld, []string{"A", "C", "R"}) || len(out.Kept) != 0 {
+		t.Fatalf("exported %v, placeholders %v, kept %v; want [D], [A C R], none", out.Exported, out.Placeheld, out.Kept)
+	}
+}
+
 // retailPayment writes the Payment circuit's verifying key (a real one) and a
 // stand-in proving key to a fresh dir, as enygma_retail_payments' key dir
 // holds them, and copies both to another, as make dvp-keygen does; it returns

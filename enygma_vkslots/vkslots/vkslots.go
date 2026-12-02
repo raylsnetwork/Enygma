@@ -43,10 +43,33 @@ type Slot struct {
 }
 
 // Manifest lists a deployment's slots in registration order. About is
-// free text for the reader of the file.
+// free text for the reader of the file. Development marks a manifest whose
+// pins are development keys' (single-party make *-keygen output), which
+// RequireProduction refuses.
 type Manifest struct {
-	About []string `json:"about,omitempty"`
-	Slots []Slot   `json:"slots"`
+	About       []string `json:"about,omitempty"`
+	Development bool     `json:"development,omitempty"`
+	Slots       []Slot   `json:"slots"`
+}
+
+// RequireProduction returns an error unless the manifest can pin the keys
+// of a deployment to a chain that is not a local development chain: it is
+// not marked Development, and the slot of each of sealed, the circuits
+// whose keys a setup ceremony seals, pins a vkHash.
+func (m Manifest) RequireProduction(sealed []string) error {
+	if m.Development {
+		return fmt.Errorf("the manifest pins development keys (\"development\": true); pin the sealed keys' hashes and drop that mark for a deployment off a local chain")
+	}
+	for _, circuit := range sealed {
+		i := slices.IndexFunc(m.Slots, func(s Slot) bool { return s.Circuit == circuit })
+		if i < 0 {
+			return fmt.Errorf("the manifest has no slot for %s, whose key a ceremony seals", circuit)
+		}
+		if m.Slots[i].VKHash == "" {
+			return fmt.Errorf("slot %d (%s): the manifest pins no vk hash, which a deployment off a local chain needs for a key a ceremony seals", i, circuit)
+		}
+	}
+	return nil
 }
 
 // Check returns an error naming the first slot whose key does not match the
@@ -156,7 +179,7 @@ func exactKeys(data []byte) error {
 		}
 		return nil
 	}
-	if err := allowed(raw.Top, "about", "slots"); err != nil {
+	if err := allowed(raw.Top, "about", "development", "slots"); err != nil {
 		return err
 	}
 	for _, slot := range raw.Slots {
@@ -274,6 +297,23 @@ func CheckFile(path string, keys []NamedKey) error {
 	m, err := Load(path)
 	if err != nil {
 		return err
+	}
+	if err := m.Check(keys); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// CheckProductionFile is CheckFile for a deployment to a chain that is not a
+// local development chain: the manifest must also pass RequireProduction
+// for sealed.
+func CheckProductionFile(path string, keys []NamedKey, sealed []string) error {
+	m, err := Load(path)
+	if err != nil {
+		return err
+	}
+	if err := m.RequireProduction(sealed); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	if err := m.Check(keys); err != nil {
 		return fmt.Errorf("%s: %w", path, err)

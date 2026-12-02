@@ -1,10 +1,12 @@
 {
   "about": [
     "Which circuit's verifying key each slot of the main deployment's Verifier holds. The vaults, EnygmaDvp and EnygmaAuction name circuits by slot number (VK_ID_*), and the Verifier numbers keys in registration order, so scripts/cmd/init refuses keys that differ from this list and reads every slot back after registering.",
-    "nPublic is the key's number of public inputs, pinned for Payment (enygma_retail_payments' key, which make dvp-keygen copies), for the circuits keygen makes (DvPInitiator, DvPDestination) and for the retired legacy ERC1155 slots, which always hold export_vk_init's one-input placeholder. The other slots hold a legacy key if there is one on the machine and the placeholder otherwise, so only their circuit is pinned. There is no vkHash: keygen's keys are not checked in, and every make dvp-keygen makes new ones; the Payment key is retail's, byte for byte (export_vk_init refuses any other), whose hash enygma_retail_payments/vk_slots.json pins."
+    "nPublic is the key's number of public inputs, pinned for Payment (enygma_retail_payments' key, which make dvp-keygen copies), for the circuits keygen makes (DvPInitiator, DvPDestination) and for the retired legacy ERC1155 slots, which always hold export_vk_init's one-input placeholder. The other slots hold a legacy key if there is one on the machine and the placeholder otherwise, so only their circuit is pinned. vkHash is pinned for Payment only: it is retail's committed key, byte for byte (export_vk_init refuses any other), so its vkHash is the one enygma_retail_payments/vk_slots.json pins (scripts/cmd/init_payment's TestManifestsPinRetailsKeys checks it); keygen's keys are not checked in, and every make dvp-keygen makes new ones.",
+    "development: the pins are the development keys' (single-party make *-keygen). Off a local development chain init refuses this manifest: it registers only the keys the setup ceremonies' seals verify (scripts/verify_production_keys.sh, whose export_vk_init -sealed-only gives every other slot the unprovable placeholder), and needs a vkHash for each of Payment, DvPInitiator and DvPDestination, with this mark dropped."
   ],
+  "development": true,
   "slots": [
-    {"slot": 0, "circuit": "Payment", "nPublic": 8},
+    {"slot": 0, "circuit": "Payment", "nPublic": 8, "vkHash": "0xe41d6ed8f56443961b5e358c00e3789a0936a4c4c78588146635098cb6e35290"},
     {"slot": 1, "circuit": "OwnershipErc721"},
     {"slot": 2, "circuit": "OwnershipErc1155NonFungible", "nPublic": 1},
     {"slot": 3, "circuit": "OwnershipErc1155Fungible", "nPublic": 1},
