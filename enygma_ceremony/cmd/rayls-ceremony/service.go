@@ -167,7 +167,7 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 // can say to one participant alone, and so does any check that asks the
 // coordinator.
 func checkAdvice(mine [32]byte, kind ceremony.Kind, key ed25519.PublicKey) string {
-	phase2 := " -ceremony <the announced protocol> -srs <the SRS> -srs-sha256 <its announced sha256> -r1cs <the circuits>"
+	phase2 := " -ceremony <the announced name> -srs <the SRS> -srs-sha256 <its announced sha256> -r1cs <the circuits>"
 	also, note := "", ""
 	switch kind {
 	case ceremony.KindPhase2:
@@ -220,7 +220,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	maxBytes := fs.Int64("max-bytes", transcript.DefaultMaxBytes, "-url, -static: the most to download in all")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "-url, -static: the most to download as one state, in bytes")
 	size := fs.Uint64("size", 0, "a Phase 1: the domain size announced; anything else is refused")
-	name := fs.String("ceremony", "", "a Phase 2: the protocol announced, e.g. enygma_retail_payments; anything else is refused")
+	name := fs.String("ceremony", "", "a Phase 2: its name as announced, enygma for every protocol's circuits (ADR 0011); anything else is refused")
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	keyIn, unsigned := verificationKey(fs, srsIn.rehearsal)
@@ -992,8 +992,9 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("%w: -srs goes with -r1cs", errUsage)
 		}
 		var (
-			p2     *transcript.Phase2Start
-			origin ceremony.Origin
+			p2        *transcript.Phase2Start
+			origin    ceremony.Origin
+			protocols []string
 		)
 		if srsIn.given() {
 			circuits, err := circuitsIn(w)
@@ -1004,7 +1005,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if err != nil {
 				return err
 			}
-			p2, origin = &transcript.Phase2Start{SRS: srs, Circuits: circuits}, info.Origin
+			p2, origin, protocols = &transcript.Phase2Start{SRS: srs, Circuits: circuits}, info.Origin, protocolsOf(circuits)
 		}
 		switch err := transcript.CheckStart(*dir, p2, w); {
 		case errors.Is(err, transcript.ErrStartNotChecked) && !*srsIn.rehearsal:
@@ -1035,7 +1036,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
 			Turn: turnGiven(fs, *turn), TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
-			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Origin: origin, Log: logger,
+			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Origin: origin, Protocols: protocols, Log: logger,
 			SignKey: signKey,
 		})
 		if err != nil {

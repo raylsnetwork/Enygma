@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,13 +23,18 @@ import (
 
 // Circuit is one circuit of a Phase 2 ceremony.
 type Circuit struct {
-	// Name names the circuit in the ceremony's states.
+	// Name names the circuit in the ceremony's states: <Protocol>.<its name>
+	// in a Phase 2 of several protocols.
 	Name string
+	// Protocol is the protocol it is of, in a Phase 2 of several protocols
+	// (ADR 0011); "" in one of a protocol's circuits alone.
+	Protocol string
 	// R1CS is the path of its compiled constraint system, as gnark's WriteTo writes it.
 	R1CS string
 	// PK and VK are where its proving and verifying keys are sealed, relative
 	// to the keys directory: <Name>PK.key and <Name>VK.key unless the
-	// circuits' directory has a key manifest (CircuitsIn).
+	// circuits' directory has a key manifest (CircuitsIn), and in a Phase 2
+	// of several protocols inside <Protocol>/.
 	PK, VK string
 }
 
@@ -39,15 +45,122 @@ type Circuit struct {
 // so the sealed keys directory has the server's own layout.
 const ManifestFile = "keys.json"
 
-// CircuitsIn lists dir's <Name>.r1cs files as circuits, sorted by name,
-// with their key paths from dir's key manifest when it has one. The
-// manifest must name exactly the circuits there, each at paths of its own.
-// dir is a directory's path, never a pattern: a name holding '[' or '*'
-// lists that directory (audit I10).
+// CircuitsIn lists the circuits of dir, sorted by name: a protocol's, as
+// its export_r1cs writes them (protocolCircuits), or, when dir holds no
+// .r1cs file, every protocol's of a Phase 2 of several (ADR 0011), each in
+// a directory of dir named for the protocol. Those are <protocol>.<name>,
+// their keys sealed inside <protocol>/, and no constraint system may be
+// two protocols' circuit. dir is a directory's path, never a pattern: a
+// name holding '[' or '*' lists that directory (audit I10).
 func CircuitsIn(dir string) ([]Circuit, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(entries, isR1CS) {
+		return protocolCircuits(dir, entries)
+	}
+	var circuits []Circuit
+	for _, e := range entries {
+		protocol, sub := e.Name(), filepath.Join(dir, e.Name())
+		// A directory, or a link to one: a protocol, which no file name
+		// leaves out.
+		if fi, err := os.Stat(sub); err != nil && e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%q: a link to nothing, a protocol's directory perhaps left out: %w", sub, err)
+		} else if err != nil {
+			return nil, err
+		} else if !fi.IsDir() {
+			continue
+		}
+		// No '.': a circuit's name, <protocol>.<name>, then says which
+		// protocol it is of, and no two circuits share one.
+		if checkName("protocol", protocol) != nil || strings.Contains(protocol, ".") {
+			return nil, fmt.Errorf("%q: a protocol's directory is named for it, letters, digits, '_' and '-', starting with a letter or digit, at most %d bytes", sub, maxName)
+		}
+		inner, err := os.ReadDir(sub)
+		if err != nil {
+			return nil, err
+		}
+		own, err := protocolCircuits(sub, inner)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range own {
+			c.Protocol, c.Name = protocol, protocol+"."+c.Name
+			if err := checkName("circuit", c.Name); err != nil {
+				return nil, fmt.Errorf("%q: %w", c.R1CS, err)
+			}
+			// In slash form on every system, as the record keeps them.
+			c.PK, c.VK = path.Join(protocol, filepath.ToSlash(c.PK)), path.Join(protocol, filepath.ToSlash(c.VK))
+			circuits = append(circuits, c)
+		}
+	}
+	if len(circuits) == 0 {
+		return nil, fmt.Errorf("no .r1cs files in %s, nor a protocol's directory of them", dir)
+	}
+	slices.SortFunc(circuits, func(a, b Circuit) int { return strings.Compare(a.Name, b.Name) })
+	// A circuit two protocols export would be sealed twice, with keys of
+	// its own each time: one protocol's export takes in another's circuit
+	// (DvP's leaves out retail's, whose keys it loads).
+	seen := map[[32]byte]Circuit{}
+	for _, c := range circuits {
+		h, err := hashFile(c.R1CS)
+		if err != nil {
+			return nil, err
+		}
+		if other, ok := seen[h]; ok && other.Protocol != c.Protocol {
+			return nil, fmt.Errorf("%s and %s are the same constraint system (sha256 %x): a circuit is one protocol's, whose export alone gives it", other.R1CS, c.R1CS, h)
+		}
+		seen[h] = c
+	}
+	return circuits, nil
+}
+
+func isR1CS(e os.DirEntry) bool { return !e.IsDir() && strings.HasSuffix(e.Name(), ".r1cs") }
+
+// hashFile is the sha256 of the file at path.
+func hashFile(path string) ([32]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return [32]byte{}, err
+	}
+	return [32]byte(h.Sum(nil)), nil
+}
+
+// protocolCircuits lists the <Name>.r1cs files among dir's entries as
+// circuits, sorted by name, with their key paths from dir's key manifest
+// when it has one. The manifest must name exactly the circuits there, each
+// at paths of its own. A directory there holding circuits too, or a link
+// to one, is refused: a protocol's, or more of this one's, that the
+// listing would leave out. A link to a missing target is passed over, as
+// any other entry not a circuit, but for one named as a circuit or the key
+// manifest, which is refused, as one among protocols' directories is: a
+// circuit, the server's key layout or a protocol perhaps left out.
+func protocolCircuits(dir string, entries []os.DirEntry) ([]Circuit, error) {
+	for _, e := range entries {
+		sub := filepath.Join(dir, e.Name())
+		fi, err := os.Stat(sub)
+		if errors.Is(err, os.ErrNotExist) && e.Type()&os.ModeSymlink != 0 && !strings.HasSuffix(e.Name(), ".r1cs") && e.Name() != ManifestFile {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !fi.IsDir() {
+			continue
+		}
+		inner, err := os.ReadDir(sub)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(inner, isR1CS) {
+			return nil, fmt.Errorf("%s holds circuits, and so does %s in it: give a protocol's directory, or a directory of protocols' alone", dir, sub)
+		}
 	}
 	var circuits []Circuit
 	for _, e := range entries {
@@ -104,7 +217,7 @@ func CircuitsIn(dir string) ([]Circuit, error) {
 
 // phase2State is Phase 2 after index contributions, for every circuit of one ceremony.
 type phase2State struct {
-	ceremony string   // the protocol whose circuits these are, e.g. enygma_retail_payments
+	ceremony string   // the Phase 2's name: enygma for every protocol's circuits (ADR 0011), or one protocol's, e.g. enygma_retail_payments
 	srs      [32]byte // sha256 of the SRS file Phase 2 started from
 	index    uint32
 	circuits []phase2Circuit
@@ -112,7 +225,7 @@ type phase2State struct {
 
 // phase2Circuit is one circuit's part of a Phase 2 state.
 type phase2Circuit struct {
-	name string   // its keys are written as <name>PK.key and <name>VK.key
+	name string   // the circuit's name: <protocol>.<Name> in a Phase 2 of several protocols
 	r1cs [32]byte // sha256 of its compiled constraint system file
 	mpc  mpcsetup.Phase2
 }

@@ -18,9 +18,11 @@ each program's sha256, which participants compare before running (below).
 - **Phase 1** (the powers of τ) is not run here: the SRS is imported from Hermez's public powers of
   tau, 54 contributions and a beacon ([ADR 0010](../docs/adr/0010-the-srs-is-imported-from-hermezs-powers-of-tau.md)),
   and serves every circuit of every protocol up to 2^18 constraints.
-- **Phase 2** runs once per protocol, for all of that protocol's circuits at once, from that SRS.
-  "One contributor in each phase" means one of Hermez's contributors and one in the protocol's
-  Phase 2: a Phase 2 started from any other SRS is only as sound as whoever made it, however many
+- **Phase 2** runs once for retail and institutional payments, all their circuits at once, from
+  that SRS ([ADR 0011](../docs/adr/0011-one-phase-2-for-the-protocols-shipping-together.md)): one
+  contribution counts for both protocols' keys. DvP and DvP Auctions, which ship later, get a
+  Phase 2 of their own then, from the same SRS. "One contributor in each phase" means one of Hermez's contributors and
+  one in the Phase 2: a Phase 2 started from any other SRS is only as sound as whoever made it, however many
   contribute to it. So every Phase 2 command takes the SRS's announced sha256 (`-srs-sha256`), and
   the SRS says what it was imported from.
 
@@ -705,19 +707,23 @@ A rehearsal can still run a Phase 1 and seal it. A Phase 2 takes the SRS it seal
    SRS, including one made from secrets someone kept; the independent reseal is what makes the
    announced sha256 Phase 1's seal.
 
-### 4. Phase 2, once per protocol
+### 4. Phase 2, once for the protocols shipping together
 
-1. Freeze the protocol's circuits at a commit, and export them there: `go run ./cmd/export_r1cs
-   -out <r1cs dir>`, from the protocol's gnark module (`enygma_retail_payments/gnark_circuits`,
-   `enygma_dvp/gnark_circuits`, `enygma_payments/gnark-server` or
-   `enygma_dvp_auctions/gnark_circuits`).
+1. Freeze the circuits at a commit, and export each protocol's there, into its own directory of
+   `<r1cs dir>`, named for the protocol: `go run ./cmd/export_r1cs -out <r1cs dir>/<protocol>`,
+   from its gnark module: `enygma_retail_payments/gnark_circuits` and `enygma_payments/gnark-server`
+   for `enygma`, the Phase 2 of retail and institutional payments (later, `enygma_dvp/gnark_circuits`
+   and `enygma_dvp_auctions/gnark_circuits` for theirs).
    - It writes `<Name>.r1cs` for each circuit the protocol's gnark server proves, and `keys.json`,
      the paths that server loads each circuit's keys from.
    - Compiling is deterministic, so anyone re-exporting at that commit gets the same files.
-   - The circuits are exactly those `keys.json` names: every `.r1cs` file in the directory must be
-     one of them. Without a `keys.json`, name them with `-circuits A,B,…`. Every command that takes
-     `-r1cs` prints each circuit with its sha256.
-2. Start the phase from the SRS announced: `rayls-ceremony phase2-new -ceremony <protocol> -srs
+   - The circuits are `<protocol>.<Name>`, exactly those the `keys.json` files name: every `.r1cs`
+     file in a protocol's directory must be one of them. Without a `keys.json`, name them with
+     `-circuits enygma_payments.Burn,…`. A constraint system two protocols export is refused,
+     and so is a `.r1cs` file beside the protocols' directories. Every command that takes `-r1cs`
+     prints each circuit with its sha256. (One protocol's directory alone is still taken, for a
+     rehearsal of its circuits.)
+2. Start the phase from the SRS announced: `rayls-ceremony phase2-new -ceremony enygma -srs
    ceremony.srs -srs-sha256 <its announced sha256> -r1cs <r1cs dir> -out p2/state-0`. It refuses
    any other file, and any SRS but Hermez's import unless `-rehearsal` says otherwise. It prints
    what the SRS was imported from, and the start's sha256: announce it, with the SRS's and each
@@ -731,15 +737,17 @@ A rehearsal can still run a Phase 1 and seal it. A Phase 2 takes the SRS it seal
 4. Seal it, with the head announced at the close:
 
    ```bash
-   rayls-ceremony phase2-seal -ceremony <protocol> -srs ceremony.srs -srs-sha256 <its announced sha256> \
+   rayls-ceremony phase2-seal -ceremony enygma -srs ceremony.srs -srs-sha256 <its announced sha256> \
        -r1cs <r1cs dir> -transcript p2 -head <head> -include <lined-up receipts> \
        -key <the announced public key> -drand <R> -close-at <the close> -keys <a new keys dir>
    ```
 
-   - It writes each key at its `keys.json` path, so `<keys dir>` has the server's own layout
-     (`scripts/keys/PaymentPK.key`, `keys/zkdvp/WithdrawPk6.key`, `scripts/keys/AuctionBatch.pk`,
-     …), and `ceremony-seal.json`: the head, the round, the SRS's sha256 and the Phase 1 it says it
-     was sealed from (`phase1`), and each circuit's and key's sha256.
+   - It writes each protocol's keys in `<keys dir>/<protocol>/`, each at its `keys.json` path, so
+     that folder has the protocol's server's own layout (`scripts/keys/PaymentPK.key`,
+     `keys/zkdvp/WithdrawPk6.key`, …), and `ceremony-seal.json`, at
+     the root and in each protocol's folder: the head, the round, the SRS's sha256 and the powers of
+     tau it says it was imported from (`import`), and each circuit's protocol and its constraint
+     system's and keys' sha256.
    - The keys appear all together or not at all, with their record: they are written into a new
      directory beside `-keys`, which must not exist, and it is renamed to it once whole. Use an
      output parent writable only by the operator, especially on BSD where publication relies
@@ -762,7 +770,8 @@ A rehearsal can still run a Phase 1 and seal it. A Phase 2 takes the SRS it seal
      with `verify-keys`, then switch the service to it, never file by file over the keys in use.
      A caller using the library function `ceremony.SealPhase2` must provide a private output
      directory and publish the completed keys and record together. The function writes individual keys.
-   - Copy it over the gnark module's directory.
+   - Copy each protocol's folder, its keys and record, over that protocol's gnark module's
+     directory.
 5. Stamp the keys and re-export what is built from them, as the protocol's keygen target does.
    For example, retail's README, "Regenerating Proving/Verifying Keys", covers `keys.src`, the VK
    exports and the verifier contracts.
@@ -896,19 +905,21 @@ Anyone can check a ceremony without trusting the coordinator:
    circuit export.
 
    ```bash
-   rayls-ceremony verify-keys -ceremony "$PROTOCOL" -srs "$SRS" \
+   rayls-ceremony verify-keys -ceremony enygma -protocol "$PROTOCOL" -srs "$SRS" \
        -r1cs "$R1CS_DIR" -keys "$INSTALLED_KEY_ROOT" \
        -srs-record-sha256 "$APPROVED_SRS_RECORD_SHA256" \
        -phase2-seal-sha256 "$APPROVED_PHASE2_SEAL_SHA256"
    ```
 
-   Run it first with `-keys` the sealed directory, which holds `ceremony-seal.json` at its root,
-   before anything is deployed from it, and again with the installed key root, as above. Keep
+   `-r1cs` is that protocol's own export. Run it first with `-keys` the protocol's folder of the
+   sealed directory, which holds `ceremony-seal.json` at its root, before anything is deployed from
+   it, and again with the installed key root, as above. Keep
    the SRS's record beside the SRS and the Phase 2 record at the key root.
    `verify-keys` checks the pins, takes only an SRS imported from Hermez's powers of tau, links
    the two records by the SRS and by the import it names (the file's sha256, BLAKE2b and count),
    refuses rehearsal seals (a beacon not from drand, a seal made with `-rehearsal`, or one naming
-   no contributor it found) and compares every circuit and both keys at the paths in the export.
+   no contributor it found) and compares every circuit of the protocol, and none of another's, and
+   both keys at the paths in the export.
    Put only the verified files into the release. Single-party `make *-keygen`
    outputs and rehearsal keys are for development.
 5. Export verifier artifacts from those verified VKs into a clean build directory.

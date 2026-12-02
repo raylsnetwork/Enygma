@@ -20,9 +20,11 @@ Requires a Hardhat node running at `localhost:8545` (chainId 1337). See `demo_in
 ## Production ceremony keys
 
 Follow the [ceremony release procedure](../../enygma_ceremony/README.md#approving-production-keys-and-verifiers)
-for all six payments circuits. Install the approved keys under `gnark-server/`
-at the paths in the export's `keys.json`, with `ceremony-seal.json` at the root
-of that directory. Before starting a production prover check that exact key
+for all six payments circuits. One Phase 2, `enygma`, seals retail's and these
+keys ([ADR 0011](../../docs/adr/0011-one-phase-2-for-the-protocols-shipping-together.md)): install
+its `enygma_payments/` folder's keys under `gnark-server/`, at the paths in the
+export's `keys.json`, with the Phase 2's `ceremony-seal.json` at the root of that
+directory. Before starting a production prover check that exact key
 directory with `rayls-ceremony verify-keys` and keep it read-only to the service.
 
 Both deployment scripts require the following settings outside local Hardhat.
@@ -31,7 +33,7 @@ Both deployment scripts require the following settings outside local Hardhat.
 | --- | --- |
 | `CEREMONY_SRS` | Absolute path to the approved SRS, imported from Hermez's powers of tau, beside its JSON record |
 | `CEREMONY_SRS_RECORD_SHA256` | Release-approved SHA-256 of the SRS's record |
-| `CEREMONY_PHASE2_SEAL_SHA256` | Release-approved SHA-256 of the payments Phase 2 seal record |
+| `CEREMONY_PHASE2_SEAL_SHA256` | Release-approved SHA-256 of the Phase 2 seal record |
 | `REVIEWED_VERIFIER_ARTIFACT` | Reviewed transfer verifier build from the approved `Enygma` VK |
 | `VERIFIER_CHANGE_DELAY` | Seconds a verifier replacement waits, digits only, from `86400` (one day) to `2592000` (30 days) |
 

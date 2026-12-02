@@ -24,25 +24,28 @@ import (
 )
 
 // circuitsFlags declares -r1cs and -circuits and returns the -r1cs directory
-// and what lists the circuits in it (audit R-036). Its key manifest
-// (keys.json) names them, or else -circuits must, and every .r1cs file there
-// must be one of them: a stray file never becomes a circuit of the keys. It
-// prints each circuit, with its constraint system's sha256, to w.
+// and what lists the circuits in it (audit R-036): a protocol's, or a
+// directory of protocols' (ADR 0011). Their key manifests (keys.json) name
+// them, or else -circuits must, and every .r1cs file there must be one of
+// them: a stray file never becomes a circuit of the keys. It prints each
+// circuit, with its constraint system's sha256, to w.
 func circuitsFlags(fs *flag.FlagSet) (*string, func(w io.Writer) ([]ceremony.Circuit, error)) {
-	r1cs := fs.String("r1cs", "", "the directory of the protocol's <Name>.r1cs files")
-	names := fs.String("circuits", "", "the circuits, by name, comma-separated: needed when the -r1cs directory has no keys.json")
+	r1cs := fs.String("r1cs", "", "the directory of a protocol's <Name>.r1cs files, as its export_r1cs writes them, or of a directory of them for each protocol, named for it")
+	names := fs.String("circuits", "", "the circuits, by name (<protocol>.<Name> for several protocols'), comma-separated: needed when a circuits' directory has no keys.json")
 	return r1cs, func(w io.Writer) ([]ceremony.Circuit, error) {
 		all, err := ceremony.CircuitsIn(*r1cs)
 		if err != nil {
 			return nil, err
 		}
-		_, err = os.Stat(filepath.Join(*r1cs, ceremony.ManifestFile))
-		manifest := err == nil
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		if *names == "" && !manifest {
-			return nil, fmt.Errorf("%w: %s has no %s, so name its circuits with -circuits", errUsage, *r1cs, ceremony.ManifestFile)
+		for _, c := range all {
+			dir := filepath.Dir(c.R1CS)
+			if _, err := os.Stat(filepath.Join(dir, ceremony.ManifestFile)); errors.Is(err, os.ErrNotExist) {
+				if *names == "" {
+					return nil, fmt.Errorf("%w: %s has no %s, so name its circuits with -circuits", errUsage, dir, ceremony.ManifestFile)
+				}
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		if *names != "" {
 			want := strings.Split(*names, ",")
@@ -662,12 +665,13 @@ func importOf(i ceremony.Import) *importRecord {
 // circuitRecord is one circuit of a sealed Phase 2: its constraint system's
 // sha256, and its keys' paths and sha256s.
 type circuitRecord struct {
-	Name   string `json:"name"`
-	R1CS   string `json:"r1cs_sha256"`
-	PK     string `json:"pk"`
-	PKHash string `json:"pk_sha256"`
-	VK     string `json:"vk"`
-	VKHash string `json:"vk_sha256"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol,omitzero"` // in a Phase 2 of several protocols (ADR 0011)
+	R1CS     string `json:"r1cs_sha256"`
+	PK       string `json:"pk"`
+	PKHash   string `json:"pk_sha256"`
+	VK       string `json:"vk"`
+	VKHash   string `json:"vk_sha256"`
 }
 
 // writeRecord writes r as JSON at path, which must not exist. It is a
@@ -729,11 +733,23 @@ func outputDir(dir string) error {
 	return durable.CheckDir(dir)
 }
 
+// protocolsOf is the protocols of circuits of a Phase 2 of several
+// protocols (ADR 0011), in order; none for one protocol's circuits.
+func protocolsOf(circuits []ceremony.Circuit) []string {
+	var protocols []string
+	for _, c := range circuits {
+		if c.Protocol != "" && !slices.Contains(protocols, c.Protocol) {
+			protocols = append(protocols, c.Protocol)
+		}
+	}
+	return protocols
+}
+
 // keysCollide refuses a Phase 2 seal's outputs that would land on one
 // another (the remediation review, other table): two paths one file where
 // letter case is not told apart (macOS's and Windows' file systems), a key
-// named as the record is, or one output a directory another is written
-// under. A key path is printable ASCII, no name in it ending in "." or " ",
+// named as the record is, at the root or in a protocol's folder, or one
+// output a directory another is written under. A key path is printable ASCII, no name in it ending in "." or " ",
 // nor holding "~" and a digit: macOS's file systems take two spellings of
 // one accented letter as one name, Windows drops a name's trailing dots and
 // spaces, and NTFS may give a file a short name such as PAYMEN~1.KEY, so
@@ -741,6 +757,9 @@ func outputDir(dir string) error {
 // one file. ceremony.CircuitsIn refuses two keys at one path as written.
 func keysCollide(circuits []ceremony.Circuit) error {
 	paths := []string{phase2SealFile}
+	for _, p := range protocolsOf(circuits) {
+		paths = append(paths, p+"/"+phase2SealFile)
+	}
 	for _, c := range circuits {
 		for _, k := range []string{c.PK, c.VK} {
 			k = filepath.ToSlash(filepath.Clean(k))

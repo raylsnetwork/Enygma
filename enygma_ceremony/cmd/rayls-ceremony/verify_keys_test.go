@@ -14,8 +14,10 @@ import (
 func TestVerifyProductionKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		args   []string // more flags for verify-keys
 		change func(dir string, imported, phase2 *sealRecord) error
 		want   string
+		usage  bool // refused as the flags' misuse (exit 2)
 	}{
 		{name: "approved"},
 		{
@@ -152,6 +154,16 @@ func TestVerifyProductionKeys(t *testing.T) {
 			want: "release circuits require",
 		},
 		{name: "unapproved seal digest", want: "differs from the approved seal digest"},
+		{name: "a -protocol for one protocol's seal", args: []string{"-protocol", "alpha"}, want: "sealed one protocol's circuits, not alpha among several: give no -protocol", usage: true},
+		{
+			name: "a circuit not named as its protocol's",
+			args: []string{"-protocol", "alpha"},
+			change: func(_ string, _, phase2 *sealRecord) error {
+				phase2.Circuits[0].Protocol = "alpha"
+				return nil
+			},
+			want: "circuit Cubic, of alpha, is not named or placed as that protocol's",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -200,14 +212,14 @@ func TestVerifyProductionKeys(t *testing.T) {
 			if tc.name == "unapproved seal digest" {
 				phase2Pin = strings.Repeat("42", 32)
 			}
-			code, out, errOut := runCommand("verify-keys", "-ceremony", "example", "-srs", srs,
-				"-r1cs", r1cs, "-keys", keys, "-srs-record-sha256", srsPin, "-phase2-seal-sha256", phase2Pin)
+			code, out, errOut := runCommand(append([]string{"verify-keys", "-ceremony", "example", "-srs", srs,
+				"-r1cs", r1cs, "-keys", keys, "-srs-record-sha256", srsPin, "-phase2-seal-sha256", phase2Pin}, tc.args...)...)
 			if tc.want == "" {
 				if code != 0 || !strings.Contains(out, "against the approved SRS and Phase 2 records") {
 					t.Fatalf("verify-keys returned %d: %s%s", code, out, errOut)
 				}
-			} else if code != 1 || !strings.Contains(errOut, tc.want) {
-				t.Fatalf("verify-keys returned %d, want refusal containing %q: %s%s", code, tc.want, out, errOut)
+			} else if want := map[bool]int{false: 1, true: 2}[tc.usage]; code != want || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("verify-keys returned %d, want %d and a refusal containing %q: %s%s", code, want, tc.want, out, errOut)
 			}
 		})
 	}

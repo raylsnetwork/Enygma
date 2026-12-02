@@ -204,6 +204,11 @@ type Config struct {
 	// 0010). The page shows it beside the SRS's sha256 for participants to
 	// compare with the announcement.
 	Origin ceremony.Origin
+	// Protocols are the protocols whose circuits a Phase 2 of several
+	// covers (ADR 0011), as -r1cs gave them; none for one protocol's, and
+	// none for a rehearsal's start served unchecked, without -r1cs. The
+	// page names them.
+	Protocols []string
 	// Log receives what happens: turns given, lost and taken.
 	Log *log.Logger
 
@@ -285,6 +290,7 @@ type Status struct {
 	SRS           string   `json:"srs_sha256,omitzero"`  // Phase 2: the SRS it starts from (audit H1)
 	Phase1        *Phase1  `json:"phase1,omitzero"`      // Phase 2: what that SRS says it was sealed from
 	Import        *Import  `json:"import,omitzero"`      // Phase 2: what that SRS says it was imported from (ADR 0010)
+	Protocols     []string `json:"protocols,omitzero"`   // Phase 2 of several protocols: theirs (ADR 0011)
 	Auth          Auth     `json:"auth"`
 	Contributions int      `json:"contributions"`
 	Latest        string   `json:"latest"`
@@ -2913,6 +2919,7 @@ func (s *Server) status() Status {
 		Ceremony:      s.start.Ceremony,
 		Domain:        s.start.N,
 		Circuits:      s.start.Circuits,
+		Protocols:     s.cfg.Protocols,
 		Auth:          s.cfg.Auth,
 		Contributions: len(s.entries),
 		Latest:        hex.EncodeToString(s.latest.hash[:]),

@@ -1,5 +1,7 @@
 # The setup ceremony is one module that reads circuits as compiled files
 
+Amended by [ADR 0011](0011-one-phase-2-for-the-protocols-shipping-together.md): one Phase 2 covers the circuits of the protocols shipping together.
+
 Every protocol's production keys come from one setup ceremony tool, `enygma_ceremony`, a Go module at the repo root beside `enygma_gnark_shared`. It never imports a protocol: each protocol's gnark module gets a small `cmd/export_r1cs` that compiles its circuits and writes each one's constraint system as `<Name>.r1cs`, and the ceremony reads those files. A participant's `contribute` touches no circuit at all (gnark's `mpcsetup` updates and verifies a Phase 2 state without it); only starting and sealing Phase 2 read the `.r1cs` files. One Phase 1 serves every protocol: its domain covers the largest circuit, and each circuit's Phase 2 starts from the first powers of τ, cut to the circuit's own domain. Phase 2 runs once per protocol, one ceremony after another, for all of that protocol's circuits at once, and seals keys under the names the protocol's server already loads.
 
 ## Considered Options
