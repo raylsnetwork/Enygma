@@ -86,7 +86,7 @@ ERRCHECK_SKIP_MODULES ?= \
 	enygma_dvp/gnark_circuits enygma_dvp/src enygma_dvp/test \
 	enygma_payments/demo enygma_payments/gnark-server enygma_payments/go_client/enygma_test \
 	enygma_payments/test enygma_retail_payments/demo enygma_retail_payments/gnark_circuits \
-	enygma_retail_payments/private_tags/src enygma_retail_payments/private_tags/test \
+	enygma_retail_payments/private_tags/src \
 	enygma_retail_payments/src
 # The *.key files git tracks: the circuits' committed proving and verifying
 # keys, in Git LFS (.gitattributes). make tracked-keys-check fails on any

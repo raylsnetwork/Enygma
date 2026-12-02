@@ -214,3 +214,30 @@ func loadVaultMerkleTree(t *testing.T, client *ethclient.Client, vaultAddr commo
 	t.Logf("loadVaultMerkleTree: tree 0 of vault %s holds %d leaves", vaultAddr.Hex(), len(mt.GetLeaves()))
 	return mt
 }
+
+// ── Registration helpers ───────────────────────────────────────────────────────
+
+// attest has auditor attest one registration in the UserRegistry at
+// registryAddr, as it does once it has opened the registration's audit
+// ciphertexts to the view key pkView. The registry takes only its auditor
+// signer's attestations, and each test plays an auditor of its own, so this
+// first has the registry's owner (Hardhat account 0, the deployer) make that
+// auditor's signing address the registry's auditor signer, unless it is.
+func attest(t *testing.T, client *ethclient.Client, registryAddr common.Address, auditor *rpcore.AuditorKeyPair,
+	user common.Address, pkSpend *big.Int, pkView, mlKemCt, aesCt []byte) []byte {
+	t.Helper()
+	current, err := rpcore.AuditorSigner(client, registryAddr)
+	if err != nil {
+		t.Fatalf("auditorSigner: %v", err)
+	}
+	if current != auditor.Signer {
+		if err := rpcore.SetAuditorSigner(client, hardhatAuth(t, client), registryAddr, auditor.Signer); err != nil {
+			t.Fatalf("setAuditorSigner: %v", err)
+		}
+	}
+	sig, err := rpcore.AttestEscrow(auditor, big.NewInt(hardhatChainID), registryAddr, user, pkSpend, pkView, mlKemCt, aesCt)
+	if err != nil {
+		t.Fatalf("AttestEscrow: %v", err)
+	}
+	return sig
+}

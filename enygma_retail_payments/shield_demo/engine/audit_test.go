@@ -46,15 +46,19 @@ func TestConservationTakesTheRelayerFeesFromTheShielder(t *testing.T) {
 }
 
 // The auditor checks every registration's audit ciphertexts, which the
-// contract accepts on their lengths alone (#434). A run's own user whose
-// ciphertexts do not open, or open to a view key other than the registered
-// one, stops the run; any other account's is named, not counted: the auditor
-// cannot tell an earlier run's user, encrypted to another auditor, from an
-// opt-out.
+// registry cannot open (#434). A run's own user whose ciphertexts do not
+// open, or open to a view key other than the registered one, stops the run:
+// the run's auditor attested them. Any other account's is named with how the
+// registry holds it: attested by another auditor (an earlier run's), or
+// imported and attested by nobody.
 func TestTheAuditorNamesEveryRegistrationItCannotRead(t *testing.T) {
 	sender, bob := common.HexToAddress("0x5e"), common.HexToAddress("0xb0")
-	junk, mismatch := common.HexToAddress("0x01"), common.HexToAddress("0x02")
-	e := &Engine{actors: []*Actor{{Name: "Issuer", Address: common.HexToAddress("0x15")}, {Name: "Sender", Address: sender}, {Name: "Bob", Address: bob}}}
+	earlier, imported, mismatch := common.HexToAddress("0x01"), common.HexToAddress("0x02"), common.HexToAddress("0x03")
+	auditor, earlierAuditor := common.HexToAddress("0xa0"), common.HexToAddress("0xa1")
+	e := &Engine{
+		auditor: &rpcore.AuditorKeyPair{Signer: auditor},
+		actors:  []*Actor{{Name: "Issuer", Address: common.HexToAddress("0x15")}, {Name: "Sender", Address: sender}, {Name: "Bob", Address: bob}},
+	}
 	view := func() *mlkem.DecapsulationKey768 {
 		k, err := mlkem.GenerateKey768()
 		if err != nil {
@@ -62,19 +66,22 @@ func TestTheAuditorNamesEveryRegistrationItCannotRead(t *testing.T) {
 		}
 		return k
 	}
-	reg := func(user common.Address, check rpcore.AuditCheck) rpcore.AuditedRegistration {
-		return rpcore.AuditedRegistration{User: user, Keys: &rpcore.UserKeys{SpendKey: big.NewInt(1)}, AuditCheck: check}
+	reg := func(user, attester common.Address, check rpcore.AuditCheck) rpcore.AuditedRegistration {
+		return rpcore.AuditedRegistration{User: user, Keys: &rpcore.UserKeys{SpendKey: big.NewInt(1)}, Attester: attester, AuditCheck: check}
 	}
 	readable := func(user common.Address) rpcore.AuditedRegistration {
-		return reg(user, rpcore.AuditCheck{ViewKey: view(), Matches: true})
+		return reg(user, auditor, rpcore.AuditCheck{ViewKey: view(), Matches: true})
 	}
-	unopened := func(user common.Address) rpcore.AuditedRegistration { return reg(user, rpcore.AuditCheck{}) }
-	mismatched := func(user common.Address) rpcore.AuditedRegistration {
-		return reg(user, rpcore.AuditCheck{ViewKey: view()})
+	unopened := func(user, attester common.Address) rpcore.AuditedRegistration {
+		return reg(user, attester, rpcore.AuditCheck{})
+	}
+	mismatched := func(user, attester common.Address) rpcore.AuditedRegistration {
+		return reg(user, attester, rpcore.AuditCheck{ViewKey: view()})
 	}
 
-	t.Run("other accounts' unreadable registrations are named", func(t *testing.T) {
-		users, others, err := e.sortAuditChecks([]rpcore.AuditedRegistration{unopened(junk), readable(sender), mismatched(mismatch), readable(bob)})
+	t.Run("other accounts' unreadable registrations are named with their attestation", func(t *testing.T) {
+		users, others, err := e.sortAuditChecks([]rpcore.AuditedRegistration{
+			unopened(earlier, earlierAuditor), readable(sender), mismatched(mismatch, auditor), unopened(imported, common.Address{}), readable(bob)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,11 +92,11 @@ func TestTheAuditorNamesEveryRegistrationItCannotRead(t *testing.T) {
 		if !slices.Equal(names, []string{"Sender", "Bob"}) {
 			t.Errorf("recovered the view keys of %v, want Sender and Bob", names)
 		}
-		if !slices.Equal(others.unopened, []string{junk.Hex()}) {
-			t.Errorf("unopened %v, want %s", others.unopened, junk.Hex())
+		if want := []unread{{earlier.Hex(), "attested by another auditor, signer " + earlierAuditor.Hex()}, {imported.Hex(), "imported, attested by no auditor"}}; !slices.Equal(others.unopened, want) {
+			t.Errorf("unopened %v, want %v", others.unopened, want)
 		}
-		if !slices.Equal(others.mismatched, []string{mismatch.Hex()}) {
-			t.Errorf("mismatched %v, want %s", others.mismatched, mismatch.Hex())
+		if want := []unread{{mismatch.Hex(), "attested by this run's auditor"}}; !slices.Equal(others.mismatched, want) {
+			t.Errorf("mismatched %v, want %v", others.mismatched, want)
 		}
 	})
 
@@ -98,8 +105,8 @@ func TestTheAuditorNamesEveryRegistrationItCannotRead(t *testing.T) {
 		reg  rpcore.AuditedRegistration
 		want string
 	}{
-		{"a run user's ciphertexts that do not open stop the run", unopened(bob), "Bob's audit ciphertexts do not open"},
-		{"a run user's ciphertexts of another view key stop the run", mismatched(bob), "Bob registered a view key other than"},
+		{"a run user's ciphertexts that do not open stop the run", unopened(bob, auditor), "Bob's audit ciphertexts do not open"},
+		{"a run user's ciphertexts of another view key stop the run", mismatched(bob, auditor), "Bob registered a view key other than"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := e.sortAuditChecks([]rpcore.AuditedRegistration{readable(sender), tc.reg})
@@ -107,5 +114,14 @@ func TestTheAuditorNamesEveryRegistrationItCannotRead(t *testing.T) {
 				t.Fatalf("err %v, want one containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// The log names the accounts once each, under how the registry holds their
+// registrations: an earlier run's users share one attester.
+func TestUnreadableRegistrationsAreListedByAttestation(t *testing.T) {
+	got := byAttestation([]unread{{"0x01", "attested by another auditor, signer 0xa1"}, {"0x02", "imported, attested by no auditor"}, {"0x03", "attested by another auditor, signer 0xa1"}})
+	if want := "attested by another auditor, signer 0xa1: 0x01, 0x03; imported, attested by no auditor: 0x02"; got != want {
+		t.Errorf("listed as %q, want %q", got, want)
 	}
 }

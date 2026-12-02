@@ -218,7 +218,7 @@ func TestFullPaymentWithTagsViaRelayer(t *testing.T) {
 	t.Logf("  Alice pk_spend: %s", aliceSpend.PublicKey)
 	t.Logf("  Bob   pk_spend: %s", bobSpend.PublicKey)
 
-	if err := rpcore.Register(client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceView.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceView.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Alice Register: %v", err)
 		}
@@ -227,7 +227,7 @@ func TestFullPaymentWithTagsViaRelayer(t *testing.T) {
 		t.Logf("  Alice registered (%s)", aliceAuth.From.Hex())
 	}
 
-	if err := rpcore.Register(client, bobAuth, registryAddr, bobSpend.PublicKey, bobView.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, bobAuth, registryAddr, bobSpend.PublicKey, bobView.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Bob Register: %v", err)
 		}
@@ -581,8 +581,7 @@ func TestAllPrivacyModesViaRelayer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSpendKeyPair (Alice): %v", err)
 	}
-	if err := rpcore.Register(client, aliceAuth, registryAddr,
-		aliceSpend.PublicKey, aliceDK.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceDK.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") &&
 			!strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Alice Register: %v", err)

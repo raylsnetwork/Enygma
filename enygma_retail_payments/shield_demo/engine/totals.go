@@ -11,8 +11,9 @@ import (
 // Totals sum up what a run has cost so far.
 type Totals struct {
 	// Txs and Gas count every transaction mined since the run started — gas
-	// funding, registrations, deposits, tag channels, tags and transfers —
-	// so they assume the run is the only one sending to the chain.
+	// funding, the registry's auditor signer, registrations, deposits, tag
+	// channels, tags and transfers — so they assume the run is the only one
+	// sending to the chain.
 	Txs int    `json:"txs"`
 	Gas uint64 `json:"gas"`
 	// ProveMs is the time the gnark server spent on the transfers' proofs

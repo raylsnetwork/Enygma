@@ -1749,7 +1749,7 @@ const SENTENCE = {
     'view key': `${d.key.owner}’s view key, an ML-KEM-768 key pair: anyone paying ${d.key.owner} encrypts the note to the public half, pk_view; only the private half opens it.`,
     'auditor key': 'The auditor’s ML-KEM-768 key pair: every user seals their view key to its public half when they register; only its private half opens them.',
   })[d.key.name] + ' The private half never leaves its owner: it is shown shortened, and these are throwaway demo keys.',
-  registration: d => `${d.registration.owner} registers: the UserRegistry stores their spend public key, their view public key, and their view key sealed to the auditor, an ML-KEM capsule and an AES-GCM ciphertext. All of it is public on chain; only the auditor can open the last two.`,
+  registration: d => `${d.registration.owner} registers: the UserRegistry stores their spend public key, their view public key, and their view key sealed to the auditor, an ML-KEM capsule and an AES-GCM ciphertext. It takes them only with the auditor’s signed attestation that they open to that view key, which the auditor gives once it has opened them. All of it is public on chain; only the auditor can open the sealed view key.`,
   viewKeyRecovery: d => `The auditor reads ${d.recovery.owner}’s audit ciphertexts from the UserRegistry and opens them with its private key: out comes ${d.recovery.owner}’s view key, whose public half is the one ${d.recovery.owner} registered.`,
   decryption: (d, all, n = d.notes || []) => n.length > 1 || n[0]?.kind
     ? `With the view keys it recovered, the auditor opens ${n.length} notes’ ciphertexts, as the chain holds them, to their openings: amount, salt and token. Each hashes, with its owner’s pk_spend, to the note’s commitment.`
@@ -2133,7 +2133,8 @@ const hopPanel = (() => {
       [`${d.key.name} · private · shortened`, secret(d.key.private)]];
     if (d.kind === 'registration') return [
       ['pk_spend · public', blob(d.registration.spendPk)], ['pk_view · public', blob(d.registration.viewPk)],
-      ['audit capsule · to the auditor', blob(d.registration.audit.capsule)], ['audit sealed view key', blob(d.registration.audit.sealed)]];
+      ['audit capsule · to the auditor', blob(d.registration.audit.capsule)], ['audit sealed view key', blob(d.registration.audit.sealed)],
+      ['attestation · the auditor’s signature', blob(d.registration.attestation)]];
     if (d.kind === 'viewKeyRecovery') return [
       ['audit capsule · from the registry', blob(d.recovery.audit.capsule)], ['audit sealed view key', blob(d.recovery.audit.sealed)],
       ['recovered pk_view · = registered', blob(d.recovery.viewPk)], ['recovered view key · private · shortened', secret(d.recovery.viewKey)]];
@@ -2272,7 +2273,8 @@ const hopPanel = (() => {
     </div>`;
     if (d.kind === 'registration') return `<div class="opening">${sideOf(true, 'What UserRegistry.register received, all public on chain', [
       part('pk_spend', hex(d.registration.spendPk)), part('pk_view', sizeOf(d.registration.viewPk)),
-      part('audit capsule', sizeOf(d.registration.audit.capsule)), part('sealed view key', sizeOf(d.registration.audit.sealed))])}</div>`;
+      part('audit capsule', sizeOf(d.registration.audit.capsule)), part('sealed view key', sizeOf(d.registration.audit.sealed)),
+      part('attestation', sizeOf(d.registration.attestation))])}</div>`;
     if (d.kind === 'viewKeyRecovery') return `<div class="opening">
       ${sideOf(true, 'As the UserRegistry holds them', [part('audit capsule', sizeOf(d.recovery.audit.capsule)), part('sealed view key', sizeOf(d.recovery.audit.sealed))])}
       <span class="arrow">auditor’s key →</span>

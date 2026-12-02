@@ -147,7 +147,8 @@ func TestRetailErc20_PaymentRelayerFeePublic(t *testing.T) {
 	t.Log("Step 2 — registering keys on-chain (UserRegistry)")
 
 	if err := rpcore.Register(client, aliceAuth, registryAddr,
-		aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt); err != nil {
+		aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt,
+		attest(t, client, registryAddr, auditorPair, aliceAuth.From, aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt)); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "0x45ed80e9") {
 			t.Fatalf("Alice Register: %v", err)
 		}
@@ -157,7 +158,8 @@ func TestRetailErc20_PaymentRelayerFeePublic(t *testing.T) {
 	}
 
 	if err := rpcore.Register(client, bobAuth, registryAddr,
-		bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt); err != nil {
+		bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt,
+		attest(t, client, registryAddr, auditorPair, bobAuth.From, bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt)); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "0x45ed80e9") {
 			t.Fatalf("Bob Register: %v", err)
 		}

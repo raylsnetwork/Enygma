@@ -55,7 +55,9 @@ type Config struct {
 	RelayerURL    string
 	RelayerAPIKey string
 	// FunderKeyHex signs the issuer's public steps (it must hold the token
-	// contracts' owner role) and funds each actor's account with gas.
+	// contracts' owner role), funds each actor's account with gas, and, as
+	// the UserRegistry's owner, makes each run's auditor the registry's
+	// auditor signer.
 	FunderKeyHex string
 	// StepPause is slept after each step so a viewer can follow; 0 in tests.
 	StepPause time.Duration
@@ -70,7 +72,8 @@ func DefaultConfig(retailRoot string) Config {
 		GnarkURL:      "http://127.0.0.1:8082",
 		RelayerURL:    "http://localhost:8090",
 		RelayerAPIKey: "test-api-key-dev-only",
-		// Hardhat account[0] — the deployer, owner of RaylsERC20 (demo only).
+		// Hardhat account[0] — the deployer, owner of RaylsERC20 and of the
+		// UserRegistry (demo only).
 		FunderKeyHex: "34d091c661db4c814d65c8ae9277b7055c0dde5a752ce5a3fdfd4ea11a8f7154",
 	}
 }
@@ -249,7 +252,8 @@ func (e *Engine) participants() []*Actor { return e.actors[2:] }
 // the participants.
 func (e *Engine) registrable() []*Actor { return e.actors[1:] }
 
-// Auditor returns the key pair the actors' view keys are encrypted to.
+// Auditor returns the run's auditor's keys: the key pair the actors' view
+// keys are encrypted to, and the signing key that attests their registrations.
 func (e *Engine) Auditor() *rpcore.AuditorKeyPair { return e.auditor }
 
 // Balance is the total of the unspent RaylsERC20 notes the actor can open.

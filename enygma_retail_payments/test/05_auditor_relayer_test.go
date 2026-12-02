@@ -129,7 +129,8 @@ func TestAuditedPaymentViaRelayer(t *testing.T) {
 
 	aliceRegisteredNow := true
 	if err := rpcore.Register(client, aliceAuth, registryAddr,
-		aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt); err != nil {
+		aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt,
+		attest(t, client, registryAddr, auditorPair, aliceAuth.From, aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt)); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Register (Alice): %v", err)
 		}
@@ -141,7 +142,8 @@ func TestAuditedPaymentViaRelayer(t *testing.T) {
 
 	bobRegisteredNow := true
 	if err := rpcore.Register(client, bobAuth, registryAddr,
-		bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt); err != nil {
+		bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt,
+		attest(t, client, registryAddr, auditorPair, bobAuth.From, bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt)); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Register (Bob): %v", err)
 		}

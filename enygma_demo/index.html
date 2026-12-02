@@ -949,7 +949,7 @@ window.__ENYGMA = { _q: [], register: function(name, bootFn){ this._q.push([name
                 <svg class="fp-check" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
               </div>
               <p class="fp-desc">Only the public keys and audit ciphertexts above ever leave the device — every secret stays local, for good.</p>
-              <div class="fp-formula">UserRegistry.register(pk_spend, pk_view, mlKemAuditCt, aesAuditCt)</div>
+              <div class="fp-formula">UserRegistry.register(pk_spend, pk_view, mlKemAuditCt, aesAuditCt, attestation)</div>
               <span class="fp-val" id="fpChain">waiting…</span>
             </div>
           </div>
@@ -991,12 +991,16 @@ window.__ENYGMA = { _q: [], register: function(name, bootFn){ this._q.push([name
     </div>
 
     <div class="card">
-      <div class="card-head"><div class="ix">i</div><h3>What gets sent when you register</h3><span class="tag">4 fields, 1 transaction</span></div>
+      <div class="card-head"><div class="ix">i</div><h3>What gets sent when you register</h3><span class="tag">5 fields, 1 transaction</span></div>
       <div class="card-body">
-        <div class="formula">register(<span class="op">uint256</span> pkSpend, <span class="op">bytes</span> pkView, <span class="op">bytes</span> mlKemAuditCt, <span class="op">bytes</span> aesAuditCt) <span class="op">payable</span></div>
+        <div class="formula">register(<span class="op">uint256</span> pkSpend, <span class="op">bytes</span> pkView, <span class="op">bytes</span> mlKemAuditCt, <span class="op">bytes</span> aesAuditCt, <span class="op">bytes</span> attestation) <span class="op">payable</span></div>
         <div class="note" style="margin-top:10px">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
           <span><b>Sybil protection:</b> the contract owner may set a <code class="mono">registrationFee &gt; 0</code>, charged per address. Current fee: <b id="feeLabel">0 ETH (free)</b>. Only public keys and ciphertexts ever touch chain — secret keys never leave the client.</span>
+        </div>
+        <div class="note" style="margin-top:10px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+          <span><b>Auditor attestation:</b> the contract cannot open the audit ciphertexts, so it takes a registration only with the auditor's signature over it (EIP-712), which the auditor gives once they open to the seed of <code class="mono">pkView</code>. This demo shows the call's shape; it plays no auditor signature.</span>
         </div>
       </div>
     </div>

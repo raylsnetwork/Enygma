@@ -106,8 +106,9 @@ const (
 	// makes is a throwaway demo key.
 	DetailKey HopDetailKind = "key"
 	// DetailRegistration is what a user's registration sent the
-	// UserRegistry: their spend and view public keys and the audit
-	// ciphertexts that carry their view key to the auditor.
+	// UserRegistry: their spend and view public keys, the audit ciphertexts
+	// that carry their view key to the auditor, and the auditor's
+	// attestation of them.
 	DetailRegistration HopDetailKind = "registration"
 	// DetailViewKeyRecovery is the auditor opening a user's audit
 	// ciphertexts: the ciphertexts, as the UserRegistry holds them, and the
@@ -418,12 +419,15 @@ type KeyPair struct {
 
 // Registration is what UserRegistry.register received from one user, all
 // 0x-hex: the spend public key, the view public key (ML-KEM-768
-// encapsulation key) and the audit ciphertexts (see AuditCiphertexts).
+// encapsulation key), the audit ciphertexts (see AuditCiphertexts) and the
+// attestation, the auditor's 65-byte signature over the four and the user's
+// address.
 type Registration struct {
-	Owner   string           `json:"owner"`
-	SpendPk string           `json:"spendPk"`
-	ViewPk  string           `json:"viewPk"`
-	Audit   AuditCiphertexts `json:"audit"`
+	Owner       string           `json:"owner"`
+	SpendPk     string           `json:"spendPk"`
+	ViewPk      string           `json:"viewPk"`
+	Audit       AuditCiphertexts `json:"audit"`
+	Attestation string           `json:"attestation"`
 }
 
 // AuditCiphertexts carry a user's view key to the auditor: an ML-KEM-768

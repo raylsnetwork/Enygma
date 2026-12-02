@@ -101,17 +101,22 @@ func (e *Engine) recoverViewKeys() ([]auditUser, unreadable, error) {
 }
 
 // unreadable names the accounts outside the run whose notes the auditor
-// cannot read: the contract checks only the audit ciphertexts' lengths, so
-// a registration's may not open (an earlier run's user, encrypted to another
-// auditor, or a user opting out: the auditor cannot tell which), or open to
-// a view key other than the one registered.
+// cannot read: their registration's audit ciphertexts do not open with its
+// key, or open to a view key other than the one registered.
 type unreadable struct {
-	unopened, mismatched []string
+	unopened, mismatched []unread
+}
+
+// unread is one such account and how the UserRegistry holds its
+// registration (see vouchedBy).
+type unread struct {
+	name, vouched string
 }
 
 // sortAuditChecks keeps the view key of each registration whose audit
 // ciphertexts open to the view key it registered. A run's own user whose
-// ciphertexts do not stops the run; any other account's is named.
+// ciphertexts do not stops the run: the run's auditor attested them. Any
+// other account's is named, with how the registry holds it.
 func (e *Engine) sortAuditChecks(regs []rpcore.AuditedRegistration) (users []auditUser, others unreadable, err error) {
 	for _, r := range regs {
 		name, own := e.nameOf(r.User), e.registers(r.User)
@@ -123,12 +128,44 @@ func (e *Engine) sortAuditChecks(regs []rpcore.AuditedRegistration) (users []aud
 		case own:
 			return nil, unreadable{}, fmt.Errorf("%s registered a view key other than the one encrypted to the auditor", name)
 		case !r.Opens():
-			others.unopened = append(others.unopened, name)
+			others.unopened = append(others.unopened, unread{name, e.vouchedBy(r.Attester)})
 		default:
-			others.mismatched = append(others.mismatched, name)
+			others.mismatched = append(others.mismatched, unread{name, e.vouchedBy(r.Attester)})
 		}
 	}
 	return users, others, nil
+}
+
+// vouchedBy says how the UserRegistry holds a registration, from its
+// attester: on the attestation of this run's auditor, on another auditor's
+// (each run makes an auditor of its own, so an earlier run's or a test's), or
+// as an import no auditor has attested.
+func (e *Engine) vouchedBy(attester common.Address) string {
+	switch attester {
+	case common.Address{}:
+		return "imported, attested by no auditor"
+	case e.auditor.Signer:
+		return "attested by this run's auditor"
+	default:
+		return "attested by another auditor, signer " + attester.Hex()
+	}
+}
+
+// byAttestation lists the accounts of us under how the registry holds their
+// registrations, each group and each account in registration order.
+func byAttestation(us []unread) string {
+	var groups []string
+	names := map[string][]string{}
+	for _, u := range us {
+		if _, seen := names[u.vouched]; !seen {
+			groups = append(groups, u.vouched)
+		}
+		names[u.vouched] = append(names[u.vouched], u.name)
+	}
+	for i, g := range groups {
+		groups[i] = g + ": " + strings.Join(names[g], ", ")
+	}
+	return strings.Join(groups, "; ")
 }
 
 // registers says addr is one of the run's users it registers.
@@ -169,12 +206,10 @@ func (e *Engine) auditorKeysStep(ctx context.Context, s *step) error {
 		s.log("key", "auditor opened %s's audit ciphertexts → ML-KEM view key, matches the registered one", u.name)
 	}
 	if n := len(others.unopened); n > 0 {
-		s.log("key", "auditor cannot open the audit ciphertexts of %d other registrations (earlier runs' users, encrypted to other auditors, or users opting out of audit): %s",
-			n, strings.Join(others.unopened, ", "))
+		s.log("key", "auditor cannot open the audit ciphertexts of %d other registrations: %s", n, byAttestation(others.unopened))
 	}
 	if n := len(others.mismatched); n > 0 {
-		s.log("key", "%d other registrations' audit ciphertexts open to a view key other than the one registered: %s",
-			n, strings.Join(others.mismatched, ", "))
+		s.log("key", "%d other registrations' audit ciphertexts open to a view key other than the one registered: %s", n, byAttestation(others.mismatched))
 	}
 	s.done("Auditor recovered the view keys of the sender and %d participants from the UserRegistry", K)
 	return nil

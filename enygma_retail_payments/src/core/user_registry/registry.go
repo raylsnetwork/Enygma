@@ -12,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -24,15 +25,20 @@ type UserKeys struct {
 	AesAuditCt   []byte   // aesAuditCt   — AES-GCM encrypted sk_view seed (92 bytes)
 }
 
-// Register calls UserRegistry.register(pkSpend, pkView, mlKemAuditCt, aesAuditCt) on-chain.
-// Each address can only register once — returns AlreadyRegistered on repeat calls.
+// Register calls UserRegistry.register(pkSpend, pkView, mlKemAuditCt, aesAuditCt, attestation) on-chain.
+// Each address can only register once — returns AlreadyRegistered on repeat calls —
+// and each pkSpend belongs to one address (PkSpendTaken).
 //
 // mlKemAuditCt and aesAuditCt are produced by auditor.EncryptViewKeyForAuditor and
 // bind the user's sk_view to the auditor's public key via AEAD (mlKemAuditCt as AAD).
+// attestation is the auditor's signature over the registration (auditor.AttestEscrow),
+// given once the auditor has opened them to the seed of pkView. The registry refuses a
+// registration without one by its auditorSigner (InvalidAttestation), and Register
+// returns an error for a registration that reverted.
 //
 // Sybil protection: the function automatically queries the current registrationFee
 // and sends the exact amount with the transaction. When the fee is 0 (default),
-// no ETH is sent and existing behaviour is unchanged.
+// no ETH is sent.
 func Register(
 	client *ethclient.Client,
 	auth *bind.TransactOpts,
@@ -41,13 +47,8 @@ func Register(
 	pkView []byte,
 	mlKemAuditCt []byte,
 	aesAuditCt []byte,
+	attestation []byte,
 ) error {
-	a, err := loadABI()
-	if err != nil {
-		return err
-	}
-	c := bind.NewBoundContract(registryAddr, a, client, client, client)
-
 	// Query current fee — send it with the transaction so the call never
 	// underpays even when the owner raises the fee between builds.
 	fee, err := GetRegistrationFee(client, registryAddr)
@@ -59,12 +60,107 @@ func Register(
 	authCopy := *auth
 	authCopy.Value = fee
 
-	tx, err := c.Transact(&authCopy, "register", pkSpend, pkView, mlKemAuditCt, aesAuditCt)
+	return transact(client, &authCopy, registryAddr, "register", pkSpend, pkView, mlKemAuditCt, aesAuditCt, attestation)
+}
+
+// Attest calls UserRegistry.attest(user, attestation): it records the
+// auditor's attestation (auditor.AttestEscrow) of a registered user, for a
+// registration the owner imported or one attested by an auditor signer since
+// replaced. Any account may send it.
+func Attest(
+	client *ethclient.Client,
+	auth *bind.TransactOpts,
+	registryAddr common.Address,
+	user common.Address,
+	attestation []byte,
+) error {
+	return transact(client, auth, registryAddr, "attest", user, attestation)
+}
+
+// ImportUser calls UserRegistry.importUser: it copies one registration from
+// an earlier registry, with no attester until the auditor attests it (Attest).
+// Only the contract owner can call this, and only until CloseImport.
+func ImportUser(
+	client *ethclient.Client,
+	auth *bind.TransactOpts,
+	registryAddr common.Address,
+	user common.Address,
+	pkSpend *big.Int,
+	pkView []byte,
+	mlKemAuditCt []byte,
+	aesAuditCt []byte,
+) error {
+	return transact(client, auth, registryAddr, "importUser", user, pkSpend, pkView, mlKemAuditCt, aesAuditCt)
+}
+
+// CloseImport calls UserRegistry.closeImport, which ends ImportUser for good.
+// Only the contract owner can call this.
+func CloseImport(client *ethclient.Client, auth *bind.TransactOpts, registryAddr common.Address) error {
+	return transact(client, auth, registryAddr, "closeImport")
+}
+
+// SetAuditorSigner sets the key the registry takes attestations from: the
+// auditor's signing address (auditor.AuditorKeyPair.Signer). Only the
+// contract owner can call this.
+func SetAuditorSigner(
+	client *ethclient.Client,
+	auth *bind.TransactOpts,
+	registryAddr common.Address,
+	signer common.Address,
+) error {
+	return transact(client, auth, registryAddr, "setAuditorSigner", signer)
+}
+
+// AuditorSigner returns the key the registry takes attestations from.
+func AuditorSigner(client *ethclient.Client, registryAddr common.Address) (common.Address, error) {
+	return callAddress(client, registryAddr, "auditorSigner")
+}
+
+// AttesterOf returns the auditor signer whose attestation the registry holds
+// for a registered user, or the zero address for an imported registration no
+// auditor has attested.
+func AttesterOf(client *ethclient.Client, registryAddr common.Address, user common.Address) (common.Address, error) {
+	return callAddress(client, registryAddr, "attesterOf", user)
+}
+
+// transact sends one registry call from auth, waits for it to be mined and
+// returns an error if it reverted.
+func transact(client *ethclient.Client, auth *bind.TransactOpts, registryAddr common.Address, method string, args ...interface{}) error {
+	a, err := loadABI()
 	if err != nil {
-		return fmt.Errorf("UserRegistry.register: %w", err)
+		return err
 	}
-	_, err = bind.WaitMined(context.Background(), client, tx)
-	return err
+	c := bind.NewBoundContract(registryAddr, a, client, client, client)
+	tx, err := c.Transact(auth, method, args...)
+	if err != nil {
+		return fmt.Errorf("UserRegistry.%s: %w", method, err)
+	}
+	receipt, err := bind.WaitMined(context.Background(), client, tx)
+	if err != nil {
+		return err
+	}
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		return fmt.Errorf("UserRegistry.%s: transaction %s reverted", method, tx.Hash().Hex())
+	}
+	return nil
+}
+
+// callAddress reads one registry view function that returns an address.
+func callAddress(client *ethclient.Client, registryAddr common.Address, method string, args ...interface{}) (common.Address, error) {
+	a, err := loadABI()
+	if err != nil {
+		return common.Address{}, err
+	}
+	c := bind.NewBoundContract(registryAddr, a, client, client, client)
+	var out []interface{}
+	if err := c.Call(&bind.CallOpts{}, &out, method, args...); err != nil {
+		return common.Address{}, fmt.Errorf("UserRegistry.%s: %w", method, err)
+	}
+	addr, ok := out[0].(common.Address)
+	if !ok {
+		return common.Address{}, fmt.Errorf("unexpected type for %s", method)
+	}
+	return addr, nil
 }
 
 // GetRegistrationFee returns the current ETH fee required per registration.

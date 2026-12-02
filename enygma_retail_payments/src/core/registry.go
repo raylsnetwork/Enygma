@@ -10,7 +10,7 @@ import (
 // UserKeys holds the two public keys a sender needs to pay a recipient.
 type UserKeys = ur.UserKeys
 
-// AuditorKeyPair is the auditor's ML-KEM-768 keypair.
+// AuditorKeyPair holds the auditor's ML-KEM-768 keypair and signing key.
 type AuditorKeyPair = auditor.AuditorKeyPair
 
 // AuditCheck is what the auditor finds in one registration's audit ciphertexts.
@@ -32,10 +32,20 @@ var (
 	SetRegistrationFee     = ur.SetRegistrationFee
 	WithdrawFees           = ur.WithdrawFees
 	AuditRegistrations     = ur.AuditRegistrations
+	Attest                 = ur.Attest
+	ImportUser             = ur.ImportUser
+	CloseImport            = ur.CloseImport
+	SetAuditorSigner       = ur.SetAuditorSigner
+	AuditorSigner          = ur.AuditorSigner
+	AttesterOf             = ur.AttesterOf
 
 	// Auditor
 	NewAuditorKeyPair        = auditor.NewAuditorKeyPair
 	EncryptViewKeyForAuditor = auditor.EncryptViewKeyForAuditor
 	AuditorDecryptViewKey    = auditor.AuditorDecryptViewKey
 	CheckAuditCiphertexts    = auditor.CheckAuditCiphertexts
+	AttestEscrow             = auditor.AttestEscrow
+	AttestationDigest        = auditor.AttestationDigest
+	ErrEscrowUnreadable      = auditor.ErrEscrowUnreadable
+	ErrEscrowMismatch        = auditor.ErrEscrowMismatch
 )
