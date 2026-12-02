@@ -152,8 +152,8 @@ func (c *GnarkClient) DvPInitiatorProof(
 	}
 
 	pathIndex := merkleProof.Indices
-	// HIGH-1 fix: incorporate tree number into the nullifier.
-	nf, err := GetNullifierWithTree(aliceKey.PrivateKey, stTreeNumber, pathIndex, merkleDepth)
+	// The nullifier names the tree and the vault the note is spent in.
+	nf, err := GetNullifierWithTree(aliceKey.PrivateKey, stTreeNumber, pathIndex, vault, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("GetNullifier: %w", err)
 	}
@@ -261,8 +261,8 @@ func (c *GnarkClient) DvPInitiatorProofFromSalts(
 		return nil, err
 	}
 	pathIndex := merkleProof.Indices
-	// HIGH-1 fix: incorporate tree number into the nullifier.
-	nf, err := GetNullifierWithTree(aliceKey.PrivateKey, stTreeNumber, pathIndex, merkleDepth)
+	// The nullifier names the tree and the vault the note is spent in.
+	nf, err := GetNullifierWithTree(aliceKey.PrivateKey, stTreeNumber, pathIndex, vault, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("GetNullifier: %w", err)
 	}
@@ -428,8 +428,8 @@ func (c *GnarkClient) DvPDestinationProof(
 		return nil, err
 	}
 	pathIndex := merkleProof.Indices
-	// HIGH-1 fix: incorporate tree number into the nullifier.
-	nf, err := GetNullifierWithTree(bobKey.PrivateKey, stTreeNumber, pathIndex, merkleDepth)
+	// The nullifier names the tree and the vault the note is spent in.
+	nf, err := GetNullifierWithTree(bobKey.PrivateKey, stTreeNumber, pathIndex, vault, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("GetNullifier: %w", err)
 	}

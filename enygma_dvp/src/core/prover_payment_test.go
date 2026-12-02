@@ -325,7 +325,7 @@ func recordingProveServer(t *testing.T, path string, nSignals int) (*GnarkClient
 func TestBoundPaymentProofs_ChangeNoteIsRebuiltFromKeyAndNullifier(t *testing.T) {
 	a := newPaymentArgs(t)
 	sk, tree, token, change := a.keys[0].PrivateKey, big.NewInt(3), big.NewInt(7), big.NewInt(40)
-	nf, err := GetNullifierWithTree(sk, tree, a.proofs[0].Indices, 8)
+	nf, err := GetNullifierWithTree(sk, tree, a.proofs[0].Indices, big.NewInt(0xABCD), 8)
 	if err != nil {
 		t.Fatal(err)
 	}

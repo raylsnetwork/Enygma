@@ -67,7 +67,7 @@ func (c *GnarkClient) Erc20JoinSplitProof(
 		}
 
 		// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-		nullifier, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
+		nullifier, err := legacyNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
 		if err != nil {
 			return nil, fmt.Errorf("failed to compute nullifier for input %d: %w", i, err)
 		}
@@ -228,7 +228,7 @@ func (c *GnarkClient) Erc20WithdrawProof(
 		}
 
 		// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-		nullifier, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
+		nullifier, err := legacyNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
 		if err != nil {
 			return nil, fmt.Errorf("failed to compute nullifier for input %d: %w", i, err)
 		}
@@ -356,7 +356,7 @@ func (c *GnarkClient) Erc20JoinSplitProofFromSalts(
 		}
 
 		// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-		nullifier, err := GetNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
+		nullifier, err := legacyNullifierWithTree(keysIn[i].PrivateKey, stTreeNumbers[i], wtPathIndices[i], merkleDepth)
 		if err != nil {
 			return nil, fmt.Errorf("failed to compute nullifier for input %d: %w", i, err)
 		}

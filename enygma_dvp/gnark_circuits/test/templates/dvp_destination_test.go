@@ -38,6 +38,7 @@ func buildValidDvpDestinationCircuit(t *testing.T) *templates.DvPDestinationCirc
 	pkAlice := hash(big.NewInt(111))
 	saltA, saltB := big.NewInt(444), big.NewInt(333)
 	valueAlice, tokenIdAlice := big.NewInt(100), big.NewInt(0)
+	vault := new(big.Int).SetBytes([]byte{0x5e, 0x11, 0x0a, 0x7c, 0x09, 0xd1, 0x3b, 0x42})
 
 	return &templates.DvPDestinationCircuit{
 		Config: dvpDestinationTestConfig(),
@@ -45,12 +46,12 @@ func buildValidDvpDestinationCircuit(t *testing.T) *templates.DvPDestinationCirc
 		StMessage:      hash(pkBob, saltB, valueAlice, tokenIdAlice),
 		StTreeNumber:   0,
 		StMerkleRoot:   root,
-		StNullifier:    hash(skBob, big.NewInt(0)), // globalIdx 0*4 + 0
+		StNullifier:    hash(skBob, big.NewInt(0), vault), // globalIdx 0*4 + 0
 		StCommitA:      hash(pkAlice, saltA, valueIn, tokenIdIn),
 		StCounterVault: new(big.Int).SetBytes([]byte{0xa3, 0x4b, 0x0b, 0xb5, 0xf2, 0xd8, 0xc1, 0x67}),
 		StDeadline:     uint64(1_800_000_000),
 		StGroupID:      uint64(1),
-		StVault:        new(big.Int).SetBytes([]byte{0x5e, 0x11, 0x0a, 0x7c, 0x09, 0xd1, 0x3b, 0x42}),
+		StVault:        vault,
 
 		WtSpendKeyIn:   skBob,
 		WtValueIn:      valueIn,

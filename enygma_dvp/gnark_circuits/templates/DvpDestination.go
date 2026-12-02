@@ -56,7 +56,7 @@ type DvPDestinationCircuit struct {
 	StMessage      frontend.Variable `gnark:",public"` // COMMIT_B — Alice's delivery commitment to Bob (HIGH-3: must equal computed commitB)
 	StTreeNumber   frontend.Variable `gnark:",public"` // sub-tree index for Bob's input note
 	StMerkleRoot   frontend.Variable `gnark:",public"` // Merkle root
-	StNullifier    frontend.Variable `gnark:",public"` // nf_B = NullifierWithTree(sk_B, treeNum, leafIndex)
+	StNullifier    frontend.Variable `gnark:",public"` // nf_B = Poseidon(sk_B, treeNum*2^depth + leafIndex, vault)
 	StCommitA      frontend.Variable `gnark:",public"` // COMMIT_A from Alice's initiator proof
 	StCounterVault frontend.Variable `gnark:",public"` // vault Bob must be paid from (COMMIT_B's vault)
 	StDeadline     frontend.Variable `gnark:",public"` // Unix seconds: the last time the leg settles
@@ -91,15 +91,12 @@ func (circuit *DvPDestinationCircuit) Define(api frontend.API) error {
 	// 1. Derive Bob's spend public key from his secret key.
 	pkBob := primitives.PublicKey(api, circuit.WtSpendKeyIn)
 
-	// 2. Nullifier: nf_B = Poseidon(sk_B, treeNumber*2^treeDepth + leafIndex).
-	// StTreeNumber fix: the plain Nullifier(sk, pathIndex) formula left
-	// StTreeNumber completely unconstrained — NullifierTree matches what
-	// DvPDestinationProof already computes Go-side via
-	// core.GetNullifierWithTree ("HIGH-1 fix"), which this circuit had
-	// never actually enforced (this comment previously said
-	// "NullifierWithTree" but the code called the plain, non-tree-aware
-	// primitive — a stale doc/code mismatch, now fixed for real).
-	nullifier := primitives.NullifierTree(api, circuit.WtSpendKeyIn, circuit.StTreeNumber, circuit.WtPathIndex, circuit.Config.TmMerkleTreeDepth)
+	// 2. Nullifier: nf_B = Poseidon(sk_B, treeNumber*2^treeDepth + leafIndex, vault),
+	// the formula every circuit spending from a vault uses (the Payment family
+	// passes its StContractAddress), so a note has one nullifier however it is
+	// spent. The tree number term binds StTreeNumber; StVault is the vault the
+	// note is spent in, which that vault checks against its own address.
+	nullifier := primitives.NullifierTree(api, circuit.WtSpendKeyIn, circuit.StTreeNumber, circuit.WtPathIndex, circuit.StVault, circuit.Config.TmMerkleTreeDepth)
 	api.AssertIsEqual(nullifier, circuit.StNullifier)
 
 	// 3. Input commitment: Poseidon4(pk_B, saltIn, valueIn, tokenIdIn).
@@ -147,8 +144,8 @@ func (circuit *DvPDestinationCircuit) Define(api frontend.API) error {
 	api.ToBinary(circuit.StDeadline, 64)
 	api.ToBinary(circuit.StGroupID, 64)
 
-	// 9. The vault the input note is spent in must be set; this constraint
-	// binds StVault to the proof.
+	// 9. The vault the input note is spent in (the nullifier's third input)
+	// must be set.
 	api.AssertIsDifferent(circuit.StVault, 0)
 
 	return nil

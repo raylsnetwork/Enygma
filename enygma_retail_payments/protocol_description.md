@@ -349,6 +349,7 @@ A spend does not hide among all the notes of its vault. Every Payment-family pro
 - The set is smaller for a note spent from a tree with few leaves: a tree that has just started, or a quiet vault. The wallet proves against the latest root of the note's tree, so a later spend hides among more notes.
 - Anyone can add leaves by paying for deposits. An adversary that pays the gas can fill the rest of a tree with notes of its own, so that few of a spend's candidates are other users' notes. The depth sets the price of doing so: a tree takes up to 65,535 inserts to fill.
 - A payment with a USDr fee also spends a note from the USDr vault, and publishes that note's tree and root too. The sender of such a payment hides among no more notes than that USDr tree held.
+- A nullifier hashes in the address of the vault its note is spent in, $nf = \mathrm{Poseidon}(sk^{\text{spend}},\ tree \cdot 2^{16} + leafIndex,\ vault)$. Each vault numbers its leaves from 0, so one key often holds notes at the same position of the main vault and the USDr vault (a payment with a USDr fee adds two leaves to each), and anyone can place a note for a registered key at a chosen position, since a deposit takes any $pk^{\text{spend}}$ and the next leaf index is public. With the vault in the nullifier, the spends of those two notes publish unrelated values, so neither can be matched to the other.
 
 ---
 
@@ -359,7 +360,7 @@ The ZK proof submitted by Alice must include the following clauses:
 - I am spending a commitment in the tree
 - Here's a (private) Merkle Proof of inclusion to show that this commitment is part of the tree
 - I know the spend key associated with the commitment being spent (i.e., I know the preimage of the hash-based key)
-- The nullifier $$nf_A$$ is obtained by hashing the spend key and the leafIndex where this commitment is located in the tree
+- The nullifier $$nf_A$$ is obtained by hashing the spend key, the commitment's position in the vault's trees (tree number times $$2^{16}$$ plus its leafIndex) and the address of the vault it is spent in
 - The destination amount is the same as the amount that I'm spending (plus the amount in the change commitment)
 - Commitment_A is well formed (i.e., follows the H(x, y, z, w) structure)
 - Commitment_B is well formed (i.e., follows the H(x, y, z, w) structure)

@@ -999,11 +999,11 @@ func TestProtocolPrimer(t *testing.T) {
 		if !vcall(block, "isValidRoot", stTree, root).(bool) {
 			t.Errorf("isValidRoot(%s, %s) = false", stTree, root)
 		}
-		// The nullifier: Poseidon(sk, tree·2^depth + leaf index), the one the
-		// vault's Nullifier event recorded, spent from this block on.
+		// The nullifier: Poseidon(sk, tree·2^depth + leaf index, vault), the one
+		// the vault's Nullifier event recorded, spent from this block on.
 		globalIndex := new(big.Int).Add(new(big.Int).Lsh(tree, primerDepth), mp.Indices)
-		if want := hash(sk, globalIndex); want.Cmp(nf) != 0 {
-			t.Errorf("Poseidon(sk, tree·2^%d + i) = %s, the statement's nullifier %s", primerDepth, want, nf)
+		if want := hash(sk, globalIndex, new(big.Int).SetBytes(vaultAddr.Bytes())); want.Cmp(nf) != 0 {
+			t.Errorf("Poseidon(sk, tree·2^%d + i, vault) = %s, the statement's nullifier %s", primerDepth, want, nf)
 		}
 		checkOneNullifierEvent(t, mined.Logs, vaultAddr, vaultID, tree, nf)
 		if vcall(new(big.Int).Sub(block, big.NewInt(1)), "isValidNullifier", tree, nf).(bool) || !vcall(block, "isValidNullifier", tree, nf).(bool) {
@@ -1634,8 +1634,8 @@ func TestProtocolPrimer(t *testing.T) {
 		}
 		// The nullifier, spent by this block and not before it.
 		globalIndex := new(big.Int).Add(new(big.Int).Lsh(tree, primerDepth), mp.Indices)
-		if want := hash(sk, globalIndex); want.Cmp(nf) != 0 || nf.Sign() == 0 {
-			t.Errorf("Poseidon(sk, tree·2^%d + i) = %s, the statement's nullifier %s", primerDepth, want, nf)
+		if want := hash(sk, globalIndex, new(big.Int).SetBytes(vaultAddr.Bytes())); want.Cmp(nf) != 0 || nf.Sign() == 0 {
+			t.Errorf("Poseidon(sk, tree·2^%d + i, vault) = %s, the statement's nullifier %s", primerDepth, want, nf)
 		}
 		checkOneNullifierEvent(t, mined.Logs, vaultAddr, vaultID, tree, nf)
 		if vaultView(t, e.vault, new(big.Int).Sub(block, big.NewInt(1)), "isValidNullifier", tree, nf).(bool) || !vaultView(t, e.vault, block, "isValidNullifier", tree, nf).(bool) {

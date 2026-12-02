@@ -1070,7 +1070,7 @@
         <div class="action-body">
           ✓ C_A is in Merkle tree (Merkle inclusion)<br/>
           ✓ Know sk_spend_A s.t. pk_spend_A = Poseidon(sk_spend_A)<br/>
-          ✓ nf = Poseidon(sk_spend_A || leafIndex)<br/>
+          ✓ nf = Poseidon(sk_spend_A || tree·2^16 + leafIndex || vault)<br/>
           ✓ C_B = Poseidon(pk_spend_B || salt_B || 30 || tokenId)<br/>
           ✓ C_change = Poseidon(pk_spend_A || salt_A || 10 || tokenId)<br/>
           ✓ salt_A = Poseidon(sk_spend_A || nf)<br/>
@@ -1126,7 +1126,7 @@
       <tr><td>[0]</td><td>stMessage</td><td><code>0</code></td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[1]</td><td>treeIndex</td><td>Merkle tree number</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[2]</td><td>merkleRoot</td><td>Poseidon root of commitment tree</td><td><span class="pill pub">Public</span></td></tr>
-      <tr><td>[3]</td><td>nullifier</td><td>Poseidon(sk_spend_A || leafIndex)</td><td><span class="pill pub">Public</span></td></tr>
+      <tr><td>[3]</td><td>nullifier</td><td>Poseidon(sk_spend_A || tree·2^16 + leafIndex || vault)</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[4]</td><td>C_B</td><td>Bob's destination commitment</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[5]</td><td>C_change</td><td>Alice's change commitment</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[6]</td><td>contractAddress</td><td>Vault address (binding)</td><td><span class="pill pub">Public</span></td></tr>
@@ -1304,7 +1304,7 @@
       <tr><td>[0]</td><td>stMessage</td><td><code>0</code></td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[1]</td><td>treeIndex</td><td>Merkle tree number</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[2]</td><td>merkleRoot</td><td>Poseidon root</td><td><span class="pill pub">Public</span></td></tr>
-      <tr><td>[3]</td><td>nullifier</td><td>Poseidon(sk_spend_A || leafIndex)</td><td><span class="pill pub">Public</span></td></tr>
+      <tr><td>[3]</td><td>nullifier</td><td>Poseidon(sk_spend_A || tree·2^16 + leafIndex || vault)</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[4]</td><td>C_B</td><td>Bob's destination commitment</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[5]</td><td>C_change</td><td>Alice's change commitment</td><td><span class="pill pub">Public</span></td></tr>
       <tr><td>[6]</td><td>contractAddress</td><td>Vault address</td><td><span class="pill pub">Public</span></td></tr>
@@ -1721,7 +1721,7 @@
 
     <div class="primitive-card" style="border-top:3px solid var(--chain)">
       <h4>Nullifier</h4>
-      <p><code>nf = Poseidon(sk_spend || leafIndex)</code><br/>
+      <p><code>nf = Poseidon(sk_spend || tree·2^16 + leafIndex || vault)</code><br/>
       Prevents double-spending without revealing which note is spent.<br/>
       Stored in spent set on-chain (EnygmaDvp)</p>
     </div>
@@ -1750,7 +1750,7 @@
     <tbody>
       <tr><td>1</td><td>C_A is in the Merkle tree (Merkle inclusion at leafIndex)</td><td>✓</td><td>✓</td></tr>
       <tr><td>2</td><td>Know sk_spend_A s.t. pk_spend_A = Poseidon(sk_spend_A)</td><td>✓</td><td>✓</td></tr>
-      <tr><td>3</td><td>nf = Poseidon(sk_spend_A || leafIndex) is well-formed</td><td>✓</td><td>✓</td></tr>
+      <tr><td>3</td><td>nf = Poseidon(sk_spend_A || tree·2^16 + leafIndex || vault) is well-formed</td><td>✓</td><td>✓</td></tr>
       <tr><td>4</td><td>C_B = Poseidon(pk_spend_B || salt_B || payAmt || tokenId)</td><td>✓</td><td>✓</td></tr>
       <tr><td>5</td><td>C_change = Poseidon(pk_spend_A || salt_A || changeAmt || tokenId), with salt_A = Poseidon(sk_spend_A || nf)</td><td>✓</td><td>✓</td></tr>
       <tr><td>6</td><td>tokenId is consistent across all commitments</td><td>✓</td><td>✓</td></tr>

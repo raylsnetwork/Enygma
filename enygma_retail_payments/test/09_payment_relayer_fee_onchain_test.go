@@ -226,7 +226,7 @@ func runRelayerFeeFlow(
 	// The tree-bound nullifier every circuit spending from this vault uses.
 	// (StContractAddress and StTreeNumbers were both previously
 	// unconstrained).
-	nullifier, err := dvpcore.GetNullifierWithTree(aliceSpend.PrivateKey, big.NewInt(int64(aliceProof.TreeNumber)), aliceProof.Indices, merkleDepth)
+	nullifier, err := dvpcore.GetNullifierWithTree(aliceSpend.PrivateKey, big.NewInt(int64(aliceProof.TreeNumber)), aliceProof.Indices, new(big.Int).SetBytes(vaultAddr.Bytes()), merkleDepth)
 	if err != nil {
 		t.Fatalf("[%s] GetNullifierWithTree: %v", p.label, err)
 	}

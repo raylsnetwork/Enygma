@@ -379,10 +379,10 @@ func TestV2Payment_RelayerFeeAndUsdrFee(t *testing.T) {
 
 		d := depositIntoVault(t, ctx, client, vault, erc20, vaultAddr, owner, depositAmt, tokenId, merkleDepth)
 
-		// The tree-bound nullifier every circuit spending from this vault uses.
+		// The tree- and vault-bound nullifier every circuit spending from this vault uses.
 		// (StContractAddress and StTreeNumbers were both previously
 		// unconstrained).
-		nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, merkleDepth)
+		nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, vaultInt(vaultAddr), merkleDepth)
 		if err != nil {
 			t.Fatalf("GetNullifierWithTree: %v", err)
 		}
@@ -519,8 +519,8 @@ func TestV2Payment_RelayerFeeAndUsdrFee(t *testing.T) {
 
 		d := depositIntoVault(t, ctx, client, usdrVault, usdrErc20, usdrVaultAddr, owner, depositAmt, usdrTokenId, merkleDepth)
 
-		// The tree-bound nullifier every circuit spending from this vault uses.
-		nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, merkleDepth)
+		// The tree- and vault-bound nullifier every circuit spending from this vault uses.
+		nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, vaultInt(usdrVaultAddr), merkleDepth)
 		if err != nil {
 			t.Fatalf("GetNullifierWithTree (usdr): %v", err)
 		}

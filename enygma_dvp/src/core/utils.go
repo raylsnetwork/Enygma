@@ -83,23 +83,36 @@ func GetNullifier(privateKey, pathIndices *big.Int) (*big.Int, error) {
 	return poseidon.Hash([]*big.Int{privateKey, pathIndices})
 }
 
-// GetNullifierWithTree computes a globally-unique nullifier that binds the leaf
-// to a specific (treeNumber, pathIndex) pair within a vault.
-//
-// HIGH-1 fix: Poseidon(sk, pathIndex) alone is identical for the same slot
-// in two different trees, enabling cross-tree double-spend (see NullifierWithTree
-// in gnark_circuits/primitives/Nullifier.go for full explanation).
+// GetNullifierWithTree computes a note's nullifier, the one every circuit
+// that spends from a vault proves (primitives.NullifierTree):
 //
 //	globalIdx      = treeNumber * treeCapacity + pathIndex
-//	treeCapacity   = 2^treeDepth  (e.g. 256 for depth 8)
-//	nullifier      = Poseidon(sk, globalIdx)
-func GetNullifierWithTree(sk, treeNumber, pathIndex *big.Int, treeDepth int) (*big.Int, error) {
+//	treeCapacity   = 2^treeDepth
+//	nullifier      = Poseidon(sk, globalIdx, vault)
+//
+// The tree number keeps the same slot of two trees apart, and vault (the
+// address, as an integer, of the vault the note is spent in) the same
+// position of two vaults: one key's notes there have unrelated nullifiers.
+func GetNullifierWithTree(sk, treeNumber, pathIndex, vault *big.Int, treeDepth int) (*big.Int, error) {
+	if vault == nil || vault.Sign() <= 0 {
+		return nil, fmt.Errorf("nullifier: vault must be the address of the vault the note is spent in (non-zero)")
+	}
 	capacity := new(big.Int).Lsh(big.NewInt(1), uint(treeDepth)) // 2^treeDepth
 	globalIdx := new(big.Int).Add(
 		new(big.Int).Mul(treeNumber, capacity),
 		pathIndex,
 	)
-	return poseidon.Hash([]*big.Int{sk, globalIdx})
+	return poseidon.Hash([]*big.Int{sk, globalIdx, vault})
+}
+
+// legacyNullifierWithTree is Poseidon(sk, treeNumber*2^treeDepth + pathIndex),
+// the nullifier of the legacy ERC20 join-split, ERC721 and ERC1155 circuits
+// that prover_erc20.go, prover_erc721.go and prover_erc1155.go prove for.
+// Those circuits have no source or keys in this repository and no deployed
+// vault path verifies them; the vaults' circuits use GetNullifierWithTree.
+func legacyNullifierWithTree(sk, treeNumber, pathIndex *big.Int, treeDepth int) (*big.Int, error) {
+	capacity := new(big.Int).Lsh(big.NewInt(1), uint(treeDepth))
+	return poseidon.Hash([]*big.Int{sk, new(big.Int).Add(new(big.Int).Mul(treeNumber, capacity), pathIndex)})
 }
 
 // GetCommitment computes a commitment from a unique ID and public key

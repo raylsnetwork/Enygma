@@ -77,12 +77,12 @@ The owner can spend $Commitment$ by proving knowledge of $(sk^{\text{spend}}, sa
 Each commitment is associated with exactly one leaf position in a Merkle sub-tree. The nullifier is:
 
 $$
-nf = \mathrm{H}(sk^{\text{spend}},\ globalIdx), \qquad globalIdx = treeNum \cdot 2^{d} + leafIndex
+nf = \mathrm{H}(sk^{\text{spend}},\ globalIdx,\ vault), \qquad globalIdx = treeNum \cdot 2^{d} + leafIndex
 $$
 
-where $leafIndex$ is the position of the commitment within sub-tree $treeNum$ and $d$ is the tree depth: 16, `MerkleTreeDepth` in `gnark_circuits/templates/deployed.go`, which every note-spending circuit is compiled at and both deployments' init require as their configured `tree-depth`. A sub-tree holds at most $2^{d} - 1$ notes: the vault starts the next one when a transaction's notes would reach its last slot. The DvP deployment's `EnygmaErc20CoinVault` is the exception: no proof spends its notes (Enygma redeems them by commitment), so init registers it at depth 8 (`EnygmaErc20CoinVaultTreeDepth`), and each `depositThroughEnygma` pays for 8 levels, not 16. Every circuit that spends from a vault, the Payment family as well as the DvP circuits, uses this formula (the retired Erc721 ownership circuit aside, see below) (`NullifierTree` in `gnark_circuits/primitives/Nullifier.go`). $treeNum$ is a public input: folding it in gives the same slot in two sub-trees two different nullifiers, and the contract also uses it to route the nullifier check to the right sub-tree's map.
+where $vault$ is the address of the vault the note is spent in (a public input the vault checks against its own address: the Payment family's `ContractAddress`, the DvP legs' `Vault`), $leafIndex$ is the position of the commitment within sub-tree $treeNum$ and $d$ is the tree depth: 16, `MerkleTreeDepth` in `gnark_circuits/templates/deployed.go`, which every note-spending circuit is compiled at and both deployments' init require as their configured `tree-depth`. A sub-tree holds at most $2^{d} - 1$ notes: the vault starts the next one when a transaction's notes would reach its last slot. The DvP deployment's `EnygmaErc20CoinVault` is the exception: no proof spends its notes (Enygma redeems them by commitment), so init registers it at depth 8 (`EnygmaErc20CoinVaultTreeDepth`), and each `depositThroughEnygma` pays for 8 levels, not 16. Every circuit that spends from a vault, the Payment family as well as the DvP circuits, uses this formula (the retired Erc721 ownership circuit aside, see below) (`NullifierTree` in `gnark_circuits/primitives/Nullifier.go`). $treeNum$ is a public input: folding it in gives the same slot in two sub-trees two different nullifiers, and the contract also uses it to route the nullifier check to the right sub-tree's map.
 
-The formula has no vault or asset domain, so one key's notes at the same $globalIdx$ in two vaults have the same nullifier (see [What the chain sees](#what-the-chain-sees-deposits-spends-and-exits)).
+$vault$ gives one key's notes at the same $globalIdx$ in two vaults two unrelated nullifiers (see [Nullifiers across vaults](#nullifiers-across-vaults)).
 
 The vault logs each leaf's position as it inserts it: `insertLeaves`, which every insert goes through, emits `LeafInserted(vaultId, commitment, treeNumber, leafIndex)` for each leaf. It decides once per call whether the call's leaves start a new sub-tree, and one transaction can make several calls, so a wallet rebuilds the sub-trees from these positions, not from the `Commitment` events, which carry none.
 
@@ -241,10 +241,10 @@ This lets Bob verify what he will receive without Alice publishing plaintext on-
 
 ### Step 5 — Nullifier
 
-Let $leafIndex_A$ be Alice's leaf position in her sub-tree $treeNum_A$, and $globalIdx_A = treeNum_A \cdot 2^{d} + leafIndex_A$.
+Let $leafIndex_A$ be Alice's leaf position in her sub-tree $treeNum_A$, and $globalIdx_A = treeNum_A \cdot 2^{d} + leafIndex_A$, and $vault_A$ the address of the vault her note is spent in.
 
 $$
-nf_A = \mathrm{H}(sk_A^{\text{spend}},\ globalIdx_A)
+nf_A = \mathrm{H}(sk_A^{\text{spend}},\ globalIdx_A,\ vault_A)
 $$
 
 ---
@@ -368,12 +368,12 @@ Bob accepts if $\hat{C}_B = C^{\text{out}}_B$ and $\hat{C}_A = C^{\text{out}}_A$
 
 ### Step 1 — Nullifier
 
-Let $leafIndex_B$ be the leaf index of Bob's input commitment in sub-tree $treeNum_B$, and $globalIdx_B = treeNum_B \cdot 2^{d} + leafIndex_B$.
+Let $leafIndex_B$ be the leaf index of Bob's input commitment in sub-tree $treeNum_B$, and $globalIdx_B = treeNum_B \cdot 2^{d} + leafIndex_B$, and $vault_B$ the address of the vault his note is spent in.
 
 Bob computes:
 
 $$
-nf_B = \mathrm{H}(sk_B^{\text{spend}},\ globalIdx_B)
+nf_B = \mathrm{H}(sk_B^{\text{spend}},\ globalIdx_B,\ vault_B)
 $$
 
 ---
@@ -466,7 +466,7 @@ What stays private is which spend is the note's: the nullifier that spends it ne
 
 ### Nullifiers across vaults
 
-The nullifier $\mathrm{H}(sk^{\text{spend}},\ globalIdx)$ has no vault or asset domain. Each vault numbers its own leaves from 0, so a key that holds a note at the same $globalIdx$ in two vaults (an Erc20 vault and the USDr vault, say) publishes the same nullifier value in both when it spends them. Each vault records its own spent nullifiers, so neither note can be spent twice, but anyone who sees the same nullifier in two vaults learns that one key owned both notes.
+Each vault numbers its own leaves from 0, so one key can hold notes at the same $globalIdx$ in two vaults (an Erc20 vault and the USDr vault, say): its own change notes do whenever a payment adds two leaves to each vault, and anyone can put a note for a registered key at a chosen position of a vault, since deposits take any $pk^{\text{spend}}$ and the next leaf index is public. The nullifier hashes the vault's address in, $\mathrm{H}(sk^{\text{spend}},\ globalIdx,\ vault)$, so the two notes' nullifiers are unrelated: a spend in one vault cannot be matched to a spend in the other, and a note planted at a victim's position in another vault does not mark the victim's spend. Each vault records its own spent nullifiers, so neither note can be spent twice. The formula does not name the chain: a key used on two deployments whose vaults share an address publishes the same nullifier for notes at the same position of each.
 
 ### Exits
 
@@ -830,7 +830,7 @@ Alice's proof must enforce:
 - $pk_A^{\text{spend}} = \mathrm{H}(sk_A^{\text{spend}})$
 - $C^{\text{in}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{in}},\ amount_1,\ token{id_1})$
 - $C^{\text{in}}_A$ is at $leafIndex_A$ in the Merkle tree with root $MerkleRoot_A$
-- $nf_A = \mathrm{H}(sk_A^{\text{spend}},\ globalIdx_A)$
+- $nf_A = \mathrm{H}(sk_A^{\text{spend}},\ globalIdx_A,\ vault_A)$
 - $C^{\text{out}}B = \mathrm{H}(pk_B^{\text{spend}},\ salt_B^{\text{out}},\ amount_1,\ token{id_1})$
 - $C^{\text{out}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{out}},\ amount_2,\ token{id_2})$
 - $C^{\text{rev}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{rev}},\ amount_1,\ token{id_1})$
@@ -850,7 +850,7 @@ The circuit enforces:
 - $pk_A^{\text{spend}} = \mathrm{H}(sk_A^{\text{spend}})$
 - $C^{\text{in}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{in}},\ amount_1,\ token{id_1})$
 - $C^{\text{in}}_A$ is at $leafIndex_A$ in the Merkle tree with root $MerkleRoot_A$
-- $nf_A = \mathrm{H}(sk_A^{\text{spend}},\ globalIdx_A)$
+- $nf_A = \mathrm{H}(sk_A^{\text{spend}},\ globalIdx_A,\ vault_A)$
 - $C^{\text{out}}B = \mathrm{H}(pk_B^{\text{spend}},\ salt_B^{\text{out}},\ amount_1,\ token{id_1})$
 - $C^{\text{out}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{out}},\ amount_2,\ token{id_2})$
 - $C^{\text{rev}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{rev}},\ amount_1,\ token{id_1})$
@@ -874,7 +874,7 @@ The circuit enforces:
 - $pk_B^{\text{spend}} = \mathrm{H}(sk_B^{\text{spend}})$
 - $C^{\text{in}}B = \mathrm{H}(pk_B^{\text{spend}},\ salt_B^{\text{in}},\ amount_2,\ token{id_2})$
 - $C^{\text{in}}_B$ is at $leafIndex_B$ in the Merkle tree with root $MerkleRoot_B$
-- $nf_B = \mathrm{H}(sk_B^{\text{spend}},\ globalIdx_B)$
+- $nf_B = \mathrm{H}(sk_B^{\text{spend}},\ globalIdx_B,\ vault_B)$
 - $C^{\text{out}}A = \mathrm{H}(pk_A^{\text{spend}},\ salt_A^{\text{out}},\ amount_2,\ token{id_2})$
 - $C^{\text{out}}B = \mathrm{H}(pk_B^{\text{spend}},\ salt_B^{\text{out}},\ amount_1,\ token{id_1})$
 - $\mathrm{StMessage} = C^{\text{out}}_B$

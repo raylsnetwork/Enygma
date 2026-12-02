@@ -104,7 +104,7 @@ func (c *GnarkClient) Erc1155NonFungibleOwnershipProof(
 	stAssetGroupTreeNumber *big.Int, assetGroupMerkleProof *MerkleProof,
 ) (*ProofResult, error) {
 	// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-	nullifier, err := GetNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
+	nullifier, err := legacyNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute nullifier: %w", err)
 	}
@@ -212,7 +212,7 @@ func (c *GnarkClient) Erc1155NonFungibleOwnershipProofFromSalt(
 	stAssetGroupTreeNumber *big.Int, assetGroupMerkleProof *MerkleProof,
 ) (*ProofResult, error) {
 	// HIGH-1 fix: incorporate tree number to prevent cross-tree double-spend.
-	nullifier, err := GetNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
+	nullifier, err := legacyNullifierWithTree(keyIn.PrivateKey, stTreeNumber, merkleProof.Indices, merkleDepth)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute nullifier: %w", err)
 	}

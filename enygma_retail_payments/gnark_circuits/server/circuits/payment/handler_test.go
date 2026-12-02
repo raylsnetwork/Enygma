@@ -59,7 +59,7 @@ func TestHandler_FailedProofQuotesNoWitness(t *testing.T) {
 	pkPath, vkPath, _ := keys(t)
 	c := paymentCase(t, 555)
 	request := c.Request.(PaymentRequest)
-	in := ht.NewNote(t, 12345, 100, 7, templates.PaymentConfig.TmMerkleTreeDepth)
+	in := ht.NewNote(t, 12345, 100, 7, templates.PaymentConfig.TmMerkleTreeDepth, ht.Vault)
 	madeUp := big.NewInt(424242)
 	request.WtSaltsOut[1] = madeUp.String()
 	request.StCommitmentsOut[1] = ht.Commitment(t, in.Pk, madeUp, big.NewInt(40), in.TokenId).String()
@@ -96,7 +96,7 @@ func keys(t *testing.T) (pkPath, vkPath string, vk groth16.VerifyingKey) {
 func paymentCase(t *testing.T, salt0 int64) ht.Case {
 	t.Helper()
 	cfg := templates.PaymentConfig
-	in := ht.NewNote(t, 12345, 100, 7, cfg.TmMerkleTreeDepth)
+	in := ht.NewNote(t, 12345, 100, 7, cfg.TmMerkleTreeDepth, ht.Vault)
 	bobPk := ht.Hash(t, big.NewInt(999))
 	values := []*big.Int{big.NewInt(60), big.NewInt(40)}
 	pks := []*big.Int{bobPk, in.Pk}

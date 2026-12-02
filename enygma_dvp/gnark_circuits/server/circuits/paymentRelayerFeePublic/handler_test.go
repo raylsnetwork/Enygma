@@ -20,7 +20,7 @@ func TestHandler_ReturnsTheProofsPublicWitness(t *testing.T) {
 	pkPath, vkPath, vk := ht.Keys(t, &empty)
 	handler := NewHandler(pkPath, vkPath)
 
-	in := ht.NewNote(t, 12345, 100, 7, cfg.TmMerkleTreeDepth)
+	in := ht.NewNote(t, 12345, 100, 7, cfg.TmMerkleTreeDepth, ht.Vault)
 	fee := big.NewInt(20)
 	values := []*big.Int{big.NewInt(50), big.NewInt(30), fee} // == 100
 	pks := []*big.Int{ht.Hash(t, big.NewInt(999)), in.Pk, ht.Hash(t, big.NewInt(31337))}

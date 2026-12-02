@@ -274,7 +274,7 @@ func (e *pwEnv) proveWithdrawFull(t *testing.T, circuit pwCircuit, message strin
 			t.Fatalf("GenerateProof (input %d): %v", i, err)
 		}
 		treeNumber := big.NewInt(int64(mp.TreeNumber))
-		nullifier, err := core.GetNullifierWithTree(in.spend.PrivateKey, treeNumber, mp.Indices, partialWithdrawDepth)
+		nullifier, err := core.GetNullifierWithTree(in.spend.PrivateKey, treeNumber, mp.Indices, vaultInt(e.vaultAddr), partialWithdrawDepth)
 		if err != nil {
 			t.Fatalf("GetNullifierWithTree (input %d): %v", i, err)
 		}

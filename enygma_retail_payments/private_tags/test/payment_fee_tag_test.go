@@ -267,7 +267,7 @@ func TestPaymentFeeWithTagNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareChannelPayment: %v", err)
 	}
-	nullifier, err := dvpcore.GetNullifierWithTree(aliceSpend.PrivateKey, big.NewInt(int64(aliceProof.TreeNumber)), aliceProof.Indices, merkleDepth)
+	nullifier, err := dvpcore.GetNullifierWithTree(aliceSpend.PrivateKey, big.NewInt(int64(aliceProof.TreeNumber)), aliceProof.Indices, new(big.Int).SetBytes(vaultAddr.Bytes()), merkleDepth)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}

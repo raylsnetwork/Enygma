@@ -53,7 +53,7 @@ func keys(t *testing.T) (pkPath, vkPath string, vk groth16.VerifyingKey) {
 func usdrFeeCase(t *testing.T, salt0 int64) ht.Case {
 	t.Helper()
 	cfg := templates.UsdrFeeConfig
-	in := ht.NewNote(t, 12345, 100, 3, cfg.TmMerkleTreeDepth)
+	in := ht.NewNote(t, 12345, 100, 3, cfg.TmMerkleTreeDepth, ht.Vault)
 	fee := big.NewInt(20)
 	values := []*big.Int{fee, big.NewInt(80)} // == 100
 	pks := []*big.Int{ht.Hash(t, big.NewInt(31337)), in.Pk}

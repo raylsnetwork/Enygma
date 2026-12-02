@@ -54,7 +54,7 @@ func keys(t *testing.T) (pkPath, vkPath string, vk groth16.VerifyingKey) {
 func payment2inCase(t *testing.T, salt0 int64) ht.Case {
 	t.Helper()
 	cfg := templates.Payment2inConfig
-	in := ht.NewNote(t, 12345, 100, 7, cfg.TmMerkleTreeDepth)
+	in := ht.NewNote(t, 12345, 100, 7, cfg.TmMerkleTreeDepth, ht.Vault)
 	values := []*big.Int{big.NewInt(60), big.NewInt(40)}
 	pks := []*big.Int{ht.Hash(t, big.NewInt(999)), in.Pk}
 	salts := []*big.Int{big.NewInt(salt0), in.ChangeSalt}

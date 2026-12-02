@@ -147,7 +147,7 @@ func TestV2PaymentFee_NoValueInflation(t *testing.T) {
 	inflated := big.NewInt(1010)
 	d := depositIntoVault(t, ctx, client, vault, erc20, vaultAddr, owner, deposit, tokenId, merkleDepth)
 
-	nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, merkleDepth)
+	nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, vaultInt(vaultAddr), merkleDepth)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestV2PaymentFee_NoValueInflation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateProof (inflated note): %v", err)
 	}
-	nf2, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(mp.TreeNumber)), mp.Indices, merkleDepth)
+	nf2, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(mp.TreeNumber)), mp.Indices, vaultInt(vaultAddr), merkleDepth)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestV2PaymentFee_HonestFeeStillWorks(t *testing.T) {
 
 	deposit, pay, change, fee := big.NewInt(10), big.NewInt(6), big.NewInt(3), big.NewInt(1)
 	d := depositIntoVault(t, ctx, client, vault, erc20, vaultAddr, owner, deposit, tokenId, merkleDepth)
-	nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, merkleDepth)
+	nullifier, err := core.GetNullifierWithTree(d.spend.PrivateKey, big.NewInt(int64(d.merkleProof.TreeNumber)), d.merkleProof.Indices, vaultInt(vaultAddr), merkleDepth)
 	if err != nil {
 		t.Fatalf("GetNullifierWithTree: %v", err)
 	}

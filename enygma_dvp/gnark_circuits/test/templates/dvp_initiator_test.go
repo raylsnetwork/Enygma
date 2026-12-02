@@ -72,9 +72,13 @@ func buildValidDvpInitiatorWitness(t *testing.T) *dvpInitiatorTestWitness {
 	}
 	w.root = root
 
+	// Any non-zero value; on-chain it is the address of the vault the input
+	// note is spent in.
+	w.vault = new(big.Int).SetBytes([]byte{0x5e, 0x11, 0x0a, 0x7c, 0x09, 0xd1, 0x3b, 0x42})
+
 	// globalIdx = treeNumber*2^depth + pathIndex = 0*4 + 0 = 0
 	globalIdx := big.NewInt(0)
-	w.nullifier, err = poseidon.Hash([]*big.Int{w.skAlice, globalIdx})
+	w.nullifier, err = poseidon.Hash([]*big.Int{w.skAlice, globalIdx, w.vault})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +111,6 @@ func buildValidDvpInitiatorWitness(t *testing.T) *dvpInitiatorTestWitness {
 
 	// Any non-zero value; on-chain it is the counterparty vault's address.
 	w.counterVault = new(big.Int).SetBytes([]byte{0xa3, 0x4b, 0x0b, 0xb5, 0xf2, 0xd8, 0xc1, 0x67})
-	// Any non-zero value; on-chain it is the address of the vault the input
-	// note is spent in.
-	w.vault = new(big.Int).SetBytes([]byte{0x5e, 0x11, 0x0a, 0x7c, 0x09, 0xd1, 0x3b, 0x42})
-
 	return w
 }
 

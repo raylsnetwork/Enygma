@@ -199,7 +199,7 @@ const (
 	// bit at that level, up to a root its vault has had.
 	FormulaMerklePath FormulaName = "merklePath"
 	// FormulaNullifier is a spent note's nullifier, Poseidon(sk_spend,
-	// tree·2^depth + leaf index), as its vault publishes it.
+	// tree·2^depth + leaf index, vault), as its vault publishes it.
 	FormulaNullifier FormulaName = "nullifier"
 	// FormulaConservation is a Payment proof's value conservation, Σin =
 	// Σout with no fee in the circuit, and its range check: every amount
