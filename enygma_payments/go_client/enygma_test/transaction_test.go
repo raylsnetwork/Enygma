@@ -66,15 +66,9 @@ func pedersenCommitment(v, r *big.Int) *babyjub.Point {
 	return babyjub.NewPoint().Projective().Add(vG.Projective(), rH.Projective()).Affine()
 }
 
-// regCommit and mintCommit build the pre-computed commitment points
-// registerAccount/mintSupply now take instead of a raw randomness scalar
-// or r=0 (Fix H-02 residual). r is whatever off-chain secret blinding
-// factor the caller chose; nothing about these helpers is test-specific.
-func regCommit(r *big.Int) (x, y *big.Int) {
-	pt := pedersenCommitment(big.NewInt(0), r)
-	return pt.X, pt.Y
-}
-
+// mintCommitPt builds the pre-computed commitment point Com(amount, r)
+// mintSupply takes instead of a raw randomness scalar or r=0 (Fix H-02
+// residual). r is whatever off-chain secret blinding factor the caller chose.
 func mintCommitPt(amount, r *big.Int) (x, y *big.Int) {
 	pt := pedersenCommitment(amount, r)
 	return pt.X, pt.Y
@@ -396,34 +390,28 @@ const (
 	transferAmt = 100
 	mintAmt     = 500
 
-	// Bank 0 credentials. prevR is the randomness used at registration;
-	// prevV is the minted amount. These fix the Pedersen commitment to Com(500, 67890).
+	// Bank 0 credentials. Every account registers at the identity Com(0, 0),
+	// so bank 0's balance after its mint is Com(prevV, prevR): prevV is the
+	// minted amount and prevR the mint's blinding factor, Com(500, 67890).
 	senderSk    = 424242
 	senderPrevR = 67890
 	senderPrevV = mintAmt
 
-	// Fix H-02 residual: registerAccount/mintSupply no longer take raw
-	// randomness/r=0 on chain — they take a pre-computed commitment point.
-	// senderRegR and senderMintR are split so senderRegR + senderMintR ==
-	// senderPrevR exactly, preserving every existing
-	// PreviousSenderRandomValue == senderPrevR assumption throughout this
-	// suite (see the comment above) without touching any downstream
-	// proof-building code — only the registerAccount/mintSupply call
-	// sites themselves change.
-	senderRegR  = 50000
-	senderMintR = senderPrevR - senderRegR // 17890
+	// senderMintR is the blinding factor of bank 0's mint commitment
+	// (mintSupply takes the point Com(amount, r_mint), never r_mint). The
+	// account starts at Com(0, 0), so it is the whole of senderPrevR.
+	senderMintR = senderPrevR
 
 	// USDr fee amounts/credentials — a second, independent balance ledger
-	// for paying the relayer, unrelated to the main asset's mint/registration
-	// randomness above. usdrPrevR MUST differ from senderPrevR (and from
-	// every other bank's own usdrPrevR) — the nullifier derives from
-	// PreviousSenderRandomValue+SecretKey only (see USDrCircuit.Define),
-	// with no domain-separation constant protecting it, so reusing
-	// senderPrevR here would make the USDr proof's nullifier collide with
-	// the main proof's.
+	// for paying the relayer. Every account's USDr balance starts at the
+	// identity Com(0, 0) and mintUsdrSupply adds amount*G, so the sender's
+	// USDr balance opens as (usdrPrevV, usdrPrevR) with usdrPrevR = 0 until
+	// its first USDr transfer. The USDr proof's nullifier has the main
+	// proof's formula, Poseidon(Poseidon(prevR, sk) mod P, BlockNumber); the
+	// contract records the two in separate sets.
 	usdrMintAmt = 200
 	usdrFeeAmt  = 10
-	usdrPrevR   = 13579
+	usdrPrevR   = 0
 	usdrPrevV   = usdrMintAmt
 )
 
@@ -537,18 +525,11 @@ func TestFullTransactionFlow(t *testing.T) {
 	// Each bank has its own registered key: it confirms fingerprints from
 	// it, and the test-local relayer runs as bank relayFeeSlot.
 	banks := newRelayBanks(t, client, privKey, mkAuth)
-	// Register banks with accountIds 1-6, each under its own address.
-	// Bank 0 registers with senderRegR (not senderPrevR directly) since it
-	// mints below too — senderRegR + senderMintR == senderPrevR, see that
-	// constant's comment. Banks 1-5 never mint in this test, so their
-	// registration commitment can reuse senderPrevR as-is unchanged.
+	// Register banks with accountIds 1-6, each under its own address. Each
+	// starts at the identity Com(0, 0); bank 0's mint below gives it the
+	// opening (mintAmt, senderMintR = senderPrevR).
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		rcpt := waitTx(instance.RegisterAccount(mkAuth(), banks.addrs[i], big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{}))
+		rcpt := waitTx(instance.RegisterAccount(mkAuth(), banks.addrs[i], big.NewInt(int64(i+1)), pks[i], []byte{}))
 		if rcpt.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}

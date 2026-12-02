@@ -106,18 +106,16 @@ func TestH15NonParticipantSurvivesRollover(t *testing.T) {
 		t.Fatalf("bystander pk: %v", err)
 	}
 	bystanderPk.Mod(bystanderPk, curveP)
-	// Fix H-02 residual: this account never proves anything in this test
-	// (only its balance commitment's before/after equality is checked), so
-	// the exact blinding factors don't need to match any downstream value —
-	// senderPrevR/senderMintR are reused here purely as convenient nonzero
-	// constants, same as everywhere in this suite that isn't senderIdx.
-	bcx, bcy := regCommit(big.NewInt(senderPrevR))
+	// This account never proves anything in this test (only its balance
+	// commitment's before/after equality is checked), so its mint's
+	// blinding factor need not match any downstream value: senderMintR is
+	// reused as a convenient nonzero constant.
 	// One account per address (#260), and freshSetup gave the owner's to its
 	// last bank, so the bystander gets an address of its own. It never sends
 	// anything, so no key is needed behind it.
 	bystanderAddr := common.BigToAddress(big.NewInt(0xb7574d))
 	if r := waitTx(instance.RegisterAccount(mkAuth(), bystanderAddr,
-		big.NewInt(bystanderId), bystanderPk, bcx, bcy, []byte{})); r.Status != 1 {
+		big.NewInt(bystanderId), bystanderPk, []byte{})); r.Status != 1 {
 		t.Fatal("registering bystander account failed")
 	}
 	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))

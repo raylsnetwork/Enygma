@@ -130,14 +130,7 @@ func c04Setup(t *testing.T, client *ethclient.Client) (*enygma.Enygma, []c04Bank
 			t.Fatalf("pk[%d]: %v", i, err)
 		}
 		pk.Mod(pk, curveP)
-		// Fix H-02 residual: registerAccount takes a pre-computed
-		// commitment now. buildTransferSignal reads balances directly off
-		// chain (not by independently recomputing them from a known R),
-		// so unlike freshSetup's callers, no specific R value needs to be
-		// preserved here — reusing senderPrevR for every bank's
-		// registration blinding is fine.
-		cx, cy := regCommit(big.NewInt(senderPrevR))
-		waitTx(instance.RegisterAccount(ownerAuth(), addr, big.NewInt(banks[i].accountID), pk, cx, cy, []byte{}))
+		waitTx(instance.RegisterAccount(ownerAuth(), addr, big.NewInt(banks[i].accountID), pk, []byte{}))
 	}
 
 	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))
@@ -147,7 +140,7 @@ func c04Setup(t *testing.T, client *ethclient.Client) (*enygma.Enygma, []c04Bank
 	for i := range banks {
 		accountIds[i] = banks[i].accountID
 	}
-	setupMockUsdr(t, client, ownerAuth, waitTx, instance, accountIds)
+	setupMockUsdr(t, client, ownerAuth, waitTx, instance)
 
 	return instance, banks, enygmaAddr
 }

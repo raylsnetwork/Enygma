@@ -20,7 +20,6 @@
 //	OWNER_PRIVATE_KEY=<hex>       \
 //	BANK_ETH_PRIVATE_KEY=<hex>    \
 //	BANK_SK=<decimal>             \
-//	BANK_REG_R=<decimal>          \
 //	go run ./cmd/register_bank --account-id 1 [--view-key-file ./keys/bank_1_ek.bin]
 //
 // Required env vars (never as command-line arguments — Fix M-10):
@@ -35,12 +34,10 @@
 //	                       registered on-chain — the same derivation
 //	                       every circuit and go_client/enygma_test helper
 //	                       already uses
-//	BANK_REG_R           — the registration blinding factor; the initial
-//	                       commitment Com(0, r) is derived from it and
-//	                       registered on-chain (matches
-//	                       registerAccount's existing "caller supplies a
-//	                       pre-computed commitment, not raw randomness"
-//	                       convention — Fix H-02 residual)
+//
+// The account starts at the identity Com(0, 0) (registerAccount takes no
+// starting commitment), so its running blinding factor starts at 0; its
+// first secret one comes from its first mint's r_mint or its first transfer.
 //
 // Optional:
 //
@@ -94,7 +91,6 @@ func main() {
 	ownerKeyHex := requireEnv("OWNER_PRIVATE_KEY")
 	bankKeyHex := strings.TrimPrefix(requireEnv("BANK_ETH_PRIVATE_KEY"), "0x")
 	sk := requireBigIntEnv("BANK_SK")
-	regR := requireBigIntEnv("BANK_REG_R")
 
 	var viewKey []byte
 	if *viewKeyFile != "" {
@@ -159,14 +155,9 @@ func main() {
 	}
 	publicKey := new(big.Int).Mod(pkHash, curve.P)
 
-	// Initial commitment Com(0, regR) — matches registerAccount's
-	// existing convention (Fix H-02 residual): the caller supplies a
-	// pre-computed commitment point, never raw randomness in calldata.
-	commitPt := curve.PedersenCommitment(big.NewInt(0), regR)
-
 	log.Printf("registering bank address %s as accountId=%d (publicKey=%s)", bankAddr.Hex(), *accountID, publicKey)
 
-	tx, err := instance.RegisterAccount(auth, bankAddr, big.NewInt(*accountID), publicKey, commitPt.X, commitPt.Y, viewKey)
+	tx, err := instance.RegisterAccount(auth, bankAddr, big.NewInt(*accountID), publicKey, viewKey)
 	if err != nil {
 		log.Fatalf("registerAccount: %v", err)
 	}

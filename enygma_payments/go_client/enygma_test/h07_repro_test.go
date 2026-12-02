@@ -75,8 +75,7 @@ func TestH07_UnregisteredParticipantRejected(t *testing.T) {
 	ownerAuth.GasLimit = 8_000_000
 	ownerAuth.GasPrice = gasPrice
 
-	fillerCx, fillerCy := regCommit(big.NewInt(424242))
-	_, fillerErr := instance.RegisterAccount(ownerAuth, ownerAddr, big.NewInt(200), big.NewInt(999999), fillerCx, fillerCy, []byte{})
+	_, fillerErr := instance.RegisterAccount(ownerAuth, ownerAddr, big.NewInt(200), big.NewInt(999999), []byte{})
 	if fillerErr == nil {
 		t.Fatal("FAIL: registerAccount(id=200) was accepted while only ids 1..6 exist — an in-range gap can be created again")
 	}
