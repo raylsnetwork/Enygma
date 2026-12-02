@@ -15,29 +15,30 @@ import (
 
 const phase2SealFile = "ceremony-seal.json"
 
-// verifyKeys is the release check after independently replaying both phases.
-// The approved digests must come from that review, outside the installed bundle.
+// verifyKeys is the release check after independently importing the SRS
+// again and replaying Phase 2. The approved digests must come from that
+// review, outside the installed bundle.
 func verifyKeys(fs *flag.FlagSet) func([]string, io.Writer) error {
 	name := fs.String("ceremony", "", "approved protocol name")
-	srs := fs.String("srs", "", "Phase 1 SRS, with its seal record beside it")
+	srs := fs.String("srs", "", "the SRS, imported from Hermez's powers of tau, with its record beside it (<srs>.json)")
 	r1cs := fs.String("r1cs", "", "fresh export of the release circuits, with keys.json")
 	keys := fs.String("keys", "", "installed key directory, with its Phase 2 seal record")
-	phase1Hash := fs.String("phase1-seal-sha256", "", "approved SHA-256 of the Phase 1 seal record")
+	srsHash := fs.String("srs-record-sha256", "", "approved SHA-256 of the SRS's record")
 	phase2Hash := fs.String("phase2-seal-sha256", "", "approved SHA-256 of the Phase 2 seal record")
 	return func(args []string, out io.Writer) error {
 		if len(args) != 0 || *name == "" || *srs == "" || *r1cs == "" || *keys == "" {
-			return fmt.Errorf("%w: give -ceremony, -srs, -r1cs, -keys and both approved seal digests", errUsage)
+			return fmt.Errorf("%w: give -ceremony, -srs, -r1cs, -keys and both approved records' digests", errUsage)
 		}
-		if err := verifyInstalledKeys(*name, *srs, *r1cs, *keys, *phase1Hash, *phase2Hash); err != nil {
+		if err := verifyInstalledKeys(*name, *srs, *r1cs, *keys, *srsHash, *phase2Hash); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(out, "Verified %s's installed circuits and keys against both approved ceremony seals.\n", *name)
+		_, err := fmt.Fprintf(out, "Verified %s's installed circuits and keys against the approved SRS and Phase 2 records.\n", *name)
 		return err
 	}
 }
 
-func verifyInstalledKeys(name, srs, r1cs, keys, phase1Hash, phase2Hash string) error {
-	phase1, err := readApprovedSeal(srs+".json", phase1Hash, "srs")
+func verifyInstalledKeys(name, srs, r1cs, keys, srsHash, phase2Hash string) error {
+	imported, err := readApprovedSeal(srs+".json", srsHash, "srs")
 	if err != nil {
 		return err
 	}
@@ -48,15 +49,15 @@ func verifyInstalledKeys(name, srs, r1cs, keys, phase1Hash, phase2Hash string) e
 	if phase2.Ceremony != name {
 		return fmt.Errorf("Phase 2 sealed %q, expected %q", phase2.Ceremony, name)
 	}
-	if phase1.SRS != phase2.SRS {
-		return fmt.Errorf("Phase 2 used a different SRS from the approved Phase 1")
+	if imported.SRS != phase2.SRS {
+		return fmt.Errorf("Phase 2 used a different SRS from the approved one")
 	}
-	// The SRS names the Phase 1 it seals, and the Phase 2 record says so
-	// (audit H1): it must be the approved Phase 1, head, count and round.
-	if p := phase2.Phase1; p == nil || p.Head != phase1.Head || int(p.Contributions) != phase1.Contributions || p.DrandRound != phase1.Beacon.DrandRound {
-		return fmt.Errorf("Phase 2's SRS names another Phase 1 than the approved one, or none")
+	// The SRS names the powers of tau it was imported from, and the Phase 2
+	// record says so (ADR 0010): it must be the approved import.
+	if p := phase2.Import; p == nil || *p != *imported.Import {
+		return fmt.Errorf("Phase 2's SRS names another import than the approved SRS's, or none")
 	}
-	if err := requireFileHash(srs, phase1.SRS); err != nil {
+	if err := requireFileHash(srs, imported.SRS); err != nil {
 		return err
 	}
 
@@ -88,10 +89,14 @@ func verifyInstalledKeys(name, srs, r1cs, keys, phase1Hash, phase2Hash string) e
 	return nil
 }
 
+// readApprovedSeal reads the record at path, which must have the approved
+// sha256 pin and be of kind: an SRS's, of Hermez's powers of tau imported
+// (ADR 0010), or a Phase 2 seal's, with contributions and a drand round;
+// neither a rehearsal's.
 func readApprovedSeal(path, pin, kind string) (sealRecord, error) {
 	want, err := hex.DecodeString(pin)
 	if err != nil || len(want) != sha256.Size {
-		return sealRecord{}, fmt.Errorf("%w: %s needs an approved seal SHA-256", errUsage, path)
+		return sealRecord{}, fmt.Errorf("%w: %s needs an approved record SHA-256", errUsage, path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -104,13 +109,27 @@ func readApprovedSeal(path, pin, kind string) (sealRecord, error) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		return sealRecord{}, fmt.Errorf("read %s: %w", path, err)
 	}
-	if record.Kind != kind || record.Contributions < 1 || record.Beacon.Unverified || record.Beacon.DrandRound == 0 {
-		return sealRecord{}, fmt.Errorf("%s is not a contributed %s seal with a verified drand round", path, kind)
+	if record.Kind != kind {
+		return sealRecord{}, fmt.Errorf("%s is a record of kind %q, not %q", path, record.Kind, kind)
 	}
-	// A rehearsal's seal, or one that found no contributor lined up in its
-	// chain, is no production seal (the remediation review, §2).
-	if record.Rehearsal || len(record.Included) == 0 {
-		return sealRecord{}, fmt.Errorf("%s is a rehearsal's seal, or names no contributor lined up for the phase it sealed (included)", path)
+	// A rehearsal's record is no production one (the remediation review, §2).
+	if record.Rehearsal {
+		return sealRecord{}, fmt.Errorf("%s is a rehearsal's seal", path)
+	}
+	switch kind {
+	case "srs":
+		if record.Import == nil || *record.Import != *importOf(ceremony.Hermez()) {
+			return sealRecord{}, fmt.Errorf("%s is not the record of an SRS imported from Hermez's powers of tau", path)
+		}
+	case "keys":
+		if record.Contributions < 1 || record.Beacon.Unverified || record.Beacon.DrandRound == 0 {
+			return sealRecord{}, fmt.Errorf("%s is not a contributed keys seal with a verified drand round", path)
+		}
+		// A seal that found no contributor lined up in its chain is no
+		// production seal (the remediation review, §2).
+		if len(record.Included) == 0 {
+			return sealRecord{}, fmt.Errorf("%s names no contributor lined up for the phase it sealed (included)", path)
+		}
 	}
 	return record, nil
 }

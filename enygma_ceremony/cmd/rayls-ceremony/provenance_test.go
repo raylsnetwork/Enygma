@@ -45,10 +45,9 @@ func cubic(t *testing.T) string {
 }
 
 // TestPhase2NamesItsPhase1 (audit H1): a Phase 2 starts, is verified and is
-// sealed only from the SRS announced for it, by its sha256, or from the
-// seal of the Phase 1 transcript given (-phase1); an SRS another Phase 1
-// sealed, even one claiming the announced head, is refused; and the SRS,
-// the seal record and info say which Phase 1 it is.
+// sealed only from the SRS announced for it, by its sha256; an SRS another
+// Phase 1 sealed, even one claiming the announced head, is refused; and the
+// SRS, the seal record and info say which Phase 1 it is.
 func TestPhase2NamesItsPhase1(t *testing.T) {
 	p1, srs, srsHash := phase1Transcript(t)
 	r1cs := cubic(t)
@@ -67,7 +66,7 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		t.Fatalf("phase1-seal: %d\n%s%s", code, stdout, stderr)
 	}
 	data := readFile(t, forged)
-	headAt := len("ENYGMA-CEREMONY\x02") + 1 + 8 // after the header and the domain
+	headAt := len("ENYGMA-CEREMONY\x03") + 1 + 8 + 1 // after the header, the domain and the origin
 	copy(data[headAt:headAt+32], readFileHash(t, filepath.Join(p1, "state-2")))
 	if err := os.WriteFile(forged, data, 0o644); err != nil {
 		t.Fatal(err)
@@ -99,41 +98,6 @@ func TestPhase2NamesItsPhase1(t *testing.T) {
 		code, stdout, stderr = newPhase2("-srs", srs, "-srs-sha256", srsHash, "-rehearsal")
 		if code != 0 || !strings.Contains(stdout, "the seal of Phase 1 up to head "+sha256Hex(t, filepath.Join(p1, "state-2"))+" (2 contributions)") {
 			t.Fatalf("phase2-new: exit %d\n%s%s", code, stdout, stderr)
-		}
-	})
-	t.Run("verify -phase1 reseals Phase 1, and takes its seal only", func(t *testing.T) {
-		announced := sha256Hex(t, filepath.Join(p1, "state-2"))
-		code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-phase1", p1, "-phase1-head", announced, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic")
-		if code != 0 || !strings.Contains(stdout, "Resealed Phase 1") || !strings.Contains(stdout, "OK: test's Phase 2, on the SRS of sha256 "+srsHash) {
-			t.Fatalf("verify -phase1: exit %d\n%s%s", code, stdout, stderr)
-		}
-		code, stdout, stderr = runCommand("verify", "-dir", p2, "-srs", forged, "-phase1", p1, "-phase1-head", announced, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic")
-		if code != 1 || !strings.Contains(stderr, "is not that Phase 1's seal") {
-			t.Fatalf("verify -phase1 of a forged SRS: exit %d, want 1\n%s%s", code, stdout, stderr)
-		}
-		// The SRS of another Phase 1, given with that Phase 1's own
-		// transcript, reseals to itself: only the announced head tells it
-		// from the announced Phase 1's seal.
-		otherSRS := filepath.Join(t.TempDir(), "other.srs")
-		if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", other, "-head", sha256Hex(t, filepath.Join(other, "state-2")),
-			"-unverified-beacon", strings.Repeat("a5", 32), "-out", otherSRS); code != 0 {
-			t.Fatalf("phase1-seal: %d\n%s%s", code, stdout, stderr)
-		}
-		code, stdout, stderr = runCommand("verify", "-dir", p2, "-srs", otherSRS, "-phase1", other, "-phase1-head", announced, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic")
-		if code != 1 || !strings.Contains(stderr, "not the announced "+announced) {
-			t.Fatalf("verify -phase1 of another Phase 1 with its own transcript: exit %d, want 1\n%s%s", code, stdout, stderr)
-		}
-		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-phase1", p1, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic"); code != 2 {
-			t.Fatalf("verify -phase1 without -phase1-head: exit %d, want 2\n%s%s", code, stdout, stderr)
-		}
-		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-r1cs", r1cs, "-circuits", "Cubic"); code != 2 {
-			t.Fatalf("verify -srs alone: exit %d, want 2\n%s%s", code, stdout, stderr)
-		}
-		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-srs-sha256", srsHash, "-phase1", p1, "-phase1-head", announced, "-rehearsal", "-r1cs", r1cs, "-circuits", "Cubic"); code != 2 {
-			t.Fatalf("verify with both -srs-sha256 and -phase1: exit %d, want 2\n%s%s", code, stdout, stderr)
-		}
-		if code, stdout, stderr := runCommand("verify", "-dir", p2, "-srs", srs, "-phase1", p1, "-phase1-head", announced, "-unsigned", "-r1cs", r1cs, "-circuits", "Cubic"); code != 1 || !strings.Contains(stderr, "rehearsal") {
-			t.Fatalf("verify -phase1 of a rehearsal's SRS, not told so: exit %d, want 1\n%s%s", code, stdout, stderr)
 		}
 	})
 	t.Run("info says what an SRS and a Phase 2 build on", func(t *testing.T) {

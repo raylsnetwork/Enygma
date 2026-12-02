@@ -24,8 +24,10 @@ import (
 )
 
 // magic opens every state file; its last byte is the format version. Format
-// 2's SRS carries its provenance (audit H1); format 1's are refused.
-const magic = "ENYGMA-CEREMONY\x02"
+// 2's SRS carries its provenance (audit H1), format 3's its origin, a
+// Phase 1 sealed or a powers of tau imported (ADR 0010); formats 1 and 2
+// are refused.
+const magic = "ENYGMA-CEREMONY\x03"
 
 // Kind is what a state file holds.
 type Kind uint8

@@ -182,25 +182,27 @@ with a new round. Choose a later round in advance when the checks below need mor
    `verify -drand R` also refuses a chain whose last contribution was accepted at or after R came
    out, as the seal does. A pin, a head or a receipt given with nothing in it (an unset shell
    variable) is refused, not taken as left out.
-2. Phase 1: `rayls-ceremony phase1-seal -transcript <the phase dir, or your copy> -head <the head> -include <lined-up receipts>
-   -drand R -close-at C -key <the key> -out phase1.srs` (`-key`, the key announced, checks each
-   signature as it seals. Supply the announced key when using a source build. Use `-unsigned`
-   only for a phase independently announced as unsigned. A nested Phase 1 reseal inherits that
-   choice, with `-phase1-key` or `-phase1-unsigned` available when its announcement differs). Announce the SRS's sha256 beside the head and round.
-3. **Before any Phase 2 opens**, at least one party independent of the operator reseals Phase 1 from
-   the static copy with the announced head, round and close, and the published receipts of
-   contributors they trust (`-include`), and publishes the sha256 they got. It
-   must be the announced one. A Phase 2 is only as sound as the SRS it starts from.
-4. Each Phase 2 starts from that SRS (`phase2-new … -srs phase1.srs -srs-sha256 <announced>`), is
+2. The SRS is not sealed: it is imported from Hermez's powers of tau, once, before any Phase 2
+   ([ADR 0010](../docs/adr/0010-the-srs-is-imported-from-hermezs-powers-of-tau.md)):
+   `rayls-ceremony srs-import -ptau powersOfTau28_hez_final_18.ptau -out ceremony.srs`. Announce
+   the SRS's sha256. (A rehearsal's own Phase 1 seals with `rayls-ceremony phase1-seal -transcript
+   <the phase dir, or your copy> -head <the head> -include <lined-up receipts> -drand R -close-at C
+   -key <the key> -out phase1.srs`; `-key`, the key announced, checks each signature as it seals,
+   and `-unsigned` is only for a phase independently announced as unsigned.)
+3. **Before any Phase 2 opens**, at least one party independent of the operator checks the powers
+   of tau (its sha256 and BLAKE2b, and `snarkjs powersoftau verify`), imports it, and publishes
+   the SRS's sha256 they got. It must be the announced one. A Phase 2 is only as sound as the SRS
+   it starts from.
+4. Each Phase 2 starts from that SRS (`phase2-new … -srs ceremony.srs -srs-sha256 <announced>`), is
    served with it (`coordinate -srs … -srs-sha256 … -r1cs …`) and closes as above. Seal with
-   `rayls-ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <announced digest>
+   `rayls-ceremony phase2-seal -ceremony <protocol> -srs ceremony.srs -srs-sha256 <announced digest>
    -r1cs <circuit directory> -transcript <phase directory> -head <announced head>
    -include <lined-up receipts> -key <announced key> -drand <R> -close-at <C> -keys <new directory>`. Its
    `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
    `"unverified": true`.
 5. Approve the keys as the README says
    ([Approving production keys and verifiers](README.md#approving-production-keys-and-verifiers)):
-   publish the approved sha256s of both seals' records; run `verify-keys` on the sealed directory
+   publish the approved sha256s of the SRS's record and the seal's; run `verify-keys` on the sealed directory
    against them; only then deploy, and only keys a record names; and run `verify-keys` again on the
    installed keys.
 

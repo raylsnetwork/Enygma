@@ -29,8 +29,8 @@ Both deployment scripts require the following settings outside local Hardhat.
 
 | Setting | Value |
 | --- | --- |
-| `CEREMONY_SRS` | Absolute path to the approved Phase 1 SRS, beside its JSON seal |
-| `CEREMONY_PHASE1_SEAL_SHA256` | Release-approved SHA-256 of the Phase 1 seal record |
+| `CEREMONY_SRS` | Absolute path to the approved SRS, imported from Hermez's powers of tau, beside its JSON record |
+| `CEREMONY_SRS_RECORD_SHA256` | Release-approved SHA-256 of the SRS's record |
 | `CEREMONY_PHASE2_SEAL_SHA256` | Release-approved SHA-256 of the payments Phase 2 seal record |
 | `REVIEWED_VERIFIER_ARTIFACT` | Reviewed transfer verifier build from the approved `Enygma` VK |
 | `VERIFIER_CHANGE_DELAY` | Seconds a verifier replacement waits, digits only, from `86400` (one day) to `2592000` (30 days) |

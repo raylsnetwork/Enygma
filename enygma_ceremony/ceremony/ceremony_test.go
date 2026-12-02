@@ -19,6 +19,7 @@ import (
 	"github.com/consensys/gnark/frontend"
 
 	"enygma_ceremony/internal/testcircuits"
+	"enygma_ceremony/internal/testptau"
 )
 
 // Stand-ins for a drand round's randomness.
@@ -584,10 +585,13 @@ func TestGnarksDomainIsTheStatesDomain(t *testing.T) {
 	}{
 		// As in TestCraftedCountsAreRefusedBeforeAllocating.
 		{"phase 1", f.p1[1], headerLen + 8 + 4 + 3*(32+64)},
-		// After the header, n (8) and the provenance (head 32, count 4,
+		// After the header, n (8), the origin (1) and the provenance (head 32, count 4,
 		// drand round 8, close 8, the beacon after its length), gnark's SRS
 		// opens with its domain size.
-		{"SRS", f.srs, headerLen + 8 + 32 + 4 + 8 + 8 + 1 + len(beaconA)},
+		{"SRS", f.srs, headerLen + 8 + 1 + 32 + 4 + 8 + 8 + 1 + len(beaconA)},
+		// An imported SRS's origin is the file's sha256 (32), its BLAKE2b
+		// (64) and its count (4).
+		{"imported SRS", importedSRS(t, 6), headerLen + 8 + 1 + 32 + 64 + 4},
 	} {
 		for _, domain := range []uint64{0, 1, 2, 32, 128} {
 			t.Run(fmt.Sprintf("%s with gnark's domain %d", c.name, domain), func(t *testing.T) {
@@ -607,6 +611,17 @@ func TestGnarksDomainIsTheStatesDomain(t *testing.T) {
 			})
 		}
 	}
+}
+
+// importedSRS imports a toy powers of tau of 2^power, in a rehearsal, and
+// returns the SRS's path.
+func importedSRS(t testing.TB, power uint32) string {
+	t.Helper()
+	srs := filepath.Join(t.TempDir(), "imported.srs")
+	if _, err := ImportPTAU(srs, writePTAU(t, testptau.New(power, 7, 11, 13, 2)), true); err != nil {
+		t.Fatal(err)
+	}
+	return srs
 }
 
 // beUint reads a big-endian unsigned integer of up to 8 bytes.
@@ -717,24 +732,24 @@ func TestSRSNamesItsPhase1(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Provenance{Head: sha256.Sum256(readFile(t, f.p1[2])), Contributions: 2, Beacon: Beacon{Value: beaconA}}
-	if i.Phase1 == nil || i.Phase1.Head != want.Head || i.Phase1.Contributions != 2 || !bytes.Equal(i.Phase1.Beacon.Value, beaconA) ||
-		i.Phase1.Beacon.DrandRound != 0 || !i.Phase1.Beacon.CloseAt.IsZero() || i.Index != 2 {
-		t.Fatalf("the SRS says %+v, want %+v", i.Phase1, want)
+	if i.Origin.Phase1 == nil || i.Origin.Phase1.Head != want.Head || i.Origin.Phase1.Contributions != 2 || !bytes.Equal(i.Origin.Phase1.Beacon.Value, beaconA) ||
+		i.Origin.Phase1.Beacon.DrandRound != 0 || !i.Origin.Phase1.Beacon.CloseAt.IsZero() || i.Index != 2 {
+		t.Fatalf("the SRS says %+v, want %+v", i.Origin.Phase1, want)
 	}
 	drand := Beacon{Value: beaconB, DrandRound: 12345, CloseAt: time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)}
 	other := f.path("srs-drand")
 	if _, err := SealPhase1(other, drand, chainOf(t, f.p1[1:])); err != nil {
 		t.Fatal(err)
 	}
-	if i, err := Inspect(other); err != nil || i.Phase1.Beacon.DrandRound != drand.DrandRound || !i.Phase1.Beacon.CloseAt.Equal(drand.CloseAt) {
-		t.Fatalf("the SRS sealed with drand round %d says %+v (%v)", drand.DrandRound, i.Phase1, err)
+	if i, err := Inspect(other); err != nil || i.Origin.Phase1.Beacon.DrandRound != drand.DrandRound || !i.Origin.Phase1.Beacon.CloseAt.Equal(drand.CloseAt) {
+		t.Fatalf("the SRS sealed with drand round %d says %+v (%v)", drand.DrandRound, i.Origin.Phase1, err)
 	}
 	t.Run("refuses a provenance no seal writes", func(t *testing.T) {
 		for name, edit := range map[string]func(*srsFile){
-			"no contributions":           func(s *srsFile) { s.prov.Contributions = 0 },
-			"a beacon too short":         func(s *srsFile) { s.prov.Beacon.Value = beaconA[:MinBeacon-1] },
-			"a drand round and no close": func(s *srsFile) { s.prov.Beacon.DrandRound = 5 },
-			"a close and no drand round": func(s *srsFile) { s.prov.Beacon.CloseAt = time.Unix(1, 0) },
+			"no contributions":           func(s *srsFile) { s.origin.Phase1.Contributions = 0 },
+			"a beacon too short":         func(s *srsFile) { s.origin.Phase1.Beacon.Value = beaconA[:MinBeacon-1] },
+			"a drand round and no close": func(s *srsFile) { s.origin.Phase1.Beacon.DrandRound = 5 },
+			"a close and no drand round": func(s *srsFile) { s.origin.Phase1.Beacon.CloseAt = time.Unix(1, 0) },
 		} {
 			s, _, err := readSRS(f.srs)
 			if err != nil {
@@ -794,8 +809,8 @@ func TestPhase2StartsOnlyFromTheAnnouncedSRS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	phase1 := sealed.Phase1
-	if want := sha256.Sum256(readFile(t, f.p1[2])); phase1.Head != want || phase1.Contributions != 2 {
+	phase1 := sealed.Origin.Phase1
+	if want := sha256.Sum256(readFile(t, f.p1[2])); phase1 == nil || phase1.Head != want || phase1.Contributions != 2 {
 		t.Fatalf("SealPhase2 reports %+v, want Phase 1's head %x", phase1, want)
 	}
 	// What it reports it wrote is what it wrote (audit I8: the record is
@@ -823,19 +838,22 @@ func TestPhase2StartsOnlyFromTheAnnouncedSRS(t *testing.T) {
 	}
 }
 
-// TestFormat1IsRefused: a state file of format 1, from before an SRS
-// carried its provenance, is not read as one of format 2.
-func TestFormat1IsRefused(t *testing.T) {
+// TestOlderFormatsAreRefused: a state file of format 1, from before an SRS
+// carried its provenance, or of format 2, from before it carried its
+// origin, is not read as one of format 3.
+func TestOlderFormatsAreRefused(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{f.p1[1], f.srs, f.p2[1]} {
-		data := readFile(t, path)
-		data[len(magic)-1] = 1
-		old := path + "-format-1"
-		if err := os.WriteFile(old, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Inspect(old); !errors.Is(err, ErrFormat) {
-			t.Errorf("%s of format 1: %v, want %v", filepath.Base(path), err, ErrFormat)
+	for _, version := range []byte{1, 2} {
+		for _, path := range []string{f.p1[1], f.srs, f.p2[1]} {
+			data := readFile(t, path)
+			data[len(magic)-1] = version
+			old := fmt.Sprintf("%s-format-%d", path, version)
+			if err := os.WriteFile(old, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Inspect(old); !errors.Is(err, ErrFormat) {
+				t.Errorf("%s of format %d: %v, want %v", filepath.Base(path), version, err, ErrFormat)
+			}
 		}
 	}
 }

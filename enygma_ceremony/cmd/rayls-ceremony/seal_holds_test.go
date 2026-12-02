@@ -339,47 +339,6 @@ func TestContributeWithNoLinks(t *testing.T) {
 	}
 }
 
-// TestResealTakesPhase1sKey (the second review, 12): a Phase 2 command's
-// reseal of Phase 1 (-phase1) checks Phase 1's signatures with -key, or
-// with -phase1-key when Phase 1 was signed with another, or with none; a
-// signed Phase 1 checked with no key is refused.
-func TestResealTakesPhase1sKey(t *testing.T) {
-	dir, head, _, pub, _ := twoJoined(t)
-	closes, round, err := coordinator.ScheduledWith(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func(f func(uint64) ([32]byte, error)) { fetchBeacon = f }(fetchBeacon)
-	fetchBeacon = func(uint64) ([32]byte, error) { return [32]byte{0xa5}, nil }
-	srs := filepath.Join(t.TempDir(), "srs")
-	if code, stdout, stderr := runCommand("phase1-seal", "-transcript", dir, "-head", head, "-include", head, "-drand", fmt.Sprint(round),
-		"-close-at", closes.Format(time.RFC3339), "-key", pub, "-out", srs); code != 0 {
-		t.Fatalf("phase1-seal: exit %d\n%s%s", code, stdout, stderr)
-	}
-	r1cs := cubic(t)
-	// -phase1-key goes with -phase1 alone.
-	if code, stdout, stderr := runCommand("verify", "-dir", t.TempDir(), "-ceremony", "x", "-srs", srs, "-srs-sha256", sha256Hex(t, srs), "-r1cs", r1cs,
-		"-circuits", "Cubic", "-unsigned", "-phase1-key", pub); code != 2 || !strings.Contains(stdout+stderr, "go with -phase1") {
-		t.Errorf("verify -srs-sha256 -phase1-key: exit %d, want it refused\n%s%s", code, stdout, stderr)
-	}
-	for _, c := range []struct {
-		keys []string
-		want string
-	}{
-		{[]string{"-key", pub}, "Resealed Phase 1"},
-		{[]string{"-unsigned", "-phase1-key", pub}, "Resealed Phase 1"},
-		{[]string{"-unsigned"}, "carries a signature or signing round"},
-		{[]string{"-key", pub, "-phase1-unsigned"}, "carries a signature or signing round"},
-		{[]string{"-key", pub, "-phase1-key", ""}, "-phase1-key:"},
-	} {
-		args := append([]string{"verify", "-dir", t.TempDir(), "-ceremony", "x", "-srs", srs, "-phase1", dir, "-phase1-head", head,
-			"-phase1-drand", fmt.Sprint(round), "-phase1-close-at", closes.Format(time.RFC3339), "-r1cs", r1cs, "-circuits", "Cubic"}, c.keys...)
-		if _, stdout, stderr := runCommand(args...); !strings.Contains(stdout+stderr, c.want) {
-			t.Errorf("verify -phase1, %v: want %q\n%s%s", c.keys, c.want, stdout, stderr)
-		}
-	}
-}
-
 // A source build cannot learn the expected signature policy from an archive.
 // Both a partial metadata loss and the loss of every signature and round must
 // leave the signed default intact. A deliberately unsigned archive is usable.
@@ -456,8 +415,8 @@ func (f onHeadRead) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestPendingPublicationRefusesDirectAndNestedSeals(t *testing.T) {
-	dir, srs, _ := phase1Transcript(t)
+func TestPendingPublicationRefusesASeal(t *testing.T) {
+	dir, _, _ := phase1Transcript(t)
 	head := sha256Hex(t, filepath.Join(dir, "state-2"))
 	mark := func() {
 		if err := os.WriteFile(filepath.Join(dir, "publication-pending.json"), []byte("{}"), 0o600); err != nil {
@@ -468,13 +427,9 @@ func TestPendingPublicationRefusesDirectAndNestedSeals(t *testing.T) {
 		t.Fatalf("publication started while reading the head: %v", err)
 	}
 	out := filepath.Join(t.TempDir(), "blocked")
-	for _, args := range [][]string{
-		{"phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-include", head, "-unverified-beacon", strings.Repeat("a5", 32), "-out", out},
-		{"verify", "-rehearsal", "-dir", t.TempDir(), "-srs", srs, "-phase1", dir, "-phase1-head", head, "-r1cs", cubic(t), "-circuits", "Cubic"},
-	} {
-		if code, stdout, stderr := runCommand(args...); code == 0 || !strings.Contains(stdout+stderr, "unresolved contribution publication") {
-			t.Errorf("%s pending publication: exit %d\n%s%s", args[0], code, stdout, stderr)
-		}
+	if code, stdout, stderr := runCommand("phase1-seal", "-rehearsal", "-transcript", dir, "-head", head, "-include", head, "-unverified-beacon", strings.Repeat("a5", 32),
+		"-out", out); code == 0 || !strings.Contains(stdout+stderr, "unresolved contribution publication") {
+		t.Errorf("phase1-seal pending publication: exit %d\n%s%s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("blocked seal produced an SRS: %v", err)
@@ -486,7 +441,7 @@ func TestVerifyRefusesUnusedSRSFlags(t *testing.T) {
 	if code, out, errs := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 		t.Fatalf("creating phase: %s%s", out, errs)
 	}
-	for _, opts := range [][]string{{"-srs-sha256", strings.Repeat("12", 32)}, {"-phase1-key", strings.Repeat("12", 32)}, {"-phase1-unsigned"}} {
+	for _, opts := range [][]string{{"-srs-sha256", strings.Repeat("12", 32)}, {"-ptau", filepath.Join(dir, "x.ptau")}} {
 		args := append([]string{"verify", "-unsigned", "-dir", dir}, opts...)
 		if code, out, errs := runCommand(args...); code != 2 || !strings.Contains(errs, "require -srs") {
 			t.Errorf("%v: exit %d\n%s%s", opts, code, out, errs)

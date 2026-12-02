@@ -224,7 +224,6 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	srsIn := srsFlags(fs, true)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	keyIn, unsigned := verificationKey(fs, srsIn.rehearsal)
-	srsIn.unsigned = unsigned
 	announcedRound := fs.Uint64("drand", 0, "with -key: the drand round announced for the phase, which every contribution must be signed for")
 	var accepted []string
 	fs.Func("accepted", "with -key: an acceptance as the participant's program printed it (the line, or a file holding it), to find in the chain checked; "+
@@ -235,7 +234,6 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	entries := fs.Bool("entries", false, "DIR as it is: check its entries make a chain to -head and each state has the sha256 its entry gives, replaying no contribution: "+
 		"the check at the close of the coordinator's own directory, whose contributions it checked as they came in; verify without it any other, and before sealing")
 	evidence := fs.String("evidence", "", "with -key: on EQUIVOCATION or LEFT OUT, write the evidence, whole, to this new file too (it is printed whole, as one line of JSON, either way)")
-	srsIn.keyIn = keyIn // -phase1's reseal checks Phase 1's signatures with -key
 	verifyChain := func(args []string, w io.Writer) error {
 		// withEvidence is the proof of a signed pair among the entries read,
 		// whatever else is wrong with them: a step that is not one, an
@@ -259,8 +257,8 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return failed
 		}
 		if *dir == "" || len(args) != 0 || srsIn.given() != (*r1cs != "") || *maxState < 1 || *maxBytes < 1 || (*size != 0 && *name != "") || (*url != "" && *static != "") {
-			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256, or -phase1 with -phase1-head, -phase1-drand and "+
-				"-phase1-close-at) and -r1cs for a Phase 2, at most one of -size and -ceremony, and positive limits", errUsage)
+			return fmt.Errorf("%w: verify takes -dir, at most one of -url and -static, -srs (with -srs-sha256, or -ptau) and -r1cs for a Phase 2, "+
+				"at most one of -size and -ceremony, and positive limits", errUsage)
 		}
 		if *entries {
 			var other []string
@@ -276,7 +274,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 					errUsage, strings.Join(other, ", "))
 			}
 		}
-		if err := emptyGiven(fs, "head", "srs-sha256", "phase1-head", "phase1-close-at", "url", "static"); err != nil {
+		if err := emptyGiven(fs, "head", "srs-sha256", "ptau", "url", "static"); err != nil {
 			return err
 		}
 		if err := srsIn.checkFlags(fs); err != nil {
@@ -995,7 +993,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		var (
 			p2     *transcript.Phase2Start
-			phase1 *ceremony.Provenance
+			origin ceremony.Origin
 		)
 		if srsIn.given() {
 			circuits, err := circuitsIn(w)
@@ -1006,7 +1004,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if err != nil {
 				return err
 			}
-			p2, phase1 = &transcript.Phase2Start{SRS: srs, Circuits: circuits}, info.Phase1
+			p2, origin = &transcript.Phase2Start{SRS: srs, Circuits: circuits}, info.Origin
 		}
 		switch err := transcript.CheckStart(*dir, p2, w); {
 		case errors.Is(err, transcript.ErrStartNotChecked) && !*srsIn.rehearsal:
@@ -1037,7 +1035,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
 			Turn: turnGiven(fs, *turn), TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
-			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Phase1: phase1, Log: logger,
+			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Origin: origin, Log: logger,
 			SignKey: signKey,
 		})
 		if err != nil {
