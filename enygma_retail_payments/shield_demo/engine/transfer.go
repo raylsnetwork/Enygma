@@ -45,11 +45,11 @@ func refused(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrRefused, fmt.Sprintf(format, args...))
 }
 
-// smallestCovering returns the smallest unspent note holding at least
+// smallestCovering returns the smallest available note holding at least
 // amount, or nil if none does.
 func (p purse) smallestCovering(amount *big.Int) *note {
 	var best *note
-	for _, n := range p.unspent() {
+	for _, n := range p.available() {
 		if n.amount.Cmp(amount) >= 0 && (best == nil || n.amount.Cmp(best.amount) < 0) {
 			best = n
 		}
@@ -57,18 +57,22 @@ func (p purse) smallestCovering(amount *big.Int) *note {
 	return best
 }
 
-// covers refuses an amount over owner's balance in p.
+// covers refuses an amount over owner's available notes in p: their
+// balance less the notes in flight.
 func (p purse) covers(owner, unit string, amount *big.Int) error {
-	if balance := p.balance(); balance.Cmp(amount) < 0 {
-		return refused("%s holds %s %s privately, cannot pay %s", owner, balance, unit, amount)
+	if free := total(p.available()); free.Cmp(amount) < 0 {
+		if inFlight := new(big.Int).Sub(p.balance(), free); inFlight.Sign() > 0 {
+			return refused("%s holds %s %s privately, %s of it in a payment still pending, cannot pay %s", owner, p.balance(), unit, inFlight, amount)
+		}
+		return refused("%s holds %s %s privately, cannot pay %s", owner, free, unit, amount)
 	}
 	return nil
 }
 
-// twoLargest returns the two largest unspent notes, largest first; b is nil
-// if there are fewer than two.
+// twoLargest returns the two largest available notes, largest first; b is
+// nil if there are fewer than two.
 func (p purse) twoLargest() (a, b *note) {
-	for _, n := range p.unspent() {
+	for _, n := range p.available() {
 		switch {
 		case a == nil || n.amount.Cmp(a.amount) > 0:
 			a, b = n, a
@@ -81,7 +85,7 @@ func (p purse) twoLargest() (a, b *note) {
 
 // spendable picks the single note owner spends to pay amount from p (the
 // USDr fee leg spends one note): the smallest that covers it. It refuses an
-// amount over owner's balance, or bigger than every note they hold.
+// amount over owner's available notes, or bigger than every one of them.
 func (p purse) spendable(owner, unit string, amount *big.Int) (*note, error) {
 	if err := p.covers(owner, unit, amount); err != nil {
 		return nil, err
@@ -94,9 +98,10 @@ func (p purse) spendable(owner, unit string, amount *big.Int) (*note, error) {
 }
 
 // inputs picks the notes owner spends to pay amount from p: the smallest
-// single note that covers it, or else their two largest notes, merged. It
-// refuses an amount over owner's balance, or one even their two largest notes
-// can't cover, since a transfer merges at most two notes.
+// single note that covers it, or else their two largest notes, merged, of
+// those not in flight. It refuses an amount over owner's available notes, or
+// one even their two largest notes can't cover, since a transfer merges at
+// most two notes.
 func (p purse) inputs(owner, unit string, amount *big.Int) ([]*note, error) {
 	if err := p.covers(owner, unit, amount); err != nil {
 		return nil, err
@@ -173,8 +178,14 @@ type sent struct {
 // Anything it can tell will fail — over balance, no two notes that cover it,
 // no USDr for the fee — it refuses with ErrRefused before proving. It returns
 // once the transfer is mined, so from's change notes are already in the trees.
+// The vault, not the relayer's answer, decides whether the transfer
+// settled: from's earlier payments still pending are settled from the
+// chain first (checkSend), and a relay that fails is too (relayOutcome),
+// so a payment settled by a copy of the relayer's transaction, or mined
+// after the relayer stopped waiting, is recorded with its change, and its
+// notes are not spent again.
 func (e *Engine) send(ctx context.Context, s *step, from, to *Actor, amount *big.Int, payUsdrFee bool) (*sent, error) {
-	ins, err := e.checkSend(from, to, amount, payUsdrFee)
+	ins, err := e.checkSend(ctx, s, from, to, amount, payUsdrFee)
 	if err != nil {
 		return nil, err
 	}
@@ -342,12 +353,40 @@ func (e *Engine) send(ctx context.Context, s *step, from, to *Actor, amount *big
 	if err != nil {
 		return nil, err
 	}
+	// From here the request is out of the wallet's hands: whoever holds
+	// it can settle it, whatever the relayer answers, so the payment is
+	// pending, its notes in flight, until the vault shows its outcome.
+	sentPay := &payment{ins: ins, trees: treeNums, change: change, fee: fee}
+	for i := range ins {
+		sentPay.nullifiers = append(sentPay.nullifiers, stmt[nullifiersOffset+i])
+	}
+	from.sendPayment(sentPay)
 	relayStart := time.Now()
 	tx, relayed, err := e.relayer.relay(ctx, req)
 	relayTime := time.Since(relayStart)
-	if err != nil {
-		s.hopFailed(fromNode, NodeRelayer, "relay", err)
-		return nil, err
+	var receipt *ethtypes.Receipt
+	byRelayer := err == nil
+	if byRelayer {
+		if receipt, err = c.client.TransactionReceipt(ctx, common.HexToHash(tx.TxHash)); err != nil {
+			return nil, fmt.Errorf("receipt for %s: %w", tx.TxHash, err)
+		}
+		if receipt.Status != ethtypes.ReceiptStatusSuccessful {
+			err := fmt.Errorf("payment %s reverted", tx.TxHash)
+			s.hopFailed(NodeRelayer, NodeDvp, "settle", err)
+			return nil, err
+		}
+	} else {
+		// The relayer did not report the payment mined: the vault says
+		// whether it settled all the same (a copy of the relayer's
+		// transaction landed first, or it was mined after the relayer's
+		// wait, or the answer was lost).
+		relayErr := err
+		if receipt, err = e.relayOutcome(ctx, from, sentPay, relayErr); err != nil {
+			s.hopFailed(fromNode, NodeRelayer, "relay", err)
+			return nil, err
+		}
+		tx = &relayTxResponse{TxHash: receipt.TxHash.Hex(), BlockNumber: receipt.BlockNumber.Uint64(), GasUsed: receipt.GasUsed}
+		s.log("chain", "the relayer answered %v; the vault shows the payment settled in tx %s… (block %d)", relayErr, tx.TxHash[:10], tx.BlockNumber)
 	}
 	// The transfer settled: its times go into the run's totals.
 	e.proving += proveTime
@@ -356,27 +395,11 @@ func (e *Engine) send(ctx context.Context, s *step, from, to *Actor, amount *big
 	}
 	e.relaying += relayTime
 	relayMs := relayTime.Milliseconds()
-	receipt, err := c.client.TransactionReceipt(ctx, common.HexToHash(tx.TxHash))
-	if err != nil {
-		return nil, fmt.Errorf("receipt for %s: %w", tx.TxHash, err)
-	}
-	if receipt.Status != ethtypes.ReceiptStatusSuccessful {
-		err := fmt.Errorf("payment %s reverted", tx.TxHash)
-		s.hopFailed(NodeRelayer, NodeDvp, "settle", err)
-		return nil, err
-	}
 
-	changeNote := &note{commitment: stmt[commitmentsOutOffset+1], salt: res.SaltA, amount: change}
-	if err := changeNote.check(from); err != nil {
+	changeNote, feeSettled, err := e.recordSettled(ctx, from, sentPay, receipt)
+	if err != nil {
 		return nil, err
 	}
-	if !hasCommitmentLog(receipt.Logs, c.vaultAddr, changeNote.commitment) {
-		return nil, fmt.Errorf("payment %s did not insert %s's change note", tx.TxHash, from.Name)
-	}
-	for _, n := range ins {
-		n.spent = true
-	}
-	from.notes = append(from.notes, changeNote)
 
 	out := &sent{
 		Settlement: Settlement{From: from.Name, To: to.Name, Amount: amount, TxHash: common.HexToHash(tx.TxHash)},
@@ -388,13 +411,18 @@ func (e *Engine) send(ctx context.Context, s *step, from, to *Actor, amount *big
 		out.method = "channelPayment"
 	}
 	if fee != nil {
-		if !hasCommitmentLog(receipt.Logs, c.usdrVaultAddr, fee.feeNote) || !hasCommitmentLog(receipt.Logs, c.usdrVaultAddr, fee.change.commitment) {
+		switch {
+		case feeSettled:
+			out.UsdrFeeNote = fee.feeNote
+			out.method += "WithUsdrFee"
+		case byRelayer:
 			return nil, fmt.Errorf("%sWithUsdrFee %s did not insert the relayer's fee note and %s's USDr change", out.method, tx.TxHash, from.Name)
+		default:
+			// A copy of the main leg alone settled the payment: the fee
+			// leg did not settle, and from keeps their USDr note.
+			s.log("chain", "the payment settled without its USDr fee leg: %s keeps their %s USDr note", from.Name, fee.in.amount)
+			fee = nil
 		}
-		fee.in.spent = true
-		from.usdr = append(from.usdr, fee.change)
-		out.UsdrFeeNote = fee.feeNote
-		out.method += "WithUsdrFee"
 	}
 	relayDetails := []HopDetail{relayed}
 	relaySays := fmt.Sprintf("the relayer, not %s, submits the transaction", from.Name)
@@ -483,10 +511,16 @@ func (e *Engine) send(ctx context.Context, s *step, from, to *Actor, amount *big
 }
 
 // checkSend checks a transfer send would make before anything is proved or
-// sent, and returns the notes from would spend. It refuses with ErrRefused
-// paying oneself, a non-positive amount, an amount from's notes can't cover,
-// or no USDr note for the fee; it fails if the relayer takes no USDr fees.
-func (e *Engine) checkSend(from, to *Actor, amount *big.Int, payUsdrFee bool) ([]*note, error) {
+// sent, and returns the notes from would spend. It first settles from's
+// earlier payments still pending from the vault (settlePayments), so their
+// notes are spent or free and their change is in the purse. It refuses with
+// ErrRefused paying oneself, a non-positive amount, an amount from's
+// available notes can't cover, or no USDr note for the fee; it fails if the
+// relayer takes no USDr fees.
+func (e *Engine) checkSend(ctx context.Context, s *step, from, to *Actor, amount *big.Int, payUsdrFee bool) ([]*note, error) {
+	if err := e.settlePayments(ctx, s, from); err != nil {
+		return nil, err
+	}
 	if from == to {
 		return nil, refused("%s cannot pay themselves", from.Name)
 	}
@@ -545,7 +579,7 @@ func (e *Engine) payByName(ctx context.Context, s *step, t Transfer) error {
 func (e *Engine) payTransfer(ctx context.Context, s *step, from, to *Actor, amount *big.Int) error {
 	if e.opts.Tags {
 		// Refuse before opening a channel, so a refusal sends nothing.
-		if _, err := e.checkSend(from, to, amount, e.opts.UsdrFee); err != nil {
+		if _, err := e.checkSend(ctx, s, from, to, amount, e.opts.UsdrFee); err != nil {
 			return err
 		}
 		if err := e.ensureChannel(ctx, s, from, to); err != nil {

@@ -262,6 +262,18 @@ func (p purse) has(commitment *big.Int) bool {
 	return false
 }
 
+// available is the unspent notes of p not in flight: those a new payment
+// can spend.
+func (p purse) available() []*note {
+	var out []*note
+	for _, n := range p.unspent() {
+		if !n.pending {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func (p purse) unspent() []*note {
 	var out []*note
 	for _, n := range p {
@@ -270,18 +282,6 @@ func (p purse) unspent() []*note {
 		}
 	}
 	return out
-}
-
-// check confirms owner can open n: its commitment is the one the proof published.
-func (n *note) check(owner *Actor) error {
-	want, err := rpcore.Erc20CommitmentV2(owner.Spend.PublicKey, n.salt, n.amount, tokenId)
-	if err != nil {
-		return err
-	}
-	if want.Cmp(n.commitment) != 0 {
-		return fmt.Errorf("%s's note 0x%s does not open to (%s, salt)", owner.Name, n.commitment.Text(16), n.amount)
-	}
-	return nil
 }
 
 // merkleProof proves commitment is in vault's tree and checks, before any

@@ -150,6 +150,9 @@ type Actor struct {
 	notes  purse // RaylsERC20 vault notes
 	usdr   purse // USDr vault notes
 	tags   tagState
+	// payments is the actor's payments whose outcome the vault has not
+	// shown yet, oldest first.
+	payments []*payment
 }
 
 // note is a vault note an actor can open.
@@ -158,6 +161,9 @@ type note struct {
 	salt       *big.Int
 	amount     *big.Int
 	spent      bool
+	// pending is set while a payment spending the note is in flight: its
+	// request has left and the vault does not show its outcome yet.
+	pending bool
 }
 
 // purse is the notes an actor can open in one vault.
