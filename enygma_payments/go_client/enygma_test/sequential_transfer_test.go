@@ -274,7 +274,8 @@ func TestSequentialTransfers(t *testing.T) {
 		fmt.Sprintf("RELAYER_CHAIN_ID=%d", chainID),
 		"RELAYER_PRIVATE_KEY="+relayerPrivKey,
 		"RELAYER_API_KEY="+relayerKey,
-		"RELAYER_GAS_LIMIT=10000000",
+		// No RELAYER_GAS_LIMIT: the relayer runs its default, estimating each
+		// transfer and signing it with the epoch-roll headroom on top.
 		"RELAYER_CONTRACT_ADDR="+enygmaAddr.Hex(),
 		"RELAYER_PORT="+seqRelayerPort,
 	)
