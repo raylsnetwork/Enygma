@@ -16,9 +16,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -60,6 +62,10 @@ type FoundChannel struct {
 	Message      []byte         // decrypted initial message (may be empty)
 	SenderId     []byte         // sender identity if disclosed; nil = anonymous
 	Sender       common.Address // on-chain msg.sender (relayer addr if routed through relayer)
+	// OpenedIn is the block of the record's ChannelOpened event. A wallet
+	// that finds the channel later starts its tag scan for it there, so a
+	// payment over it that settled before the wallet found it is not missed.
+	OpenedIn uint64
 }
 
 // ── Channel payload encoding (paper Table 2 — optional sender identity) ───────
@@ -159,6 +165,8 @@ func PrepareChannelSetup(
 // bitmaps of high bits alone that every wallet still decapsulates.
 // UserRegistry only grows, so a count read at scan time from the registry
 // the sender built the bitmap from keeps every channel that names a user.
+// Each channel found carries the block its record was opened in
+// (channelOpenedBlocks).
 func ScanChannels(
 	client *ethclient.Client,
 	channelRegistryAddr common.Address,
@@ -236,7 +244,77 @@ func ScanChannels(
 			Sender:       sender,
 		})
 	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	// The head is read after the records, so every record found was opened
+	// in a block up to it.
+	head, err := client.BlockNumber(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("block number: %w", err)
+	}
+	idxs := make([]uint64, len(found))
+	for i, f := range found {
+		idxs[i] = f.ChannelIdx
+	}
+	opened, err := channelOpenedBlocks(context.Background(), client, channelRegistryAddr, idxs, head)
+	if err != nil {
+		return nil, err
+	}
+	for i := range found {
+		found[i].OpenedIn = opened[found[i].ChannelIdx]
+	}
 	return found, nil
+}
+
+// channelOpenedTopic is TagChannelRegistry's ChannelOpened(uint256 indexed
+// channelIdx, address indexed sender) event.
+var channelOpenedTopic = crypto.Keccak256Hash([]byte("ChannelOpened(uint256,address)"))
+
+// channelOpenedQueryBlocks is the most blocks one of channelOpenedBlocks'
+// eth_getLogs queries spans: hosted RPC providers reject wider ranges, some
+// at 10,000 blocks, some lower.
+const channelOpenedQueryBlocks uint64 = 2000
+
+// channelOpenedBlocks is the block of the ChannelOpened event of each record
+// of the registry at registry numbered in idxs, every one opened in a block
+// up to head. It reads the registry's ChannelOpened events backwards from
+// head, channelOpenedQueryBlocks blocks per query, until it has them all, and
+// names no record in the query: a list of indices in one query is what a
+// node refuses past its topic limit. A record it does not find by block 0
+// is an error: the scan does not guess a block for it.
+func channelOpenedBlocks(ctx context.Context, client *ethclient.Client, registry common.Address, idxs []uint64, head uint64) (map[uint64]uint64, error) {
+	want := make(map[common.Hash]uint64, len(idxs))
+	for _, idx := range idxs {
+		want[common.BigToHash(new(big.Int).SetUint64(idx))] = idx
+	}
+	opened := make(map[uint64]uint64, len(want))
+	for hi := head; len(opened) < len(want); hi -= channelOpenedQueryBlocks {
+		lo := hi - min(hi, channelOpenedQueryBlocks-1)
+		logs, err := client.FilterLogs(ctx, ethereum.FilterQuery{
+			FromBlock: new(big.Int).SetUint64(lo),
+			ToBlock:   new(big.Int).SetUint64(hi),
+			Addresses: []common.Address{registry},
+			Topics:    [][]common.Hash{{channelOpenedTopic}},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("ChannelOpened logs of blocks %d to %d: %w", lo, hi, err)
+		}
+		for _, l := range logs {
+			if idx, ok := want[l.Topics[1]]; ok {
+				opened[idx] = l.BlockNumber
+			}
+		}
+		if lo == 0 {
+			break
+		}
+	}
+	for _, idx := range idxs {
+		if _, ok := opened[idx]; !ok {
+			return nil, fmt.Errorf("TagChannelRegistry: no ChannelOpened event for channel %d in blocks 0 to %d", idx, head)
+		}
+	}
+	return opened, nil
 }
 
 // GetChannelCount returns the total number of published channel records.

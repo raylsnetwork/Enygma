@@ -1,14 +1,17 @@
 package tags
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/iden3/go-iden3-crypto/poseidon"
@@ -146,15 +149,19 @@ func (f FoundChannelPayment) Open() (*PaymentNote, error) {
 }
 
 // ScanChannelPayments finds the channel payments tagged for blockNumber to the
-// payee of any of channels: it computes each channel's tag for that block and
-// looks those tags up among the ChannelPayment events EnygmaDvp at dvpAddr
-// emitted for it, in blocks blockNumber … blockNumber + ChannelPaymentWindow
-// (up to the chain's head). No ciphertext is tried: only a matching tag is a
-// payment to the payee. Payments come back in the order they settled; two
-// payments one payer sends one payee for the same block share a tag, and both
-// are returned. It sees only the blocks mined so far: a scan before
-// blockNumber + ChannelPaymentWindow misses a payment that lands later, so
-// scan each block_n again once its window has passed.
+// payee of any of channels: it reads the ChannelPayment events EnygmaDvp at
+// dvpAddr emitted for blockNumber, in blocks blockNumber … blockNumber +
+// ChannelPaymentWindow (up to the chain's head), and matches each against
+// channels' tags for that block (MatchChannelPayments). The query names the
+// block and no tag, so it does not tell the node which payments are the
+// payee's, and its size does not grow with the payee's channels. No
+// ciphertext is tried: only a matching tag is a payment to the payee.
+// Payments come back in the order they settled; two payments one payer sends
+// one payee for the same block share a tag, and both are returned. It sees
+// only the blocks mined so far: a scan before blockNumber +
+// ChannelPaymentWindow misses a payment that lands later. A wallet that
+// follows the chain scans by settlement block instead
+// (ScanSettledChannelPayments), which needs no second visit.
 func ScanChannelPayments(ctx context.Context, client *ethclient.Client, dvpAddr common.Address, blockNumber uint64, channels []Channel) ([]FoundChannelPayment, error) {
 	if len(channels) == 0 {
 		return nil, nil
@@ -167,48 +174,114 @@ func ScanChannelPayments(ctx context.Context, client *ethclient.Client, dvpAddr 
 		return nil, nil
 	}
 	to := min(head, blockNumber+ChannelPaymentWindow)
-
-	byTag := make(map[common.Hash]Channel, len(channels))
-	topics := make([]common.Hash, 0, len(channels))
-	for _, ch := range channels {
-		t, err := ChannelTag(ch.SharedSecret, blockNumber, ch.PkSpend)
-		if err != nil {
-			return nil, err
-		}
-		byTag[common.Hash(t)] = ch
-		topics = append(topics, common.Hash(t))
-	}
-
 	logs, err := client.FilterLogs(ctx, ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(blockNumber),
 		ToBlock:   new(big.Int).SetUint64(to),
 		Addresses: []common.Address{dvpAddr},
-		Topics:    [][]common.Hash{{channelPaymentTopic}, nil, {common.BigToHash(new(big.Int).SetUint64(blockNumber))}, topics},
+		Topics:    [][]common.Hash{{channelPaymentTopic}, nil, {common.BigToHash(new(big.Int).SetUint64(blockNumber))}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ChannelPayment logs for block %d: %w", blockNumber, err)
 	}
+	found, _, err := MatchChannelPayments(logs, channels)
+	return found, err
+}
 
-	var found []FoundChannelPayment
-	// The filter matches only ChannelPayment logs, whose four topics end
-	// with one of these tags.
-	for _, l := range logs {
-		ch := byTag[l.Topics[3]]
-		vals, err := channelPaymentData.Unpack(l.Data)
-		if err != nil {
-			return nil, fmt.Errorf("decode ChannelPayment in tx %s: %w", l.TxHash.Hex(), err)
-		}
-		found = append(found, FoundChannelPayment{
-			BlockNumber:  blockNumber,
-			MinedIn:      l.BlockNumber,
-			TxHash:       l.TxHash,
-			VaultId:      l.Topics[1].Big(),
-			Commitment:   vals[0].(*big.Int),
-			Tag:          l.Topics[3],
-			Ctxt:         vals[1].([]byte),
-			SharedSecret: ch.SharedSecret,
-			PkSpend:      ch.PkSpend,
-		})
+// ScanSettledChannelPayments finds the channel payments to the payee of any
+// of channels that settled in blocks from … to: it reads every ChannelPayment
+// event EnygmaDvp at dvpAddr emitted in those blocks, in one eth_getLogs that
+// names no tag, and matches each against channels' tags for the block_n it
+// names (MatchChannelPayments). A payment settles in block_n … block_n +
+// ChannelPaymentWindow, so a wallet that reads each mined block once this
+// way finds every payment over its channels, however late in its window it
+// settled, without visiting a block twice. The caller keeps to − from within
+// the block range its node takes in one query.
+func ScanSettledChannelPayments(ctx context.Context, client *ethclient.Client, dvpAddr common.Address, from, to uint64, channels []Channel) ([]FoundChannelPayment, error) {
+	if len(channels) == 0 || to < from {
+		return nil, nil
 	}
-	return found, nil
+	logs, err := client.FilterLogs(ctx, ethereum.FilterQuery{
+		FromBlock: new(big.Int).SetUint64(from),
+		ToBlock:   new(big.Int).SetUint64(to),
+		Addresses: []common.Address{dvpAddr},
+		Topics:    [][]common.Hash{{channelPaymentTopic}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ChannelPayment logs of blocks %d to %d: %w", from, to, err)
+	}
+	found, _, err := MatchChannelPayments(logs, channels)
+	return found, err
+}
+
+// MatchChannelPayments returns the payments among logs, EnygmaDvp's
+// ChannelPayment events as eth_getLogs returned them, whose tag is one of
+// channels' tags for the block_n the event names, in the order of logs, and
+// how many tags it computed. It computes each channel's tag once per block_n
+// the events name, however many events name it, and compares in memory, so
+// the query that fetched logs need not name a tag. A log that is not a
+// ChannelPayment event is skipped.
+func MatchChannelPayments(logs []types.Log, channels []Channel) (found []FoundChannelPayment, computed int, err error) {
+	if len(channels) == 0 {
+		return nil, 0, nil
+	}
+	// The positions in logs of the events naming each block_n, block_n in
+	// the order logs first name them.
+	at := map[uint64][]int{}
+	var blocks []uint64
+	for i, l := range logs {
+		if len(l.Topics) != 4 || l.Topics[0] != channelPaymentTopic {
+			continue
+		}
+		b := l.Topics[2].Big().Uint64()
+		if _, ok := at[b]; !ok {
+			blocks = append(blocks, b)
+		}
+		at[b] = append(at[b], i)
+	}
+
+	type hit struct {
+		pos int
+		f   FoundChannelPayment
+	}
+	var hits []hit
+	// One block_n's tags at a time, so memory stays one tag per channel.
+	byTag := make(map[common.Hash]Channel, len(channels))
+	for _, b := range blocks {
+		clear(byTag)
+		for _, ch := range channels {
+			t, err := ChannelTag(ch.SharedSecret, b, ch.PkSpend)
+			if err != nil {
+				return nil, computed, err
+			}
+			byTag[common.Hash(t)] = ch
+			computed++
+		}
+		for _, i := range at[b] {
+			l := logs[i]
+			ch, ok := byTag[l.Topics[3]]
+			if !ok {
+				continue
+			}
+			vals, err := channelPaymentData.Unpack(l.Data)
+			if err != nil {
+				return nil, computed, fmt.Errorf("decode ChannelPayment in tx %s: %w", l.TxHash.Hex(), err)
+			}
+			hits = append(hits, hit{pos: i, f: FoundChannelPayment{
+				BlockNumber:  b,
+				MinedIn:      l.BlockNumber,
+				TxHash:       l.TxHash,
+				VaultId:      l.Topics[1].Big(),
+				Commitment:   vals[0].(*big.Int),
+				Tag:          l.Topics[3],
+				Ctxt:         vals[1].([]byte),
+				SharedSecret: ch.SharedSecret,
+				PkSpend:      ch.PkSpend,
+			}})
+		}
+	}
+	slices.SortFunc(hits, func(x, y hit) int { return cmp.Compare(x.pos, y.pos) })
+	for _, h := range hits {
+		found = append(found, h.f)
+	}
+	return found, computed, nil
 }

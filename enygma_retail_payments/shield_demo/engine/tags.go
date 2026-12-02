@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	tags "github.com/raylsnetwork/enygma_retail_payments/private_tags/src"
 
@@ -24,13 +25,41 @@ var channelPaymentTopic = crypto.Keccak256Hash([]byte("ChannelPayment(uint256,ui
 type tagState struct {
 	// out holds the shared secret of the channel this actor opened to each recipient.
 	out map[*Actor][]byte
-	// in are the channels to this actor that their channel scans found.
-	in []tags.Channel
+	// in are the channels to this actor that their channel scans found and
+	// their tag scan has read every block up to lastBlock for; fresh are the
+	// ones found since, each to be read from the block it opened in.
+	// A channel is kept once, by its shared secret.
+	in    []tags.Channel
+	fresh []freshChannel
 	// nextChannel is the first channel record not yet scanned; lastBlock
-	// the last block_n whose tags have been: the payee's scan computes,
-	// for each block after it, the tag of every channel they hold.
+	// the last mined block the tag scan has read: it reads the
+	// ChannelPayment events settled in each block after it and matches them
+	// against the tags of every channel held, for the block_n each names.
 	nextChannel uint64
 	lastBlock   uint64
+}
+
+// freshChannel is a channel a channel scan found, with the block its record
+// was opened in, where its tag scan starts.
+type freshChannel struct {
+	tags.Channel
+	from uint64
+}
+
+// holds says whether t keeps a channel with shared secret ss.
+func (t *tagState) holds(ss []byte) bool {
+	return slices.ContainsFunc(t.in, func(ch tags.Channel) bool { return bytes.Equal(ch.SharedSecret, ss) }) ||
+		slices.ContainsFunc(t.fresh, func(ch freshChannel) bool { return bytes.Equal(ch.SharedSecret, ss) })
+}
+
+// scanFrom is the first block the next tag scan reads: the one after
+// lastBlock, or the block a fresh channel opened in, if earlier.
+func (t *tagState) scanFrom() uint64 {
+	from := t.lastBlock + 1
+	for _, ch := range t.fresh {
+		from = min(from, ch.from)
+	}
+	return from
 }
 
 // startTags sets every registered actor's scan cursors to the registries'
@@ -167,7 +196,10 @@ func (e *Engine) carriesTagChannelCards(from, to *Actor) bool {
 const maxChannelScan = 1 << 20
 
 // scanChannels has a check every channel record published since their last
-// scan, keeping the ones their view key opens, and returns how many it found.
+// scan, keeping the ones their view key opens, each with the block it opened
+// in, and returns how many new channels it kept. A record that repeats the
+// shared secret of a channel a already holds (anyone can publish a copy of a
+// record) adds nothing.
 func (e *Engine) scanChannels(ctx context.Context, s *step, a *Actor) (int, error) {
 	c := e.chain
 	users, err := tags.GetUserCount(c.client, c.registryAddr)
@@ -179,8 +211,13 @@ func (e *Engine) scanChannels(ctx context.Context, s *step, a *Actor) (int, erro
 	if err != nil {
 		return 0, fmt.Errorf("%s: scan channels: %w", a.Name, err)
 	}
+	kept := 0
 	for _, f := range found {
-		a.tags.in = append(a.tags.in, tags.Channel{SharedSecret: f.SharedSecret, PkSpend: a.Spend.PublicKey})
+		if a.tags.holds(f.SharedSecret) {
+			continue
+		}
+		a.tags.fresh = append(a.tags.fresh, freshChannel{tags.Channel{SharedSecret: f.SharedSecret, PkSpend: a.Spend.PublicKey}, f.OpenedIn})
+		kept++
 	}
 	checked := next.LastChannelIdx - a.tags.nextChannel
 	a.tags.nextChannel = next.LastChannelIdx
@@ -205,9 +242,9 @@ func (e *Engine) scanChannels(ctx context.Context, s *step, a *Actor) (int, erro
 		}
 		s.hop(NodeTagChannelRegistry, ActorNode(a.ID), "scan channels", fmt.Sprintf("%d records checked, %d opened with %s's view key", checked, len(found), a.Name), details...)
 		s.log("tag", "%s checked %d channel records, opened %d with their ML-KEM view key", a.Name, checked, len(found))
-		s.actor(a, "channels", fmt.Sprintf("%d incoming", len(a.tags.in)))
+		s.actor(a, "channels", fmt.Sprintf("%d incoming", len(a.tags.in)+len(a.tags.fresh)))
 	}
-	return len(found), nil
+	return kept, nil
 }
 
 // ensureChannel opens a channel from from to to if from has none yet (a
@@ -277,60 +314,84 @@ type taggedNote struct {
 // payment rather than stopping at it.
 var errBadTag = errors.New("bad tag")
 
-// scanTags has a compute, for each block_n since their last scan up to the
-// head, the tag of every channel they hold, and find the channel payments
-// EnygmaDvp settled with those tags (tags.ScanChannelPayments); it keeps
-// each one whose sealed note opens to its commitment. The demo's payments
-// land in their block_n, before the scan that looks for them, so no
-// payment for an already scanned block_n comes later. It returns the new
-// notes, how many tags it computed, and how many matching payments it
-// skipped as bad. Only an RPC error stops the scan, and then it keeps no
-// notes and the cursor stays put, so the next scan reads the same blocks
-// again and finds the same notes.
+// scanTags has a read the ChannelPayment events EnygmaDvp settled in each
+// block mined since their last scan, logQueryBlocks blocks per query, and
+// match each against the tags of the channels they hold for the block_n it
+// names (tags.MatchChannelPayments); it keeps each match whose sealed note
+// opens to its commitment. The queries name no tag, so the node does not
+// learn which payments are a's, and their size does not grow with a's
+// channels. A payment settles up to tags.ChannelPaymentWindow blocks after
+// its block_n, so scanning by the block it settled in finds it whenever it
+// landed, and each mined block is read once per channel: a fresh channel
+// from the block it opened in, the others from the block after lastBlock.
+// It returns the new notes, how many tags it computed, and how many
+// matching payments it skipped as bad. Only an RPC error stops the scan, and
+// then it keeps no notes and the cursor stays put, so the next scan reads
+// the same blocks again and finds the same notes.
 func (e *Engine) scanTags(ctx context.Context, a *Actor) (found []taggedNote, computed, skipped int, err error) {
 	c := e.chain
 	tip, err := c.client.BlockNumber(ctx)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	if tip <= a.tags.lastBlock || len(a.tags.in) == 0 {
+	from := a.tags.scanFrom()
+	if from > tip || len(a.tags.in)+len(a.tags.fresh) == 0 {
 		a.tags.lastBlock = max(a.tags.lastBlock, tip)
 		return nil, 0, 0, nil
 	}
+	logs, err := c.logsBetween(ctx, from, tip, ethereum.FilterQuery{Addresses: []common.Address{c.dvpAddr}, Topics: [][]common.Hash{{channelPaymentTopic}}})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	// Each channel's first unread block: a match settled before it was
+	// read by an earlier scan.
+	channels := slices.Clone(a.tags.in)
+	start := map[string]uint64{}
+	for _, ch := range a.tags.in {
+		start[string(ch.SharedSecret)] = a.tags.lastBlock + 1
+	}
+	for _, ch := range a.tags.fresh {
+		channels = append(channels, ch.Channel)
+		start[string(ch.SharedSecret)] = ch.from
+	}
+	paid, computed, err := tags.MatchChannelPayments(logs, channels)
+	if err != nil {
+		return nil, 0, 0, err
+	}
 	var fresh purse
-	for b := a.tags.lastBlock + 1; b <= tip; b++ {
-		paid, err := tags.ScanChannelPayments(ctx, c.client, c.dvpAddr, b, a.tags.in)
+	for _, f := range paid {
+		if f.MinedIn < start[string(f.SharedSecret)] {
+			continue
+		}
+		// A payment into another vault (the USDr vault's notes are
+		// token 0 too) is no RaylsERC20 note, whatever it opens to.
+		if f.VaultId.Cmp(erc20VaultId) != 0 {
+			skipped++
+			continue
+		}
+		pn, err := f.Open()
+		if err == nil && pn.TokenId.Cmp(tokenId) != 0 {
+			err = fmt.Errorf("%w: %s: the note is for token %s, want %s", errBadTag, a.Name, pn.TokenId, tokenId)
+		}
 		if err != nil {
-			return nil, 0, 0, err
+			skipped++
+			continue
 		}
-		computed += len(a.tags.in)
-		for _, f := range paid {
-			// A payment into another vault (the USDr vault's notes are
-			// token 0 too) is no RaylsERC20 note, whatever it opens to.
-			if f.VaultId.Cmp(erc20VaultId) != 0 {
-				skipped++
-				continue
-			}
-			pn, err := f.Open()
-			if err == nil && pn.TokenId.Cmp(tokenId) != 0 {
-				err = fmt.Errorf("%w: %s: the note is for token %s, want %s", errBadTag, a.Name, pn.TokenId, tokenId)
-			}
-			if err != nil {
-				skipped++
-				continue
-			}
-			if a.notes.has(f.Commitment) || fresh.has(f.Commitment) {
-				continue
-			}
-			n := &note{commitment: f.Commitment, salt: pn.Salt, amount: pn.Amount}
-			fresh = append(fresh, n)
-			found = append(found, taggedNote{DecryptedNote: DecryptedNote{Owner: a.Name, Asset: assetErc20, Tx: f.TxHash.Hex(),
-				Commitment: fieldHex(n.commitment), Via: viaTag, Sealed: bytesHex(f.Ctxt),
-				Amount: n.amount.String(), Salt: fieldHex(n.salt), Token: fieldHex(pn.TokenId)},
-				ch: tags.Channel{SharedSecret: f.SharedSecret, PkSpend: f.PkSpend}, block: f.BlockNumber, payload: f.Ctxt, opened: pn, cmBlock: f.MinedIn})
+		if a.notes.has(f.Commitment) || fresh.has(f.Commitment) {
+			continue
 		}
+		n := &note{commitment: f.Commitment, salt: pn.Salt, amount: pn.Amount}
+		fresh = append(fresh, n)
+		found = append(found, taggedNote{DecryptedNote: DecryptedNote{Owner: a.Name, Asset: assetErc20, Tx: f.TxHash.Hex(),
+			Commitment: fieldHex(n.commitment), Via: viaTag, Sealed: bytesHex(f.Ctxt),
+			Amount: n.amount.String(), Salt: fieldHex(n.salt), Token: fieldHex(pn.TokenId)},
+			ch: tags.Channel{SharedSecret: f.SharedSecret, PkSpend: f.PkSpend}, block: f.BlockNumber, payload: f.Ctxt, opened: pn, cmBlock: f.MinedIn})
 	}
 	a.notes = append(a.notes, fresh...)
+	for _, ch := range a.tags.fresh {
+		a.tags.in = append(a.tags.in, ch.Channel)
+	}
+	a.tags.fresh = nil
 	a.tags.lastBlock = tip
 	return found, computed, skipped, nil
 }
@@ -367,7 +428,7 @@ func (c *chain) logsSince(ctx context.Context, from uint64, q ethereum.FilterQue
 // discoverByTag has a scan for tags and describes what the scan checked;
 // want is how many new notes the scan must find.
 func (e *Engine) discoverByTag(ctx context.Context, s *step, a *Actor, want int) (string, error) {
-	from := a.tags.lastBlock + 1
+	from := a.tags.scanFrom()
 	found, computed, skipped, err := e.scanTags(ctx, a)
 	if err != nil {
 		return "", err
@@ -378,8 +439,8 @@ func (e *Engine) discoverByTag(ctx context.Context, s *step, a *Actor, want int)
 	if len(found) != want {
 		return "", fmt.Errorf("%s found %d new notes by their tags, want %d", a.Name, len(found), want)
 	}
-	blocks := a.tags.lastBlock + 1 - from
-	scan := fmt.Sprintf("%d tags computed for %d blocks → %d matched", computed, blocks, len(found))
+	blocks := (a.tags.lastBlock + 1) - min(from, a.tags.lastBlock+1)
+	scan := fmt.Sprintf("%d blocks read, %d tags computed → %d matched", blocks, computed, len(found))
 	notes := make([]DecryptedNote, len(found))
 	for i, f := range found {
 		notes[i] = f.DecryptedNote
@@ -402,7 +463,7 @@ func (e *Engine) discoverByTag(ctx context.Context, s *step, a *Actor, want int)
 	}
 	s.hop(NodeDvp, ActorNode(a.ID), "scan tags", scan)
 	s.hop(NodeDvp, ActorNode(a.ID), "open note", fmt.Sprintf("%s opens only the matched payment's sealed note, to the commitment it settled", a.Name), details...)
-	s.log("tag", "%s computed %d tags for %d blocks, matched %d payments and decrypted only those notes", a.Name, computed, blocks, len(found))
+	s.log("tag", "%s read the channel payments settled in %d blocks, computed %d tags, matched %d payments and decrypted only those notes", a.Name, blocks, computed, len(found))
 	s.actor(a, "scan", scan)
 	return scan, nil
 }

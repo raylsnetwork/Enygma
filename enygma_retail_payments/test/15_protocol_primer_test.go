@@ -1427,7 +1427,7 @@ func TestProtocolPrimer(t *testing.T) {
 		for b := from; b <= to; b++ {
 			// Recomputed with iden3's Poseidon, and compared in memory with
 			// every ChannelPayment event for b, apart from the library's
-			// scan, which asks the node for its tags alone.
+			// scan, which reads the same events and compares in memory too.
 			want := map[common.Hash]bool{}
 			for _, c := range mine {
 				want[common.BigToHash(poseidonOf(t, domain, toField(c.SharedSecret), new(big.Int).SetUint64(b), c.PkSpend))] = true
