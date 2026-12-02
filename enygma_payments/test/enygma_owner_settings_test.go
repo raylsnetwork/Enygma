@@ -4,7 +4,10 @@ package enygma_test
 // ZkDvp bridge) waits verifierChangeDelay between proposal and execution,
 // while first-time setup applies at once; setUsdrFixedFee is bounded below
 // 2^64; addZkDvp needs a contract; registerAccount refuses the zero address
-// and an address that already has an account.
+// and an address that already has an account, takes no starting commitment
+// (every account starts at the identity) and refuses a public key no proof
+// can carry (0, or P and above); mintUsdrSupply keeps the USDr total below
+// 2^64, the range every circuit opens a balance in.
 //
 // Runs on go-ethereum's simulated backend against the Hardhat artifacts:
 //
@@ -33,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient/simulated"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/iden3/go-iden3-crypto/poseidon"
 )
 
 // VerifierKind values (Enygma.VerifierKind).
@@ -408,7 +412,7 @@ func TestEnygmaOwner_RegisterAccountAddressChecks(t *testing.T) {
 	e.mustSend("initialize")
 
 	register := func(addr common.Address, id int64) string {
-		return e.send("registerAccount", addr, big.NewInt(id), big.NewInt(1000+id), testG.X, testG.Y, []byte{})
+		return e.send("registerAccount", addr, big.NewInt(id), big.NewInt(1000+id), []byte{})
 	}
 	if r := register(common.Address{}, 1); r != "ZeroAddress" {
 		t.Fatalf("registerAccount(0x0): got %q, want ZeroAddress", r)
@@ -425,5 +429,140 @@ func TestEnygmaOwner_RegisterAccountAddressChecks(t *testing.T) {
 	}
 	if r := register(common.HexToAddress("0x00000000000000000000000000000000000000b2"), 2); r != "" {
 		t.Fatalf("registerAccount for another address: %s", r)
+	}
+}
+
+// curvePOrder is CurveBabyJubJub.P, the prime subgroup order: every circuit
+// proves PublicKey == Poseidon(sk, sk) mod P.
+var curvePOrder = bigFromDecimal("2736030358979909402780800718157159386076813972158567259200215660948447373041")
+
+// registerBank registers id under an address of its own with publicKey.
+func (e *ownerEnv) registerBank(id int64, publicKey *big.Int) string {
+	e.t.Helper()
+	return e.send("registerAccount", common.BigToAddress(big.NewInt(0xb000+id)), big.NewInt(id), publicKey, []byte{})
+}
+
+// point reads a getter that returns (x, y).
+func (e *ownerEnv) point(method string, args ...interface{}) [2]*big.Int {
+	e.t.Helper()
+	out := e.call(method, args...)
+	return [2]*big.Int{out[0].(*big.Int), out[1].(*big.Int)}
+}
+
+func TestEnygmaOwner_RegisterAccountStartsAtIdentity(t *testing.T) {
+	e := newOwnerEnv(t)
+	e.enygma = e.mustDeploy("Enygma.sol/Enygma.json", big.NewInt(1), big.NewInt(hour))
+	e.mustSend("initialize")
+
+	// The caller supplies no point: the ABI takes only the address, the id,
+	// the spend key and the view key, and there is no USDr initialisation.
+	method, ok := e.abi.Methods["registerAccount"]
+	if !ok {
+		t.Fatal("registerAccount is missing from the ABI")
+	}
+	var inputTypes []string
+	for _, in := range method.Inputs {
+		inputTypes = append(inputTypes, in.Type.String())
+	}
+	if got := strings.Join(inputTypes, ","); got != "address,uint256,uint256,bytes" {
+		t.Fatalf("registerAccount inputs (%s), want (address,uint256,uint256,bytes)", got)
+	}
+	if _, ok := e.abi.Methods["initializeUsdrBalance"]; ok {
+		t.Fatal("initializeUsdrBalance is still in the ABI: it takes a caller-supplied USDr starting point")
+	}
+
+	for id := int64(1); id <= 2; id++ {
+		if r := e.registerBank(id, big.NewInt(1000+id)); r != "" {
+			t.Fatalf("registerAccount(%d): %s", id, r)
+		}
+	}
+	identity := [2]*big.Int{big.NewInt(0), big.NewInt(1)}
+	same := func(a, b [2]*big.Int) bool { return a[0].Cmp(b[0]) == 0 && a[1].Cmp(b[1]) == 0 }
+	for id := int64(1); id <= 2; id++ {
+		if got := e.point("getBalance", big.NewInt(id)); !same(got, identity) {
+			t.Fatalf("account %d starts with balance (%s, %s), want the identity (0, 1)", id, got[0], got[1])
+		}
+		if got := e.point("getUsdrBalance", big.NewInt(id)); !same(got, identity) {
+			t.Fatalf("account %d starts with USDr balance (%s, %s), want the identity (0, 1)", id, got[0], got[1])
+		}
+	}
+	supply := [2]*big.Int{e.call("totalSupplyX")[0].(*big.Int), e.call("totalSupplyY")[0].(*big.Int)}
+	usdrSupply := [2]*big.Int{e.call("usdrTotalSupplyX")[0].(*big.Int), e.call("usdrTotalSupplyY")[0].(*big.Int)}
+	if !same(supply, identity) || !same(usdrSupply, identity) {
+		t.Fatalf("registration moved a supply point: main (%s, %s), USDr (%s, %s)", supply[0], supply[1], usdrSupply[0], usdrSupply[1])
+	}
+	if e.call("check")[0] != true || e.call("checkUsdr")[0] != true {
+		t.Fatal("check() or checkUsdr() is false after registration")
+	}
+}
+
+func TestEnygmaOwner_RegisterAccountRefusesKeysNoProofCarries(t *testing.T) {
+	e := newOwnerEnv(t)
+	e.enygma = e.mustDeploy("Enygma.sol/Enygma.json", big.NewInt(1), big.NewInt(hour))
+	e.mustSend("initialize")
+
+	// Poseidon(sk, sk) before the reduction mod P: what a client that skips
+	// "mod P" would submit (7 keys in 8 hash to P or above).
+	unreduced, err := poseidon.Hash([]*big.Int{big.NewInt(424242), big.NewInt(424242)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unreduced.Cmp(curvePOrder) < 0 {
+		t.Fatalf("test fixture: Poseidon(424242, 424242) = %s is below P", unreduced)
+	}
+	q := bigFromDecimal("21888242871839275222246405745257275088548364400416034343698204186575808495617")
+	for _, tc := range []struct {
+		name string
+		key  *big.Int
+	}{
+		{"0", big.NewInt(0)},
+		{"P", curvePOrder},
+		{"Poseidon(sk, sk) unreduced", unreduced},
+		{"Q + 5, above the proof field", new(big.Int).Add(q, big.NewInt(5))},
+	} {
+		if r := e.registerBank(1, tc.key); r != "InvalidPublicKey" {
+			t.Fatalf("registerAccount with key %s: got %q, want InvalidPublicKey", tc.name, r)
+		}
+	}
+	if r := e.registerBank(1, new(big.Int).Sub(curvePOrder, big.NewInt(1))); r != "" {
+		t.Fatalf("registerAccount with key P - 1: %s", r)
+	}
+	reduced := new(big.Int).Mod(unreduced, curvePOrder)
+	if r := e.registerBank(2, reduced); r != "" {
+		t.Fatalf("registerAccount with key Poseidon(sk, sk) mod P: %s", r)
+	}
+}
+
+func TestEnygmaOwner_UsdrSupplyStaysBelow2To64(t *testing.T) {
+	e := newOwnerEnv(t)
+	e.enygma = e.mustDeploy("Enygma.sol/Enygma.json", big.NewInt(1), big.NewInt(hour))
+	e.mustSend("initialize")
+	if r := e.registerBank(1, big.NewInt(1001)); r != "" {
+		t.Fatalf("registerAccount: %s", r)
+	}
+	limit := new(big.Int).Lsh(big.NewInt(1), 64)
+	if got := e.call("MAX_USDR_SUPPLY")[0].(*big.Int); got.Cmp(limit) != 0 {
+		t.Fatalf("MAX_USDR_SUPPLY = %s, want 2^64", got)
+	}
+	one := big.NewInt(1)
+	if r := e.send("mintUsdrSupply", limit, one); r != "UsdrSupplyTooLarge" {
+		t.Fatalf("mintUsdrSupply(2^64): got %q, want UsdrSupplyTooLarge", r)
+	}
+	max := new(big.Int).Sub(limit, one)
+	e.mustSend("mintUsdrSupply", max, one)
+	if r := e.send("mintUsdrSupply", one, one); r != "UsdrSupplyTooLarge" {
+		t.Fatalf("mintUsdrSupply(1) on a total of 2^64 - 1: got %q, want UsdrSupplyTooLarge", r)
+	}
+	// 2^256 - 1 on a total of 2^64 - 1 wraps to 2^64 - 2 in unchecked
+	// arithmetic, below the bound: the addition must revert instead.
+	huge := new(big.Int).Sub(new(big.Int).Lsh(one, 256), one)
+	if r := e.send("mintUsdrSupply", huge, one); !strings.Contains(r, "overflow") {
+		t.Fatalf("mintUsdrSupply(2^256 - 1) on a total of 2^64 - 1: got %q, want an arithmetic overflow revert", r)
+	}
+	if got := e.call("usdrTotalSupplyAmount")[0].(*big.Int); got.Cmp(max) != 0 {
+		t.Fatalf("usdrTotalSupplyAmount = %s, want 2^64 - 1", got)
+	}
+	if e.call("checkUsdr")[0] != true {
+		t.Fatal("checkUsdr() is false after the mints")
 	}
 }

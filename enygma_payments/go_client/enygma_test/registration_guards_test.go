@@ -10,8 +10,8 @@ package enygma_test
 //   - registerAccount with an id that is not exactly the next one, since a
 //     skipped id sits outside every loop and breaks check() until each
 //     skipped id is filled in;
-//   - commitments with a coordinate >= Q, which isOnCurve alone accepts
-//     (it reduces with mulmod) but which can never match a proof;
+//   - mint commitments with a coordinate >= Q, which isOnCurve alone
+//     accepts (it reduces with mulmod) but which can never match a proof;
 //   - minting to an unregistered account, which adds to the supply
 //     commitment without adding to any summed balance (for USDr there is no
 //     burn to repair it);
@@ -61,15 +61,11 @@ func guardPK(id int64) *big.Int {
 	return pk.Mod(pk, curveP)
 }
 
-// register sends registerAccount for id with a valid commitment (or the given
-// override) and returns the send error, if any.
-func (e guardEnv) register(id int64, cx, cy *big.Int) error {
-	if cx == nil {
-		cx, cy = regCommit(big.NewInt(100 + id))
-	}
+// register sends registerAccount for id and returns the send error, if any.
+func (e guardEnv) register(id int64) error {
 	var a common.Address
 	a[19] = byte(id)
-	tx, err := e.inst.RegisterAccount(e.mk(), a, big.NewInt(id), guardPK(id), cx, cy, []byte{})
+	tx, err := e.inst.RegisterAccount(e.mk(), a, big.NewInt(id), guardPK(id), []byte{})
 	if err != nil {
 		return err
 	}
@@ -93,12 +89,12 @@ func wantErr(t *testing.T, what, name string, err error) {
 func TestRegistrationAndMintGuards(t *testing.T) {
 	t.Run("AccountIdsMustBeSequential", func(t *testing.T) {
 		e := guardSetup(t)
-		wantErr(t, "first account with id 3", "InvalidAccountId", e.register(3, nil, nil))
-		if err := e.register(1, nil, nil); err != nil {
+		wantErr(t, "first account with id 3", "InvalidAccountId", e.register(3))
+		if err := e.register(1); err != nil {
 			t.Fatalf("id 1 as the first account: %v", err)
 		}
-		wantErr(t, "id 3 after id 1 (skipping 2)", "InvalidAccountId", e.register(3, nil, nil))
-		if err := e.register(2, nil, nil); err != nil {
+		wantErr(t, "id 3 after id 1 (skipping 2)", "InvalidAccountId", e.register(3))
+		if err := e.register(2); err != nil {
 			t.Fatalf("id 2 after id 1: %v", err)
 		}
 		if ok, err := e.inst.Check(&bind.CallOpts{}); err != nil || !ok {
@@ -109,13 +105,8 @@ func TestRegistrationAndMintGuards(t *testing.T) {
 	t.Run("UnreducedCommitmentRejected", func(t *testing.T) {
 		e := guardSetup(t)
 		q, _ := new(big.Int).SetString("21888242871839275222246405745257275088548364400416034343698204186575808495617", 10)
-		x, y := regCommit(big.NewInt(7))
-		wantErr(t, "registerAccount with x+Q", "InvalidCommitmentPoint",
-			e.register(1, new(big.Int).Add(x, q), y))
-		wantErr(t, "registerAccount with y+Q", "InvalidCommitmentPoint",
-			e.register(1, x, new(big.Int).Add(y, q)))
-		if err := e.register(1, x, y); err != nil {
-			t.Fatalf("a reduced, valid commitment was rejected: %v", err)
+		if err := e.register(1); err != nil {
+			t.Fatalf("register 1: %v", err)
 		}
 		mx, my := mintCommitPt(big.NewInt(5), big.NewInt(9))
 		_, err := e.inst.MintSupply(e.mk(), big.NewInt(5), big.NewInt(1),
@@ -125,7 +116,7 @@ func TestRegistrationAndMintGuards(t *testing.T) {
 
 	t.Run("MintToUnregisteredRejected", func(t *testing.T) {
 		e := guardSetup(t)
-		if err := e.register(1, nil, nil); err != nil {
+		if err := e.register(1); err != nil {
 			t.Fatalf("register 1: %v", err)
 		}
 		mx, my := mintCommitPt(big.NewInt(5), big.NewInt(9))
@@ -146,7 +137,7 @@ func TestRegistrationAndMintGuards(t *testing.T) {
 
 	t.Run("MintUsdrHonorsPauseAndKeepsInvariant", func(t *testing.T) {
 		e := guardSetup(t)
-		if err := e.register(1, nil, nil); err != nil {
+		if err := e.register(1); err != nil {
 			t.Fatalf("register 1: %v", err)
 		}
 		tx, err := e.inst.MintUsdrSupply(e.mk(), big.NewInt(10), big.NewInt(1))
