@@ -94,7 +94,12 @@ commitment inserted into the on-chain Merkle tree that only they can spend.
 Issuer steps:
 
 1. Receives $(pk^{\text{spend}},\ amount,\ token_{id})$ from the recipient out-of-band.
-2. Generates $salt \longleftarrow {0,1}^{\lambda}$.
+2. Generates a random, non-zero $salt \longleftarrow {0,1}^{\lambda}$. With
+   $salt = 0$, anyone could compute the tag of step 4 for every registered
+   $pk^{\text{spend}}$ and so find the recipient, then find the amount by
+   trying values against $C$. The reference client (`core.GnarkClient`'s
+   `Erc20PrivateMintProof` and `PrivateMintProof`) refuses a salt that is
+   missing or 0.
 3. Computes:
 
 $$
@@ -104,16 +109,78 @@ $$
 4. Generates a ZK proof $\pi$ (PrivateMint circuit) attesting:
 
 - $C$ is well-formed for the given inputs
-- $0 \le amount < 2^{128}$ (range check)
+- $0 \le amount < 10^{36}$ (range check)
 - a note tag $tag = \mathrm{H}(pk^{\text{spend}},\ salt,\ contractAddress)$
   binds the proof to this deployment
 
-5. Submits $(\pi,\ C,\ tag,\ token_{id})$ to the smart contract, which
-   verifies $\pi$ and inserts $C$ into the Merkle tree.
-6. Delivers $salt$ privately to the recipient (out-of-band).
+   Its public signals are $(C,\ contractAddress,\ token_{id},\ tag)$: the
+   amount stays private.
+
+5. Calls `privateMint(vaultId, C, π)`, which verifies $\pi$, inserts $C$ into
+   the Merkle tree of a mint-only vault (below) and emits
+   `PrivateMint(vaultId, C, tag)`.
+6. Delivers $salt$ and $amount$ privately to the recipient (out-of-band).
 
 The recipient can now spend $C$ by proving knowledge of
 $(sk^{\text{spend}},\ salt,\ amount,\ token_{id})$.
+
+The tag is not an encryption. The chain carries only $C$ and $tag$, from which
+nobody can recover $salt$ or $amount$, so the recipient learns them only
+out-of-band (steps 1 and 6). No wallet in this repository scans `PrivateMint`
+events, so the recipient cannot find or spend the note until the issuer
+sends $salt$ and $amount$ again; the issuer keeps them for each mint. Mints carry no audit ciphertext, so the
+auditor does not see them either.
+
+### What `privateMint` enforces
+
+A minted note has no deposit behind it: its value is only the issuer's
+promise. `EnygmaDvp` keeps such notes apart from deposits.
+
+- **Mint-only vaults.** `privateMint` takes only a vault the owner has
+  flagged with `setVaultMintable(vaultId, true)`. Flagging calls the vault's
+  `closeDeposits`, which closes it to every deposit path for good
+  (`Erc20CoinVault.deposit` and `depositV2`, `Erc721CoinVault.deposit`,
+  `EnygmaErc20CoinVault.depositThroughEnygma` revert `DepositsClosed`), and
+  which the vault refuses (`VaultHoldsNotes`) once it holds a note while still
+  open to deposits. Clearing the flag stops mints and leaves deposits closed.
+  So a vault takes mints or deposits, never both, and a minted note is never
+  paid out of other users' deposits. The issuer funds its mint-only vault
+  itself, by transferring tokens to it, before minted notes are withdrawn. A
+  vault is flagged best right after it is registered: one deposit in between
+  makes it a deposit vault for good (see
+  [Front-running that blocks a call](#front-running-that-blocks-a-call)).
+- **One mint per commitment.** `privateMint` records each commitment it
+  inserts and refuses it again, in any vault (`CommitmentAlreadyMinted`). The
+  proof binds the deployment but not the vault, and a Groth16 proof can be
+  re-randomized, so the record is keyed on the commitment, not on the proof.
+- **A registered verifier.** `privateMint` reverts
+  `PrivateMintVerifierNotRegistered` until the owner registers one.
+  `registerPrivateMintVerifier` takes only an address that holds code
+  (`PrivateMintVerifierHasNoCode`) and logs `OwnerCall`, whose calldata names
+  the verifier, as the owner's other setup calls do.
+
+### The owner's mint power
+
+The owner (`DEFAULT_OWNER_ROLE` on `EnygmaDvp`) is the issuer, and is trusted
+with what it mints. It chooses the verifier, the mint-only vaults and every
+minted note, amount included, which no signal or event shows. Nothing onchain
+records how much has been minted, so the holders of minted notes rely on the
+issuer to back them. What the contract bounds is where minted notes go: never
+into a vault that takes deposits. `privateMint` has no role of its own: every
+holder of the owner role can mint, and with the role held by a
+`TimelockController` each mint waits out the timelock's delay, as every owner
+call does (see [Who holds the owner role](#who-holds-the-owner-role)). Other
+owner calls carry their own trust (see
+[Setup and owner calls](#setup-and-owner-calls)).
+
+The dedicated Payment deployments (`scripts/cmd/deploy_payment` with
+`init_payment`, and `enygma_retail_payments`' `deploy` with `init`) have two
+vaults, and both take deposits. They deploy and register no
+`PrivateMintVerifier` unless their config turns `"private-mint"` on, which the
+committed configs do not. The owner can still register one later, and the
+rules above hold for it too: freezing the Verifier's keys does not cover the
+mint verifier, a contract of its own that the owner can register or replace at
+any time. `scripts/cmd/init` registers one for the main deployment.
 
 ---
 
@@ -503,8 +570,9 @@ The ERC721 vault takes token IDs below the BN254 scalar field modulus in `deposi
 `scripts/cmd/init` makes the owner's setup calls in this order.
 `scripts/cmd/init_payment` makes the subset the Payment deployment needs
 (`initializeDvp`, its keys, then its two vaults) in the same order, freezes
-the Verifier between its keys and its vaults, and ends with the owner
-settings and an optional handover (see [Init for the Payment
+the Verifier between its keys and its vaults, registers a mint verifier only
+when its config asks for one, and ends with the owner settings and an
+optional handover (see [Init for the Payment
 deployment](#init-for-the-payment-deployment)).
 
 1. `Verifier.initializeVerifier`, then `Verifier.grantRole` so that
@@ -598,7 +666,8 @@ The owner role is trusted with:
   vault pairs, `addVaultToGroup` and `addTokenToGroup`.
 - **Minting:** `registerPrivateMintVerifier`, `setVaultMintable` and
   `privateMint`, which adds a note no deposit backs to a vault flagged
-  mintable.
+  mintable. Flagging a vault closes it to deposits for good (see [What
+  `privateMint` enforces](#what-privatemint-enforces)).
 - **Auditors:** `registerAuditor` and `unregisterAuditor`.
 
 Payments, deposits and withdrawals need no role.
@@ -607,8 +676,7 @@ Every owner call leaves a log: its own event (`VaultMintableSet`,
 `PrivateMint`, `AuditorRegistered`, `AuditorUnregistered`,
 `TokenAddedToGroup`, `VaultAddedToGroup`) or `OwnerCall(caller, selector,
 data)`, whose `data` is the call's whole calldata, so the ABI decodes it as
-the call. The exception is `registerPrivateMintVerifier`, which emits nothing.
-Role changes emit OpenZeppelin's `RoleGranted` and `RoleRevoked`.
+the call. Role changes emit OpenZeppelin's `RoleGranted` and `RoleRevoked`.
 
 The contract has no delay of its own: each owner call takes effect in its own
 transaction. For a delay, the roles go to an OpenZeppelin
@@ -651,6 +719,15 @@ Both read the config's `owner` object:
   neither. Roles handed to a mistyped address would be lost for good, so
   init refuses, before it sends anything, an address with no code and a
   mixed-case one that fails its EIP-55 checksum.
+
+Both also read the config's top-level `"private-mint"` switch, which is off
+when absent and `false` in the committed configs. Both vaults take deposits,
+and a private mint adds a note no deposit backs, so with the switch off the
+deploy script deploys no `PrivateMintVerifier` and init registers none. With
+it on, the deploy script deploys one, and init registers it after the freeze
+and before the vaults; init refuses, before it sends anything, receipts that
+hold no `PrivateMintVerifier` (see [The owner's mint
+power](#the-owners-mint-power)).
 
 **The Verifier is frozen before the vaults are registered.** The vaults take
 the Verifier for good at registration, so init first checks every slot's key
@@ -708,9 +785,9 @@ Verifier on another Groth16 backend, or frozen with none, an `EnygmaDvp`
 already pointed at another verifier, and another vault under a vault id it
 registers. Each of these refusals comes before init registers a vault. A run
 after the deployer renounced its `EnygmaDvp` owner role reads the vaults back
-and only finishes the handover, which comes after every other step. `registerPrivateMintVerifier`
-is sent on every run, as `EnygmaDvp` has no getter for it: it sets the same
-address again.
+and only finishes the handover, which comes after every other step. With
+`"private-mint"` on, any other run sends `registerPrivateMintVerifier` again,
+as `EnygmaDvp` has no getter for it: it sets the same address.
 
 ### Fee parameters
 
@@ -793,8 +870,9 @@ receipt without paying for it.
 
 ### Front-running that blocks a call
 
-A public call can be blocked by anyone who copies a pending transaction
-from the mempool. It loses no funds; the sender retries with fresh input.
+Two calls can be blocked by anyone who copies a pending transaction
+from the mempool, or sees it coming. Neither loses funds; the sender retries
+with fresh input.
 
 - **Channel ids.** `ChannelRegistry.openChannel` stores the first record
   written under a `channelId` and rejects later ones
@@ -805,6 +883,14 @@ from the mempool. It loses no funds; the sender retries with fresh input.
   channel id. To recover, the sender encapsulates again, which gives a new shared secret
   and so a new channel id (`SHA256(0x01 || sharedSecret)`), and opens that
   channel instead.
+- **Flagging a new vault mintable.** `setVaultMintable(vaultId, true)` is
+  refused (`VaultHoldsNotes`) once the vault holds a note while still open to
+  deposits. `deposit` is public, so anyone who sees `registerVault` for a new
+  vault can deposit into it before the owner's `setVaultMintable` lands. The
+  owner's call then reverts, and the vault stays a deposit vault for good. The
+  depositor's note is a normal deposit and loses nothing. To recover, the
+  owner registers a new vault and flags it; sending `registerVault` and
+  `setVaultMintable` close together narrows the window but does not close it.
 
 `EnygmaDvp.checkAndRegisterChallenge` is public too, and rejects a challenge
 it has seen before (`RottenChallenge`), so a copier could register an

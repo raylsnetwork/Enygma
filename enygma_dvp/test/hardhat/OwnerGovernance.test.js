@@ -2,9 +2,8 @@
 // which administers DEFAULT_OWNER_ROLE, so the deployer can hand both to a
 // Safe or a TimelockController and renounce its own. The coin vaults' roles
 // keep no admin, so a vault stays bound to the EnygmaDvp that registered it.
-// Every owner call with no event of its own but registerPrivateMintVerifier
-// emits OwnerCall, and the two fixed fees refuse an amount no proof can
-// carry.
+// Every owner call with no event of its own emits OwnerCall, and the two
+// fixed fees refuse an amount no proof can carry.
 const { expect } = require("chai");
 const { ethers, network } = require("hardhat");
 const { expectRevert } = require("./helpers.js");
@@ -113,6 +112,7 @@ describe("EnygmaDvp owner calls with no event of their own emit OwnerCall", func
     ({ dvp: c.dvp, verifier: c.verifier } = await deployDvpAndVerifier(c.deployer));
     c.vault = await (await ethers.getContractFactory("Erc20CoinVault")).deploy(c.dvp.address);
     c.auction = await (await ethers.getContractFactory("EnygmaAuction")).deploy(c.dvp.address);
+    c.mintVerifier = await (await ethers.getContractFactory("AcceptAllPrivateMintVerifier")).deploy();
     const AssetGroup = await ethers.getContractFactory("AssetGroup");
     c.groups = [];
     for (let i = 0; i < 3; i++) c.groups.push(await AssetGroup.deploy(c.dvp.address));
@@ -138,6 +138,7 @@ describe("EnygmaDvp owner calls with no event of their own emit OwnerCall", func
     ["registerSwapGroupPair", () => [0, 1]],
     ["registerExchangeGroupPair", () => [0, 2]],
     ["registerVaultSwapPair", () => [0, 1]],
+    ["registerPrivateMintVerifier", () => [c.mintVerifier.address]],
   ];
 
   CALLS.forEach(([name, args], i) => {

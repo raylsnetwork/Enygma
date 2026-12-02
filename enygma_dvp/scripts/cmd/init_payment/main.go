@@ -1,12 +1,13 @@
 // cmd/init_payment — self-contained initializer for the dedicated Payment
 // deployment (see cmd/deploy_payment). Registers the 5 Payment-family VKs
 // (Payment/Payment2in/PaymentFee/PaymentRelayerFeePublic/UsdrFee), freezes
-// the Verifier, registers both vaults (main payment token + USDr) on the
-// freshly deployed EnygmaDvp, sets the fixed fees from the config's "owner"
-// object, and hands the owner roles to owner.governance if the config names
-// one (owner.go). Each step checks the chain first and skips a change
-// already made, so a run that stopped part-way can be run again, once the
-// node has mined or dropped every transaction it sent.
+// the Verifier, registers the PrivateMintVerifier if the config turns
+// "private-mint" on, registers both vaults (main payment token + USDr) on
+// the freshly deployed EnygmaDvp, sets the fixed fees from the config's
+// "owner" object, and hands the owner roles to owner.governance if the
+// config names one (owner.go). Each step checks the chain first and skips a
+// change already made, so a run that stopped part-way can be run again, once
+// the node has mined or dropped every transaction it sent.
 //
 // Deliberately does not share cmd/init's helpers (own package main, own
 // copies of the VK-parsing types/functions) — same convention as
@@ -65,6 +66,9 @@ type initPaymentConfig struct {
 		} `json:"circuits"`
 	} `json:"circom"`
 	Owner initPaymentOwnerConfig `json:"owner"`
+	// PrivateMint ("private-mint"): register the PrivateMintVerifier
+	// cmd/deploy_payment deployed under the same switch. Off when absent.
+	PrivateMint bool `json:"private-mint"`
 }
 
 type initPaymentReceiptData struct {
@@ -149,6 +153,12 @@ func initializePayment() error {
 	receipts, err := loadPaymentInitReceipts()
 	if err != nil {
 		return fmt.Errorf("failed to load receipts: %w", err)
+	}
+	// cmd/deploy_payment deploys a PrivateMintVerifier only under the same
+	// switch, so receipts with none cannot be finished: refused before init
+	// sends anything.
+	if _, deployed := receipts["PrivateMintVerifier"]; config.PrivateMint && !deployed {
+		return fmt.Errorf(`the config turns "private-mint" on, but build/payment_receipts.json has no PrivateMintVerifier: run cmd/deploy_payment with it on, or turn it off`)
 	}
 
 	vkeys, err := getPaymentVerificationKeys(config.Circom.Circuits)
@@ -285,10 +295,18 @@ func initializePayment() error {
 		return fmt.Errorf("failed to freeze the Verifier: %w", err)
 	}
 
-	privateMintVerifierAddress := common.HexToAddress(receipts["PrivateMintVerifier"].ContractAddress)
-	fmt.Printf("Registering PrivateMintVerifier (%s)...\n", privateMintVerifierAddress.Hex())
-	if _, err := callPaymentInitMethod(client, auth, enygmaDvpABI, enygmaDvpAddress, "registerPrivateMintVerifier", privateMintVerifierAddress); err != nil {
-		return fmt.Errorf("failed to register PrivateMintVerifier: %w", err)
+	// A private mint adds a note that no deposit backs, and both vaults
+	// registered below take deposits: init registers a mint verifier only
+	// when the config asks for one. EnygmaDvp has no getter for it, so a run
+	// with the switch on sends this step each time, setting the same address.
+	if config.PrivateMint {
+		privateMintVerifierAddress := common.HexToAddress(receipts["PrivateMintVerifier"].ContractAddress)
+		fmt.Printf("Registering PrivateMintVerifier (%s)...\n", privateMintVerifierAddress.Hex())
+		if _, err := callPaymentInitMethod(client, auth, enygmaDvpABI, enygmaDvpAddress, "registerPrivateMintVerifier", privateMintVerifierAddress); err != nil {
+			return fmt.Errorf("failed to register PrivateMintVerifier: %w", err)
+		}
+	} else {
+		fmt.Println("No PrivateMintVerifier registered: private-mint is off in enygmadvp_payment.config.json")
 	}
 
 	fmt.Println("Registering Erc20CoinVault (main payment token, vaultId 0)...")

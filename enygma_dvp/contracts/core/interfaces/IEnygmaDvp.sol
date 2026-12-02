@@ -177,12 +177,17 @@ interface IEnygmaDvp {
     error InvalidVaultId();
     error InvalidPublicKey();
     error InvalidSalt();
+    // privateMint: no verifier has been registered (registerPrivateMintVerifier).
     error PrivateMintVerifierNotRegistered();
+    // registerPrivateMintVerifier: the address holds no code.
+    error PrivateMintVerifierHasNoCode();
     error PublicSignalMismatch();
     // privateMint: the vault has not been flagged mintable (setVaultMintable).
     error VaultNotMintable();
     // privateMint: the PrivateMint statement's TokenId is not ERC20_TOKEN_ID.
     error InvalidTokenId(uint256 tokenId);
+    // privateMint: this commitment has been minted before, in any vault.
+    error CommitmentAlreadyMinted();
     // paymentWithRelayerFee: the proof's public StFee signal does not match
     // the contract-configured relayerFixedFeeAmount.
     error InvalidRelayerFee();
