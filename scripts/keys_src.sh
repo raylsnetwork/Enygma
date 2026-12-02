@@ -8,7 +8,10 @@
 # file times play no part, so a rebase or a fresh checkout leaves it.
 # It fails, rather than fingerprint nothing, on a package with no source
 # it can find in the repo (a local replace outside it, or files git
-# ignores).
+# ignores). It reads git's file list NUL-separated (-z), so a file whose
+# name git would quote (a non-ASCII letter, say) counts as go build counts
+# it; and it fails on a file whose name holds a line break, which its
+# one-path-per-line list cannot hold.
 # Each keygen target writes it beside the keys, and its stack's preflight
 # compares it with the working tree's (check_keys_stamp, scripts/stack_lib.sh),
 # so keys built from other circuit sources fail before anything builds. CI's on-chain workflow keys its
@@ -39,16 +42,27 @@ pkgs=$(go list -deps -f '{{with .Module}}{{if or .Main (and .Replace (not .Repla
 cd "$root"
 # sources prints the repo-relative path of every file the fingerprint covers.
 sources() {
-    local dir gomod rel files mod
+    local dir gomod rel f found mod
     while IFS=$'\t' read -r dir gomod; do
         case "$dir" in
             "$root"/*) ;;
             *) echo "keys_src.sh: package $dir is outside the repo ($root)" >&2; exit 1 ;;
         esac
         rel=${dir#"$root"/}
-        files=$(git ls-files -co --exclude-standard -- "$rel" | grep -E "^$rel/[^/]+\.go$" | grep -v '_test\.go$') ||
-            { echo "keys_src.sh: no non-test .go files found for package $rel" >&2; exit 1; }
-        echo "$files"
+        found=
+        while IFS= read -r -d '' f; do
+            case $f in
+                "$rel"/*/* | *_test.go) continue ;;
+                "$rel"/*.go) ;;
+                *) continue ;;
+            esac
+            case $f in
+                *$'\n'*) echo "keys_src.sh: a file in $rel has a line break in its name, which the fingerprint cannot list: rename it" >&2; exit 1 ;;
+            esac
+            echo "$f"
+            found=1
+        done < <(git ls-files -z -co --exclude-standard -- "$rel")
+        [ -n "$found" ] || { echo "keys_src.sh: no non-test .go files found for package $rel" >&2; exit 1; }
         mod=$(dirname "${gomod#"$root"/}")
         echo "$mod/go.mod"
         echo "$mod/go.sum"

@@ -2,10 +2,14 @@
 # Which on-chain suites an event runs, for the onchain workflow's `changes`
 # job: prints payments=, dvp= and retail=, each true or false. Reads the
 # changed files, one per line, on stdin, and runs a suite when one of them
-# matches that suite's paths. With --base <commit> (a pull request) it reads
-# them from git instead: every file HEAD changes since its merge base with
-# commit, a rename as both its old and its new path, so a file moved out of
-# a suite's paths runs that suite. With --all (a push to main) it runs every
+# matches that suite's paths. A line in double quotes is a path git quoted
+# (core.quotePath: a path holding a non-ASCII byte, a control character, a
+# double quote or a backslash), which no glob can place, so it runs every
+# suite. With --base <commit> (a pull request) it reads them from git
+# instead, NUL-separated (-z), so each path is matched as git stores it:
+# every file HEAD changes since its merge base with commit, a rename as both
+# its old and its new path, so a file moved out of a suite's paths runs that
+# suite. With --all (a push to main) it runs every
 # suite and reads nothing. With --wiring it prints the suites' shared wiring
 # files (common below), one per line: mutant.sh refuses to mutate one while a
 # stack is up.
@@ -45,23 +49,32 @@ if [ "${1:-}" = --wiring ]; then
   exit 0
 fi
 
-all=false changed=
+all=false
+files=()
 case ${1:-} in
   --all) all=true ;;
-  --base) changed=$(git diff --name-only --no-renames "$2...HEAD") ;;
-  *) changed=$(cat) ;;
+  --base)
+    list=$(mktemp)
+    trap 'rm -f "$list"' EXIT
+    git diff --name-only -z --no-renames "$2...HEAD" >"$list"
+    while IFS= read -r -d '' f; do files+=("$f"); done <"$list"
+    ;;
+  *) while IFS= read -r f || [[ -n $f ]]; do files+=("$f"); done ;;
 esac
 
 set -f # the globs are patterns for [[ ]], not for the working dir
 for suite in payments dvp retail; do
   paths_var=paths_$suite
   run=$all
-  while IFS= read -r f; do
+  for f in ${files[@]+"${files[@]}"}; do
+    [[ -n $f ]] || continue
+    # A path git quoted (stdin only): no glob can place it, so every suite.
+    if [[ $f == \"* ]]; then run=true; continue; fi
     # Docs and the demo pages: no suite reads a .md or .html file.
-    [[ -n $f && $f != *.md && $f != *.html ]] || continue
+    [[ $f != *.md && $f != *.html ]] || continue
     for p in ${!paths_var}; do
       if [[ $f == $p ]]; then run=true; fi
     done
-  done <<<"$changed"
+  done
   echo "$suite=$run"
 done

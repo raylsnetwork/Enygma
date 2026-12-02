@@ -163,8 +163,9 @@ test('a fixup! commit passes', () => {
 // pr makes a scratch repo with base committed, then commits ([files,
 // message] each) on top as a PR's branch, and runs the check in --pr mode
 // on that range with body as the PR body; it returns the exit code and
-// output.
-function pr(commits, body, { base = { 'README.md': 'x\n' } } = {}) {
+// output. Each [key, value] of config is set in the repo's own git config
+// first, as a clone's diff drivers are.
+function pr(commits, body, { base = { 'README.md': 'x\n' }, config = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'red-named-pr-test-'));
   const write = (fs_) => Object.entries(fs_).forEach(([p, content]) => {
     fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
@@ -172,6 +173,7 @@ function pr(commits, body, { base = { 'README.md': 'x\n' } } = {}) {
   });
   try {
     git(dir, 'init', '-q');
+    for (const [k, v] of config) git(dir, 'config', k, v);
     write(base);
     commitAll(dir, 'base');
     const baseSha = revParse(dir, 'HEAD');
@@ -212,6 +214,27 @@ test('a PR whose red is in one of its commits, not the body, passes', () => {
 test("a \"No red:\" line in a body GitHub saved with CRLF line ends passes", () => {
   const r = pr([[{ 'x_test.go': GO_TEST }, 'Refuse a short statement']], 'Refuses it.\r\n\r\nNo red: live-chain only.\r\n');
   assert.strictEqual(r.code, 0, r.out);
+});
+
+test('a PR adding a test in a file its .gitattributes marks -diff is refused, and the test named', () => {
+  // Without --text, git diff prints "Binary files … differ" for the file.
+  const r = pr([[{ 'x_test.go': GO_TEST, '.gitattributes': '*_test.go -diff\n' }, 'Refuse a short statement']], 'Refuses it.\n');
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /func TestRefusesShortStatement/);
+});
+
+test("a PR adding a test in a file whose diff driver's textconv prints nothing is refused", () => {
+  const r = pr([[{ 'x_test.go': GO_TEST, '.gitattributes': '*_test.go diff=hide\n' }, 'Refuse a short statement']], 'Refuses it.\n',
+    { config: [['diff.hide.textconv', 'true']] });
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /func TestRefusesShortStatement/);
+});
+
+test("a PR adding a test in a file whose diff driver's command prints nothing is refused", () => {
+  const r = pr([[{ 'x_test.go': GO_TEST, '.gitattributes': '*_test.go diff=hide\n' }, 'Refuse a short statement']], 'Refuses it.\n',
+    { config: [['diff.hide.command', 'true']] });
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /func TestRefusesShortStatement/);
 });
 
 test('a PR adding no check passes', () => {

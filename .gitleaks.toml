@@ -85,3 +85,13 @@ regexes = [
   # real secret on any other line of that file is still caught.
   '''e8f844f28c8cabce64ce2eeba33af5962d212bf08860cccc3a980b63538a7b1f''',
 ]
+
+# The setup ceremony's signing key, as `ceremony signing-key` writes it
+# (enygma_ceremony/cmd/ceremony/signing.go): whoever holds it signs
+# acceptances as the coordinator. No built-in rule knows its format.
+# scripts/gitleaks_rules.test.js (the gitleaks workflow) checks it flags one.
+[[rules]]
+id = "enygma-ceremony-signing-key"
+description = "Enygma setup ceremony signing key (ed25519 seed)"
+regex = '''ed25519-seed:[0-9a-fA-F]{64}'''
+keywords = ["ed25519-seed:"]

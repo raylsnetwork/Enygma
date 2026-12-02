@@ -116,6 +116,50 @@ test("a PR moving a file into the payments suite's paths runs the payments suite
   assert.deepStrictEqual(prSuites('newdir/main.go', 'enygma_payments/main.go'), ['payments']);
 });
 
+// A Cyrillic "а" (U+0430) in place of a Latin "a": git quotes a path that
+// holds it (core.quotePath), and the two look the same in a PR's file list.
+const CYR_A = '\u0430';
+
+// prAdding commits a base, then a PR commit adding files, and runs the
+// script with --base the first commit, as the workflow runs it on a PR; it
+// returns the suites it runs.
+function prAdding(files) {
+  const dir = scratchRepo('suite-changes-add');
+  try {
+    fs.writeFileSync(path.join(dir, 'README.md'), 'base\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'base');
+    const base = git(dir, 'rev-parse', 'HEAD');
+    for (const f of files) {
+      fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), 'x\n');
+    }
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'pr');
+    // What git's line-per-path output gives for these files: each quoted.
+    for (const line of git(dir, 'diff', '--name-only', `${base}...HEAD`).split('\n')) assert.match(line, /^".*"$/, line);
+    return suites([], { args: ['--base', base], cwd: dir, env: GIT_ENV });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a PR whose file names git quotes (a non-ASCII letter) runs the suites those files are in', () => {
+  assert.deepStrictEqual(prAdding([
+    `enygma_dvp/contracts/core/contracts/vaults/B${CYR_A}ckdoor.sol`,
+    `enygma_retail_payments/gnark_circuits/templates/extr${CYR_A}.go`,
+    `enygma_payments/gnark-server/pkg/circuits/enygma/extr${CYR_A}.go`,
+  ]), ['payments', 'dvp', 'retail']);
+});
+
+test("a PR's non-ASCII file name is matched as git stores it: a payments file runs the payments suite only", () => {
+  assert.deepStrictEqual(prAdding([`enygma_payments/gnark-server/extr${CYR_A}.go`]), ['payments']);
+});
+
+test('a path git quoted, on stdin, runs every suite: no glob can place it', () => {
+  assert.deepStrictEqual(suites(['"enygma_payments/extr\\320\\260.go"']), ALL);
+});
+
 test('a push to main runs every suite, whatever it changes', () => {
   assert.deepStrictEqual(suites([], { args: ['--all'] }), ALL);
 });

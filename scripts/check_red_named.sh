@@ -42,7 +42,10 @@ fi
 # --no-renames, with deletions: a renamed file is its old path's removed lines
 # and its new path's added lines, so a test that only moved is on both (and
 # needs no red) and a test new to the renamed file is on the added side only.
-diff=$(git diff "${diff_args[@]}" -U0 --no-color --no-renames --diff-filter=AMD -- '*.go' '*.js' '*.ts') || {
+# --text, --no-textconv and --no-ext-diff: every file's own lines, whatever
+# .gitattributes says of it (-diff would print "Binary files differ", a diff
+# driver's textconv or command other text, and no added test).
+diff=$(git diff "${diff_args[@]}" -U0 --no-color --no-renames --text --no-textconv --no-ext-diff --diff-filter=AMD -- '*.go' '*.js' '*.ts') || {
   echo "check_red_named.sh: git diff ${diff_args[*]} failed, so the checks it adds are unknown" >&2; exit 2; }
 
 # checks <sign> — "<name>	<line>" for each check declared on the diff's

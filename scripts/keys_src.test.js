@@ -105,6 +105,35 @@ test('a new, untracked file in a circuit package moves it', () => {
   assert.ok(changed((d) => fs.writeFileSync(at(d, 'enygma_dvp/gnark_circuits/templates/extra.go'), 'package templates\n')));
 });
 
+// A file whose name git quotes (core.quotePath): a Cyrillic "а" (U+0430)
+// in place of a Latin "a". go build compiles it into the package all the same.
+const QUOTED = 'enygma_dvp/gnark_circuits/templates/extr\u0430.go';
+
+test('a new, untracked file whose name git quotes (a non-ASCII letter) moves it', () => {
+  assert.ok(changed((d) => fs.writeFileSync(at(d, QUOTED), 'package templates\n\nfunc init() {}\n')));
+});
+
+test('a new, committed file whose name git quotes moves it', () => {
+  assert.ok(changed((d) => {
+    fs.writeFileSync(at(d, QUOTED), 'package templates\n\nfunc init() {}\n');
+    git(d, 'add', '-A');
+    git(d, 'commit', '-qm', 'quoted');
+  }));
+});
+
+test('fails on a circuit file whose name has a line break, which its list cannot hold', () => {
+  const dir = repo();
+  try {
+    fs.writeFileSync(at(dir, 'enygma_dvp/gnark_circuits/templates/a\nb.go'), 'package templates\n\nfunc init() {}\n');
+    const r = run(dir);
+    assert.notStrictEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /line break in its name/);
+    assert.strictEqual(r.stdout, '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('an edit to enygma_gnark_shared, a module keygen replaces locally, moves it', () => {
   assert.ok(changed((d) => fs.appendFileSync(at(d, 'enygma_gnark_shared/poseidon/poseidon.go'), '// x\n')));
 });

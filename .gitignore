@@ -1,5 +1,16 @@
-# SSH / TLS private keys
+# SSH / TLS private keys, and the setup ceremony's signing key (sign.key).
+# The circuits' proving and verifying keys are *.key files too, tracked in
+# Git LFS in these two directories only (.gitattributes, make
+# tracked-keys-check).
 *.pem
+*.key
+!enygma_retail_payments/gnark_circuits/scripts/keys/*.key
+!enygma_payments/gnark-server/keys/**/*.key
+
+# Local settings that hold RPC URLs and deployer keys: a .env, and
+# enygma_dvp/hardhat.config.js's networks.config.js.
+.env
+networks.config.js
 
 # Compiled binaries
 enygma_dvp/demo/demo

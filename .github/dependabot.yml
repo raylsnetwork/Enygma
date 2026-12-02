@@ -2,7 +2,7 @@
 #
 # Every Go module in the repo must appear under the gomod `directories` list
 # below; the `discover modules` job in .github/workflows/ci.yml fails if one
-# is missing. Security updates for the existing alerts additionally require
+# is missing (scripts/dependabot_gomod_check.sh, which reads only that list). Security updates for the existing alerts additionally require
 # "Dependabot security updates" to be enabled in the repository settings.
 version: 2
 updates:
