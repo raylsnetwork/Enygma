@@ -228,6 +228,8 @@ the release to the deployed keys, the announcements, and what each check does an
 
 ### What the coordinator needs
 
+For a container deployment, follow [Deploying the coordinator with Docker](RUNBOOK.md#deploying-the-coordinator-with-docker).
+
 - **A machine:** a Linux VM with 2 vCPUs, 4 GB of memory and 20 GB of disk, reachable on a DNS
   name with ports 80 and 443 open. The coordinator cannot run on a serverless host (Cloudflare
   Pages or Workers, Lambda): it keeps the queue in memory, the transcript on disk, and needs

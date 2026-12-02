@@ -115,6 +115,75 @@ its notice or its status: those come from the party the announcement is there to
    announced commit. Participants run the program with nothing added: `COMMANDS.txt` holds one run
    line for each system.
 
+### Deploying the coordinator with Docker
+
+Use this after preparing `p2/state-0`, the Hermez SRS and the combined circuit export,
+and publishing the participant release. Use the Dockerfile from the reviewed release commit.
+The image packages that release's Linux executable and uses a digest-pinned Distroless base
+with the CA certificates needed for HTTPS.
+
+**Build on the Linux coordinator host.** Set `SRC` to the absolute path of the reviewed
+checkout, `TAG` to the announced release tag, `ARCH` to `amd64` or `arm64` for the host,
+and `BINARY_SHA256` to that platform's digest from the independent announcement.
+In a shell with GitHub CLI, Docker with BuildKit, and `sha256sum`, run:
+
+```bash
+set -eu
+REPO=raylsnetwork/Enygma
+IMAGE="rayls-ceremony-coordinator:${TAG:?}"
+asset="rayls-ceremony-linux-${ARCH:?}"
+assets=$(mktemp -d)
+gh release download "$TAG" --repo "$REPO" --pattern "$asset" --dir "$assets"
+gh release verify-asset "$TAG" "$assets/$asset" --repo "$REPO"
+(cd "$assets" && printf '%s  %s\n' "${BINARY_SHA256:?}" "$asset" | sha256sum -c -)
+docker build --platform "linux/$ARCH" -f "${SRC:?}/enygma_ceremony/Dockerfile" \
+  -t "$IMAGE" "$assets"
+docker run --rm --network none --entrypoint /usr/local/bin/rayls-ceremony "$IMAGE" version
+```
+
+Compare the reported commit, coordinator URL, signing key and opening digest with the
+announcement. The temporary build context contains only the public release asset.
+
+**Run the signed Phase 2.** This example uses a Linux Docker Engine with direct public
+ports 80 and 443, open admission and a 60-minute turn. Set `HOST` to the announced DNS
+hostname, `CLOSE` to the announced UTC close, and `ROUND` to the announced drand round.
+Use a dedicated `/srv/ceremony` containing `ceremony.srs`, `ceremony.srs.json`, `r1cs/`,
+`p2/` and `sign.key`. The host's `ceremony` account must be able to read these inputs,
+own the mode-0600 signing key and write the phase and ACME cache directories. Keep backups
+outside this directory. Run one coordinator per phase directory on a local Linux filesystem.
+
+```bash
+D=/srv/ceremony
+sudo -u ceremony mkdir -p -m 0700 "$D/acme-cache"
+sudo -u ceremony touch "$D/deny.txt"
+docker run -d --name enygma-coordinator --restart=on-failure --stop-timeout 4200 \
+  --user "$(id -u ceremony):$(id -g ceremony)" --read-only \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --sysctl net.ipv4.ip_unprivileged_port_start=80 -p 80:80 -p 443:443 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 \
+  --mount "type=bind,src=$D,dst=/srv/ceremony,readonly" \
+  --mount "type=bind,src=$D/p2,dst=/srv/ceremony/p2" \
+  --mount "type=bind,src=$D/acme-cache,dst=/srv/ceremony/acme-cache" \
+  "$IMAGE" -dir p2 -auth open -srs ceremony.srs -r1cs r1cs \
+  -srs-sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9 \
+  -acme-domain "${HOST:?}" -acme-cache /srv/ceremony/acme-cache \
+  -release-url "https://github.com/$REPO/releases/tag/$TAG" \
+  -close-at "${CLOSE:?}" -turn 60m -drand "${ROUND:?}" -sign-key sign.key -deny-file deny.txt
+```
+
+For GitHub admission use `-auth github -github-client-id "$APP_ID"
+-github-client-secret-file /srv/ceremony/github.secret` with a private, host-mounted secret
+readable by the ceremony account. On a host using Docker user-namespace remapping, give
+the mapped UID and GID the same access to the bind mounts.
+
+Follow startup with `docker logs -f enygma-coordinator`. The service starts answering
+at `https://$HOST/v1/status` after it recomputes the opening. Reload an updated
+`deny.txt` with `docker kill --signal=HUP enygma-coordinator`. Let the announced schedule
+close production. For a maintenance stop, `docker stop enygma-coordinator` signals the
+process directly and allows it to drain the active turn. Adjust the 4,200-second grace
+period if your announced turn or storage needs more time. A successful scheduled close
+leaves the container stopped and the full phase on the host for verification and sealing.
+
 ## During a phase
 
 - Avoid restarts. After a clean restart participants rejoin and the queue starts afresh. An interrupted

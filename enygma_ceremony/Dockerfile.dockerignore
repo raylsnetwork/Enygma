@@ -1,0 +1,4 @@
+# Only verified release assets belong in the coordinator build context.
+**
+!rayls-ceremony-linux-amd64
+!rayls-ceremony-linux-arm64
