@@ -18,8 +18,10 @@ const LOCAL_CHAIN_ID = 1337;
 const CHAIN_ID       = parseInt(process.env.CHAIN_ID || String(LOCAL_CHAIN_ID));
 const RPC_URL        = process.env.RPC_URL    || "http://127.0.0.1:8545";
 const EPOCH_INTERVAL = parseInt(process.env.EPOCH_INTERVAL || "1");
-// Seconds before an occupied verifier slot can be replaced. Zero applies it immediately.
-const VERIFIER_CHANGE_DELAY = parseInt(process.env.VERIFIER_CHANGE_DELAY || "0");
+// Bounds on Enygma's verifierChangeDelay, in seconds: the contract's
+// MAX_VERIFIER_CHANGE_DELAY, and the least this script deploys outside local Hardhat.
+const MIN_REMOTE_VERIFIER_CHANGE_DELAY = 24 * 60 * 60;
+const MAX_VERIFIER_CHANGE_DELAY = 30 * 24 * 60 * 60;
 
 const ROOT          = path.join(__dirname, "..");
 const CONTRACTS_DIR = path.join(ROOT, "contracts", "enygma", "artifacts", "contracts");
@@ -48,6 +50,22 @@ function localRpcRequest(missingSettings) {
   return request;
 }
 
+// Seconds before an occupied verifier slot can be replaced, from VERIFIER_CHANGE_DELAY:
+// whole seconds in digits only, from one day to 30 days outside local Hardhat; on
+// local Hardhat zero (replace at once) is allowed, and the default.
+function verifierChangeDelay(value, localChain) {
+  if (!value && localChain) return 0;
+  if (!/^[0-9]+$/.test(value ?? "")) {
+    throw new Error(`set VERIFIER_CHANGE_DELAY to a whole number of seconds, digits only (got ${JSON.stringify(value)})`);
+  }
+  const delay = Number(value);
+  const least = localChain ? 0 : MIN_REMOTE_VERIFIER_CHANGE_DELAY;
+  if (delay < least || delay > MAX_VERIFIER_CHANGE_DELAY) {
+    throw new Error(`set VERIFIER_CHANGE_DELAY between ${least} and ${MAX_VERIFIER_CHANGE_DELAY} seconds${localChain ? "" : " outside local Hardhat"} (got ${value})`);
+  }
+  return delay;
+}
+
 async function main() {
   const verifierArtifactPath = path.join(CONTRACTS_DIR, "EnygmaVerifier.sol", "Verifier.json");
   const localChain = CHAIN_ID === LOCAL_CHAIN_ID && ["http://127.0.0.1:8545", "http://localhost:8545"].includes(RPC_URL);
@@ -57,6 +75,7 @@ async function main() {
   if (missingSettings && !localChain) {
     throw new Error(`set ${missingSettings} for deployments outside local Hardhat`);
   }
+  const VERIFIER_CHANGE_DELAY = verifierChangeDelay(process.env.VERIFIER_CHANGE_DELAY, localChain);
   const connection = missingSettings ? localRpcRequest(missingSettings) : RPC_URL;
   const provider = new ethers.JsonRpcProvider(connection, CHAIN_ID);
   if (missingSettings) {

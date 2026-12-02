@@ -135,22 +135,57 @@ test("uses zero delay with an explicit owner when the local RPC confirms chain 1
   assert.deepEqual(result.deployments, [[1, 0], []]);
 });
 
+// A deployment to another chain with every setting given, and this delay.
+function runRemote(delay) {
+  return run({
+    OWNER_KEY: "explicit-owner-key",
+    CHAIN_ID: "1",
+    RPC_URL: "https://rpc.invalid",
+    REVIEWED_VERIFIER_ARTIFACT: "reviewed.json",
+    VERIFIER_CHANGE_DELAY: delay,
+  }, "0x1");
+}
+
+// Assert the run stopped on VERIFIER_CHANGE_DELAY before signing or deploying anything.
+function assertDelayRefused(result, why) {
+  assert.equal(result.status, 1, `${why}: exit status`);
+  assert.match(result.errors.join("\n"), why, result.errors.join("\n"));
+  assert.deepEqual(result.keys, []);
+  assert.deepEqual(result.deployments, []);
+}
+
 test("deploys with explicit OWNER_KEY and VERIFIER_CHANGE_DELAY on another chain", async () => {
-  const ownerKey = "explicit-owner-key";
-  for (const delay of [0, 86400]) {
-    const result = await run({
-      OWNER_KEY: ownerKey,
-      CHAIN_ID: "1",
-      RPC_URL: "https://rpc.invalid",
-      REVIEWED_VERIFIER_ARTIFACT: "reviewed.json",
-      VERIFIER_CHANGE_DELAY: String(delay),
-    }, "0x1");
+  for (const delay of [86400, 604800, 2592000]) {
+    const result = await runRemote(String(delay));
     assert.equal(result.status, 0, result.errors.join("\n"));
     assert.deepEqual(result.targets, [["https://rpc.invalid", 1]]);
     assert.deepEqual(result.calls, []);
-    assert.deepEqual(result.keys, [ownerKey]);
+    assert.deepEqual(result.keys, ["explicit-owner-key"]);
     assert.deepEqual(result.deployments, [[1, delay], []]);
   }
+});
+
+test("refuses a VERIFIER_CHANGE_DELAY below one day or above 30 days on another chain", async () => {
+  for (const delay of ["0", "1", "86399", "2592001"]) {
+    assertDelayRefused(await runRemote(delay), /VERIFIER_CHANGE_DELAY between 86400 and 2592000 seconds outside local Hardhat/);
+  }
+});
+
+test("refuses a VERIFIER_CHANGE_DELAY that is not plain digits", async () => {
+  const notDigits = /VERIFIER_CHANGE_DELAY to a whole number of seconds, digits only/;
+  for (const delay of ["30d", "30 days", "86400s", "1e6", "0x278d00", "86400.0", " 86400", "+86400"]) {
+    assertDelayRefused(await runRemote(delay), notDigits);
+  }
+  assertDelayRefused(await run({ OWNER_KEY: "explicit-owner-key", VERIFIER_CHANGE_DELAY: "1e6" }), notDigits);
+});
+
+test("allows any VERIFIER_CHANGE_DELAY up to 30 days on local Hardhat", async () => {
+  for (const delay of [0, 60, 2592000]) {
+    const result = await run({ OWNER_KEY: "explicit-owner-key", VERIFIER_CHANGE_DELAY: String(delay) });
+    assert.equal(result.status, 0, result.errors.join("\n"));
+    assert.deepEqual(result.deployments, [[1, delay], []]);
+  }
+  assertDelayRefused(await run({ OWNER_KEY: "explicit-owner-key", VERIFIER_CHANGE_DELAY: "2592001" }), /VERIFIER_CHANGE_DELAY between 0 and 2592000 seconds \(got 2592001\)/);
 });
 
 test("refuses an HTTP redirect before deploying with the demo key", async () => {
