@@ -17,9 +17,10 @@ package tests
 //
 // Run:
 //   npx hardhat node &
-//   cd scripts && CC=/usr/bin/clang go build -o /tmp/deploy ./cmd/deploy && cd .. && /tmp/deploy
+//   bin=$(mktemp -d)   # a private build directory, never a fixed name in /tmp
+//   cd scripts && CC=/usr/bin/clang go build -o "$bin/deploy" ./cmd/deploy && cd .. && "$bin/deploy"
 //   cd gnark_circuits && go run ./cmd/export_vk_init_auction/ ../build
-//   cd scripts && CC=/usr/bin/clang go build -o /tmp/init ./cmd/init && cd .. && /tmp/init
+//   cd scripts && CC=/usr/bin/clang go build -o "$bin/init" ./cmd/init && cd .. && "$bin/init"
 //   cd gnark_circuits && go run ./cmd/server &
 //   cd test && CC=/usr/bin/clang go test -run TestAuction_OnChain -v -timeout 600s
 

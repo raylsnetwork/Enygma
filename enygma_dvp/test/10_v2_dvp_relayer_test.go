@@ -22,7 +22,7 @@ package tests
 // Prerequisites — all four services must be running before executing any test:
 //
 //	Terminal 1: cd enygma_dvp && npx hardhat node
-//	Terminal 2: /tmp/deploy_contracts && /tmp/init_contracts  (from enygma_dvp/)
+//	Terminal 2: make dvp-deploy dvp-init  (from the repo root)
 //	Terminal 3: cd gnark_circuits && go run ./cmd/server
 //	Terminal 4: RELAYER_PRIVATE_KEY=<key> RELAYER_API_KEY=test-api-key-dev-only \
 //	            RELAYER_DVP_ADDR=<EnygmaDvp addr> CC=/usr/bin/clang go run main.go \

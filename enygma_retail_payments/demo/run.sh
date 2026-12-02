@@ -32,11 +32,19 @@ cd "$(dirname "$0")"
 # Homebrew clang has a hardcoded MacOSX26.sdk path that does not exist.
 export CC=/usr/bin/clang
 
+# The binary is built in a private directory of this run's own, never at a
+# fixed name in the shared /tmp, where another user could leave a program
+# that go build keeps and this script would then run. The script waits for
+# the demo, passing on INT, TERM and HUP to it, and removes the directory
+# when it stops.
+BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/retail-demo.XXXXXX")"
+trap 'rm -rf "$BIN_DIR"' EXIT
+
 echo "[run.sh] running go mod tidy…"
 go mod tidy
 
 echo "[run.sh] building demo binary…"
-go build -o /tmp/retail_payments_demo .
+go build -o "$BIN_DIR/retail_payments_demo" .
 
 # Print the tag channel registry from receipts.json for "With Tag" relayer setup.
 RECEIPTS="$(pwd)/../build/receipts.json"
@@ -53,4 +61,7 @@ if [ -f "$RECEIPTS" ]; then
 fi
 
 echo "[run.sh] starting demo server on http://localhost:9091"
-exec /tmp/retail_payments_demo "$@"
+"$BIN_DIR/retail_payments_demo" "$@" &
+demo=$!
+trap 'kill "$demo" 2>/dev/null' INT TERM HUP
+wait "$demo"

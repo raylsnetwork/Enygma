@@ -7,10 +7,7 @@
 #        cd enygma_dvp && npx hardhat node
 #
 #   2. Deploy + init contracts (writes build/receipts.json)
-#        cd enygma_dvp/scripts
-#        go build -o /tmp/deploy_contracts ./cmd/deploy && cd .. && /tmp/deploy_contracts
-#        cd gnark_circuits && go run ./cmd/export_vk_init/ ../build && cd ..
-#        cd scripts && go build -o /tmp/init_contracts ./cmd/init && cd .. && /tmp/init_contracts
+#        make dvp-deploy dvp-init        (from the repository root)
 #
 #   3. Gnark server (port 8081) — must include DvP Initiator/Destination keys
 #        cd enygma_dvp/gnark_circuits && go run ./cmd/server
@@ -26,8 +23,19 @@ cd "$(dirname "$0")"
 # Homebrew clang has a hardcoded MacOSX26.sdk path that does not exist.
 export CC=/usr/bin/clang
 
+# The binary is built in a private directory of this run's own, never at a
+# fixed name in the shared /tmp, where another user could leave a program
+# that go build keeps and this script would then run. The script waits for
+# the demo, passing on INT, TERM and HUP to it, and removes the directory
+# when it stops.
+BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dvp-demo.XXXXXX")"
+trap 'rm -rf "$BIN_DIR"' EXIT
+
 echo "[run.sh] building demo binary…"
-go build -o /tmp/dvp_swap_demo .
+go build -o "$BIN_DIR/dvp_swap_demo" .
 
 echo "[run.sh] starting demo server on http://localhost:9092"
-exec /tmp/dvp_swap_demo "$@"
+"$BIN_DIR/dvp_swap_demo" "$@" &
+demo=$!
+trap 'kill "$demo" 2>/dev/null' INT TERM HUP
+wait "$demo"

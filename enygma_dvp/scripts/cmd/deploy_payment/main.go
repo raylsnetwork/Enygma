@@ -6,10 +6,11 @@
 // Deliberately does not share cmd/deploy's helpers (own package main, own
 // config/receipt types) — each command under cmd/ is self-contained.
 //
-// Build & run (from enygma_dvp/):
+// Build & run (from enygma_dvp/), in a private build directory:
 //
-//	CC=/usr/bin/clang go build -C scripts -o /tmp/deploy_payment ./cmd/deploy_payment
-//	/tmp/deploy_payment
+//	bin=$(mktemp -d)
+//	CC=/usr/bin/clang go build -C scripts -o "$bin/deploy_payment" ./cmd/deploy_payment
+//	"$bin/deploy_payment"
 package main
 
 import (

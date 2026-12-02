@@ -187,6 +187,7 @@ page-check: $(PAGE_DEPS) ## Fail on a bad inline <script>, a duplicated <style> 
 	@node --test scripts/test_git.test.js >/dev/null || node --test scripts/test_git.test.js
 	@# test_stack.js's service-list reader yields only pids safe to signal; its liveness checks count a zombie as gone.
 	@node --test scripts/test_stack.test.js >/dev/null || node --test scripts/test_stack.test.js
+	@# dev_hardening.test.js: the stacks keep their state in a private per-user directory, and no tracked file builds, writes or runs a fixed path in the shared temp directory (deploy.sh and init.sh build in a private one they remove).
 	@node --test scripts/dev_hardening.test.js >/dev/null || node --test scripts/dev_hardening.test.js
 	@# hardhat-check expects tests in each project unless its compilation is the only check.
 	@node --test scripts/hardhat_check.test.js >/dev/null || node --test scripts/hardhat_check.test.js
