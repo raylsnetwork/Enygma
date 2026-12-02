@@ -91,8 +91,10 @@ describe("ERC721 vault field bounds", function () {
     expect(await token.ownerOf(FIELD_MAX)).to.equal(vault.address);
   });
 
-  it("withdraw checks the token ID before the opening", async function () {
-    await expectRevert(vault, vault.withdraw([FIELD], recipient.address, emptyReceipt()), "ValueOutOfField");
-    await expectRevert(vault, vault.withdraw([FIELD_MAX], recipient.address, emptyReceipt()), "InvalidOpening");
+  // The legacy withdraw is retired (docs/adr/0010): it refuses every token ID.
+  it("withdraw is retired for every token ID", async function () {
+    for (const id of [FIELD, FIELD_MAX, 1]) {
+      await expectRevert(vault, vault.withdraw([id], recipient.address, emptyReceipt()), "Erc721LegacyReceiptRetired");
+    }
   });
 });

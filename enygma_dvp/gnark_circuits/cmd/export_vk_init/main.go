@@ -15,8 +15,9 @@
 // that has no key file, see circuitMapping) keeps the JSON already in
 // <build_dir>, if there is one. Otherwise it is an error naming it, unless -placeholder is
 // given: then it gets an unprovable placeholder VK (see placeholderVK), which
-// keeps the slot numbering and verifies no proof. make dvp-stack passes it for
-// a local chain; slots 1-22 are never exercised by the integration tests.
+// keeps the slot numbering and verifies no proof, because its circuit has no
+// satisfying assignment. make dvp-stack passes it for a local chain; slots
+// 1-22 are never exercised by the integration tests.
 //
 // A Payment-family circuit (Payment, VK slot 0, which Erc20CoinVault reads as
 // its payment circuit) is the exception: before it writes anything, it
@@ -83,8 +84,9 @@ type circomVK struct {
 // VK_ID_DVP_INITIATOR=23, VK_ID_DVP_DESTINATION=24), and init registers a VK
 // for every circuit in enygmadvp.config.json, in order. Positions 1-22 use
 // pre-existing keys only to keep that numbering; no integration test
-// exercises them, and keygen does not make them. The retired legacy ERC1155
-// circuits are not here: they always get the placeholder (retiredCircuits).
+// exercises them, and keygen does not make them. The retired legacy circuits
+// (ERC721 ownership and ERC1155) are not here: they always get the
+// placeholder (retiredCircuits).
 // BrokerRegistration, LegitBroker, JoinSplitErc20WithBrokerV1 and
 // JoinSplitErc1155WithBrokerV1 are in the config but have no key file here at
 // all: -placeholder covers them and any missing key.
@@ -93,7 +95,6 @@ var circuitMapping = map[string]string{
 	"Payment": "scripts/keys/PaymentVK.key",
 
 	// indices 1–22 — NOT covered by integration tests; old keys kept for index alignment
-	"OwnershipErc721":                    "scripts/keys/OwnershipERC721VK.key",
 	"JoinSplitErc20_10_2":                "scripts/keys/JoinErc20_10_2VK.key",
 	"AuctionInit":                        "scripts/keys/AuctionInitVK.key",
 	"AuctionBid":                         "scripts/keys/AuctionBidVK.key",
@@ -113,12 +114,18 @@ var circuitMapping = map[string]string{
 }
 
 // retiredCircuits always get the unprovable placeholder VK, with or without
-// -placeholder, whatever key file or earlier JSON there is: the legacy
-// ERC1155 circuits of VK slots 2, 3, 4, 5, 15 and 16, whose vault is retired
-// (docs/adr/0003-retire-the-legacy-erc1155-vault.md). They have no source,
-// and Erc20CoinVault's constants read slots 2-4 as its fee circuits, so a
-// real legacy VK there would verify a legacy proof as a fee payment.
+// -placeholder, whatever key file or earlier JSON there is. They have no
+// source, and a real legacy VK in their slots would verify proofs nobody here
+// can read:
+//   - the legacy ERC721 ownership circuit of VK slot 1, whose vault paths are
+//     retired (docs/adr/0010-retire-the-legacy-erc721-receipt-paths.md): it
+//     skips the Merkle membership check for token id 0;
+//   - the legacy ERC1155 circuits of VK slots 2, 3, 4, 5, 15 and 16, whose
+//     vault is retired (docs/adr/0003-retire-the-legacy-erc1155-vault.md):
+//     Erc20CoinVault's constants read slots 2-4 as its fee circuits, so a
+//     real legacy VK there would verify a legacy proof as a fee payment.
 var retiredCircuits = map[string]bool{
+	"OwnershipErc721":                        true,
 	"OwnershipErc1155NonFungible":            true,
 	"OwnershipErc1155Fungible":               true,
 	"JoinSplitErc1155":                       true,
@@ -160,19 +167,27 @@ func readVK(keyPath string) (*groth16bn254.VerifyingKey, error) {
 	return vk, nil
 }
 
-// placeholderCircuit has one public input and one constraint.
+// placeholderCircuit has one public input and two constraints, X*X == s and
+// s == s + 1, which no assignment satisfies. Groth16's soundness is then what
+// stands behind "no proof verifies": a proof exists only for a true
+// statement, and none is. A relation every X satisfies (X == X) would not do:
+// on its one-point domain the key's IC points have a closed form in alpha and
+// beta, and a proof for any X can be built from the key alone. The second
+// constraint keeps the domain larger than one point.
 type placeholderCircuit struct {
 	X frontend.Variable `gnark:",public"`
 }
 
 func (c *placeholderCircuit) Define(api frontend.API) error {
-	api.AssertIsEqual(c.X, c.X)
+	square := api.Mul(c.X, c.X)
+	api.AssertIsEqual(square, api.Add(square, 1))
 	return nil
 }
 
 // placeholderVK returns the VK of a fresh trusted setup of placeholderCircuit
-// whose proving key is discarded: it is a well-formed key the verifier
-// contract accepts, and no proof verifies against it.
+// whose proving key is discarded: it is a well-formed key with one public
+// input that the verifier contract accepts, and no proof verifies against it,
+// since its circuit has no satisfying assignment.
 func placeholderVK() (*groth16bn254.VerifyingKey, error) {
 	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &placeholderCircuit{})
 	if err != nil {

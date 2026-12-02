@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark/backend/groth16"
+	groth16bn254 "github.com/consensys/gnark/backend/groth16/bn254"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 
@@ -125,38 +129,62 @@ func TestExportAll_KeepsAnEarlierSetupsJSONForACircuitWithNoKeyFile(t *testing.T
 	}
 }
 
-// No proof verifies against the placeholder: not even one for the same
-// circuit, made with a proving key from another setup of it.
-func TestPlaceholderVK_VerifiesNoProof(t *testing.T) {
-	vk, err := placeholderVK()
-	if err != nil {
-		t.Fatal(err)
-	}
+// No assignment satisfies the placeholder circuit, whatever its public input.
+func TestPlaceholderCircuit_HasNoSatisfyingAssignment(t *testing.T) {
 	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &placeholderCircuit{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, ownVK, err := groth16.Setup(ccs)
+	pMinus1 := new(big.Int).Sub(ecc.BN254.ScalarField(), big.NewInt(1))
+	for _, x := range []*big.Int{big.NewInt(0), big.NewInt(1), big.NewInt(42), pMinus1} {
+		w, err := frontend.NewWitness(&placeholderCircuit{X: x}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ccs.IsSolved(w); err == nil {
+			t.Errorf("X=%s satisfies the placeholder circuit", x)
+		}
+	}
+}
+
+// forgeFromKey builds a proof for public input x from a verifying key's
+// public points alone: A = [α]₁ + [1]₁, B = [β]₂ + x·[1]₂ + s·[δ]₂, C = s·A.
+// It verifies against the key of a one-constraint circuit that every X
+// satisfies (X == X), whose IC points are [β/γ]₁ and [(α+1)/γ]₁.
+func forgeFromKey(vk *groth16bn254.VerifyingKey, x, s *big.Int) *groth16bn254.Proof {
+	_, _, g1, g2 := curve.Generators()
+	var a curve.G1Affine
+	a.Add(&vk.G1.Alpha, &g1)
+	var xG2, sDelta, b curve.G2Affine
+	xG2.ScalarMultiplication(&g2, x)
+	sDelta.ScalarMultiplication(&vk.G2.Delta, s)
+	b.Add(&vk.G2.Beta, &xG2)
+	b.Add(&b, &sDelta)
+	var c curve.G1Affine
+	c.ScalarMultiplication(&a, s)
+	return &groth16bn254.Proof{Ar: a, Bs: b, Krs: c}
+}
+
+// The placeholder VK takes one public input, as vk_slots.json pins for the
+// retired slots, and a proof built from the key alone does not verify
+// against it, for any public input.
+func TestPlaceholderVK_RefusesAProofBuiltFromTheKey(t *testing.T) {
+	vk, err := placeholderVK()
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := frontend.NewWitness(&placeholderCircuit{X: 1}, ecc.BN254.ScalarField())
-	if err != nil {
-		t.Fatal(err)
+	if got := len(vk.G1.K) - 1; got != 1 {
+		t.Fatalf("the placeholder key has %d public inputs, want 1", got)
 	}
-	proof, err := groth16.Prove(ccs, pk, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	public, err := w.Public()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := groth16.Verify(proof, ownVK, public); err != nil {
-		t.Fatalf("the proof does not verify against its own setup's VK: %v", err)
-	}
-	if err := groth16.Verify(proof, vk, public); err == nil {
-		t.Error("a proof from another setup verifies against the placeholder VK")
+	pMinus1 := new(big.Int).Sub(ecc.BN254.ScalarField(), big.NewInt(1))
+	for _, x := range []*big.Int{big.NewInt(0), big.NewInt(1), big.NewInt(42), new(big.Int).Lsh(big.NewInt(1), 200), pMinus1} {
+		public, err := frontend.NewWitness(&placeholderCircuit{X: x}, ecc.BN254.ScalarField(), frontend.PublicOnly())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := groth16.Verify(forgeFromKey(vk, x, big.NewInt(5)), vk, public); err == nil {
+			t.Errorf("FORGED: a proof for public input %s built from the placeholder key verifies against it", x)
+		}
 	}
 }
 
@@ -192,6 +220,77 @@ func TestExportAll_RetiredCircuitAlwaysGetsThePlaceholder(t *testing.T) {
 		}
 		if strings.Contains(string(data), real.G1.Alpha.X.String()) {
 			t.Errorf("%s.json carries A's real VK", name)
+		}
+	}
+}
+
+// The legacy ERC721 ownership circuit (VK slot 1) is retired: with its old key
+// file present and no -placeholder, the slot still gets the placeholder,
+// never the key file's VK.
+func TestExportAll_LegacyErc721OwnershipGetsThePlaceholder(t *testing.T) {
+	keys, build := t.TempDir(), t.TempDir()
+	mapping := map[string]string{"OwnershipErc721": keyFile(t, keys, "legacy.key")}
+	out, err := exportAll([]string{"OwnershipErc721"}, mapping, retiredCircuits, build, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Exported) != 0 || !slices.Equal(out.Placeheld, []string{"OwnershipErc721"}) {
+		t.Fatalf("exported %v, placeholders %v; want none, [OwnershipErc721]", out.Exported, out.Placeheld)
+	}
+	real, err := readVK(mapping["OwnershipErc721"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(build, "OwnershipErc721.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), real.G1.Alpha.X.String()) {
+		t.Error("OwnershipErc721.json carries the key file's VK")
+	}
+}
+
+// Every retired circuit is one the main deployment registers
+// (enygmadvp.config.json), and its slot in vk_slots.json pins the
+// placeholder's number of public inputs, so init refuses a real legacy key
+// there too. A renamed config entry would otherwise drop out of
+// retiredCircuits and export its real key again.
+func TestRetiredCircuits_AreRegisteredAndPinnedAsPlaceholders(t *testing.T) {
+	circuits, err := configCircuits("../../../enygmadvp.config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("../../../vk_slots.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type slot struct {
+		Slot    int    `json:"slot"`
+		Circuit string `json:"circuit"`
+		NPublic *int   `json:"nPublic"`
+	}
+	var manifest struct {
+		Slots []slot `json:"slots"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	vk, err := placeholderVK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := len(vk.G1.K) - 1
+	for name := range retiredCircuits {
+		if !slices.Contains(circuits, name) {
+			t.Errorf("retired circuit %s is not in enygmadvp.config.json", name)
+		}
+		i := slices.IndexFunc(manifest.Slots, func(s slot) bool { return s.Circuit == name })
+		if i < 0 {
+			t.Errorf("retired circuit %s has no slot in vk_slots.json", name)
+			continue
+		}
+		if s := manifest.Slots[i]; s.NPublic == nil || *s.NPublic != want {
+			t.Errorf("vk_slots.json slot %d (%s) does not pin nPublic %d, the placeholder's", s.Slot, name, want)
 		}
 	}
 }

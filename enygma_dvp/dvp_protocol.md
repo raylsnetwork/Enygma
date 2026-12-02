@@ -488,9 +488,11 @@ The legacy ERC20 `withdraw` expects $\mathrm{H}(uid,\ recipient)$ in output 0. T
 
 ### Erc721 vault: legacy paths
 
-The ERC721 vault takes token IDs below the BN254 scalar field modulus in `deposit` and `withdraw`.
+The ERC721 vault takes token IDs below the BN254 scalar field modulus in `deposit`.
 
-`Erc721CoinVault.transfer`, `withdraw` and `verifyOwnership` verify against VK slot 1 (`VK_ID_ERC721_1`), which the main deployment's config assigns to `OwnershipErc721`. That circuit's template is gone and its keygen is commented out (`gnark_circuits/cmd/keygen`), so no proof for these paths can be made. (Its nullifier was the old $\mathrm{H}(sk^{\text{spend}},\ leafIndex)$, which is why `checkReceiptConditions` takes these receipts only in tree 0.) NFTs move into the vault through `deposit` and leave it only as DvP legs (`checkDvpReceiptConditions`, VK slot 24), so an NFT never leaves the shielded pool for a public address.
+`Erc721CoinVault.transfer`, `withdraw`, `verifyOwnership` and `checkReceiptConditions` revert `Erc721LegacyReceiptRetired` ([ADR 0010](../docs/adr/0010-retire-the-legacy-erc721-receipt-paths.md)). They took receipts of the legacy ERC721 ownership circuit in VK slot 1 (`OwnershipErc721`), whose template is gone and whose keygen is commented out (`gnark_circuits/cmd/keygen`); that circuit turned its Merkle membership check off for token id 0, so a proof could spend a note that was never deposited. `checkReceiptConditions` is what EnygmaDvp's payment entry points call on a vault before nullifying, so they refuse vault 1 too. `export_vk_init` always writes its placeholder VK (see below) into slot 1, whatever key file is on the machine, and `vk_slots.json` pins slot 1 to the placeholder's one public input. NFTs move into the vault through `deposit` and leave it only as DvP legs (`checkDvpReceiptConditions`, VK slot 24), so an NFT never leaves the shielded pool for a public address.
+
+The placeholder VK that the retired slots (1, 2, 3, 4, 5, 15 and 16), and with `-placeholder` every slot with no key file, hold is the verifying key of a fresh Groth16 setup whose proving key is discarded, of a circuit with one public input and no satisfying assignment ($X \cdot X = s$ and $s = s + 1$). Groth16's soundness is what makes it unprovable: a proof exists only for a true statement, and none is. A circuit every input satisfies would not do: the key of the one-constraint relation $X = X$ yields a proof for any input from its own points.
 
 ---
 
