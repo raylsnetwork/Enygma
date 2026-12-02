@@ -658,6 +658,28 @@ forms (`test/hardhat/VerifierFreeze.test.js` tries the first four).
 nothing to do: `registerNewVerificationKey` reverts. The main deployment's
 `scripts/cmd/init` does not freeze its Verifier.
 
+**Init reads back what a vault and the roles are bound to.** A vault takes
+the verifier and the auction address `EnygmaDvp` holds when it is
+registered, and keeps them. So after the vault step, whether init registered
+a vault or found it registered, it reads the vault's
+`getVerifierContractAddress` and `getAssetContractAddress` and refuses a
+vault on another verifier or asset. `AccessControl` cannot list a role's
+holders, so init replays each contract's `RoleGranted` and `RoleRevoked`
+logs from the block the receipts say it was deployed in. It refuses a vault
+whose `DEFAULT_AUCTION_ROLE` is held by anyone but `address(0)` (an auction
+registered before the vault) or whose `DEFAULT_DVP_ROLE` is held by anyone
+but `EnygmaDvp`: a vault's roles have no admin, so no one could revoke
+either. Before the handover it refuses any holder of a role on `EnygmaDvp`
+or the Verifier other than the deployer and governance (and `EnygmaDvp`,
+for the Verifier's owner role in `init_payment`), a registered relayer
+(the `registerRelayer` calls in `OwnerCall` logs, checked against
+`authorizedRelayers`) and vault 0 or 1 flagged mintable: init sets up none of
+these, and each would outlive the handover. Governance registers relayers
+after it. After the handover init reads the role holders again and refuses
+any but governance (and `EnygmaDvp`). The logs must show every grant
+`hasRole` confirms for an account init expects, so init refuses a node that
+keeps no logs from the deployment blocks rather than find no holder there.
+
 **Init can be run again.** Each step reads the chain first and sends nothing
 when its change is already made, so a run that stopped part-way (a failed
 send, or a send the node took although init saw an error) is finished by a
@@ -672,8 +694,8 @@ is a new Verifier, before the vaults are registered. It also refuses a
 Verifier on another Groth16 backend, or frozen with none, an `EnygmaDvp`
 already pointed at another verifier, and another vault under a vault id it
 registers. Each of these refusals comes before init registers a vault. A run
-after the deployer renounced its `EnygmaDvp` owner role only finishes the
-handover, which comes after every other step. `registerPrivateMintVerifier`
+after the deployer renounced its `EnygmaDvp` owner role reads the vaults back
+and only finishes the handover, which comes after every other step. `registerPrivateMintVerifier`
 is sent on every run, as `EnygmaDvp` has no getter for it: it sets the same
 address again.
 

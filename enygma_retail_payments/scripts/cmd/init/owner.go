@@ -340,11 +340,15 @@ func ensureUsdrVault(client initChain, auth *bind.TransactOpts, dvpABI abi.ABI, 
 	return err
 }
 
-// roleHolder is a contract whose roles init hands over.
+// roleHolder is a contract whose roles init hands over: deploy is the block
+// it was deployed in, and owners hold its owner role for good, beside
+// governance.
 type roleHolder struct {
 	name     string
 	abi      abi.ABI
 	contract common.Address
+	deploy   uint64
+	owners   []common.Address
 }
 
 // handOver gives governance DEFAULT_OWNER_ROLE and DEFAULT_ADMIN_ROLE

@@ -55,6 +55,7 @@ type InitConfig struct {
 // ReceiptData represents deployment receipt information.
 type InitReceiptData struct {
 	ContractAddress string `json:"contractAddress"`
+	BlockNumber     uint64 `json:"blockNumber"`
 }
 
 // InitReceipts holds all deployment receipts.
@@ -183,6 +184,10 @@ func initializePayment() error {
 	if err != nil {
 		return fmt.Errorf("failed to load Verifier ABI: %w", err)
 	}
+	vaultABI, err := loadContractABI("Erc20CoinVault")
+	if err != nil {
+		return fmt.Errorf("failed to load Erc20CoinVault ABI: %w", err)
+	}
 
 	enygmaDvpAddress := common.HexToAddress(receipts["EnygmaDvp"].ContractAddress)
 	verifierAddress := common.HexToAddress(receipts["Verifier"].ContractAddress)
@@ -194,7 +199,12 @@ func initializePayment() error {
 		return fmt.Errorf("refusing to start: %w", err)
 	}
 
-	roleHolders := []roleHolder{{"EnygmaDvp", enygmaDvpABI, enygmaDvpAddress}, {"Verifier", verifierABI, verifierAddress}}
+	dvpHolder := roleHolder{name: "EnygmaDvp", abi: enygmaDvpABI, contract: enygmaDvpAddress, deploy: receipts["EnygmaDvp"].BlockNumber}
+	verifierHolder := roleHolder{name: "Verifier", abi: verifierABI, contract: verifierAddress, deploy: receipts["Verifier"].BlockNumber}
+	vaults := []initVault{
+		{"Erc20CoinVault", 0, common.HexToAddress(receipts["Erc20CoinVault"].ContractAddress), common.HexToAddress(receipts["ERC20"].ContractAddress), receipts["Erc20CoinVault"].BlockNumber},
+		{"UsdrCoinVault", 1, common.HexToAddress(receipts["UsdrCoinVault"].ContractAddress), common.HexToAddress(receipts["UsdrERC20"].ContractAddress), receipts["UsdrCoinVault"].BlockNumber},
+	}
 	if owner.governance != nil {
 		if err := requireGovernanceCode(client, *owner.governance); err != nil {
 			return fmt.Errorf("refusing the config's owner settings: %w", err)
@@ -207,7 +217,10 @@ func initializePayment() error {
 		}
 		if !owns {
 			fmt.Println("The deployer no longer holds EnygmaDvp's owner role: an earlier run got to the handover. Finishing it...")
-			return handOver(client, auth, *owner.governance, roleHolders...)
+			if err := checkVaults(client, vaultABI, enygmaDvpAddress, verifierAddress, auth.From, vaults...); err != nil {
+				return fmt.Errorf("refusing the handover: %w", err)
+			}
+			return handOverChecked(client, auth, *owner.governance, dvpHolder, verifierHolder)
 		}
 	}
 
@@ -265,11 +278,7 @@ func initializePayment() error {
 	}
 
 	fmt.Println("Registering Erc20CoinVault...")
-	err = ensureVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 0,
-		common.HexToAddress(receipts["Erc20CoinVault"].ContractAddress),
-		common.HexToAddress(receipts["ERC20"].ContractAddress),
-		treeDepth,
-	)
+	err = ensureVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 0, vaults[0].vault, vaults[0].asset, treeDepth)
 	if err != nil {
 		return fmt.Errorf("failed to register Erc20CoinVault: %w", err)
 	}
@@ -278,13 +287,16 @@ func initializePayment() error {
 	// vaultId=1 automatically (it's the 2nd vault registered on this
 	// EnygmaDvp instance). See EnygmaDvp.paymentWithUsdrFee.
 	fmt.Println("Registering UsdrCoinVault...")
-	err = ensureVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 1,
-		common.HexToAddress(receipts["UsdrCoinVault"].ContractAddress),
-		common.HexToAddress(receipts["UsdrERC20"].ContractAddress),
-		treeDepth,
-	)
+	err = ensureVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 1, vaults[1].vault, vaults[1].asset, treeDepth)
 	if err != nil {
 		return fmt.Errorf("failed to register UsdrCoinVault: %w", err)
+	}
+
+	// A vault found registered was bound when it was registered, perhaps to
+	// another verifier or auction address: each is read back.
+	fmt.Println("Reading the vaults' bindings back...")
+	if err := checkVaults(client, vaultABI, enygmaDvpAddress, verifierAddress, auth.From, vaults...); err != nil {
+		return fmt.Errorf("refusing the deployment: %w", err)
 	}
 
 	// usdrTokenId defaults to 0 — the same fixed convention value every other
@@ -320,7 +332,7 @@ func initializePayment() error {
 
 	if owner.governance == nil {
 		fmt.Println("The config names no owner.governance: the deployer keeps EnygmaDvp's and the Verifier's roles.")
-	} else if err := handOver(client, auth, *owner.governance, roleHolders...); err != nil {
+	} else if err := handOverChecked(client, auth, *owner.governance, dvpHolder, verifierHolder); err != nil {
 		return err
 	}
 
