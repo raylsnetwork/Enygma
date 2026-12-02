@@ -341,11 +341,15 @@ func ensurePaymentUsdrVault(client paymentChain, auth *bind.TransactOpts, dvpABI
 	return err
 }
 
-// paymentRoleHolder is a contract whose roles init hands over.
+// paymentRoleHolder is a contract whose roles init hands over: deploy is
+// the block it was deployed in, and owners hold its owner role for good,
+// beside governance.
 type paymentRoleHolder struct {
 	name     string
 	abi      abi.ABI
 	contract common.Address
+	deploy   uint64
+	owners   []common.Address
 }
 
 // handOverPayment gives governance DEFAULT_OWNER_ROLE and DEFAULT_ADMIN_ROLE

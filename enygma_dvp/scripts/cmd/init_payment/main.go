@@ -197,6 +197,10 @@ func initializePayment() error {
 	if err != nil {
 		return fmt.Errorf("failed to load Verifier ABI: %w", err)
 	}
+	vaultABI, err := loadPaymentInitContractABI("core/contracts/vaults/Erc20CoinVault.sol/Erc20CoinVault")
+	if err != nil {
+		return fmt.Errorf("failed to load Erc20CoinVault ABI: %w", err)
+	}
 
 	enygmaDvpAddress := common.HexToAddress(receipts["EnygmaDvp"].ContractAddress)
 	verifierAddress := common.HexToAddress(receipts["Verifier"].ContractAddress)
@@ -208,7 +212,12 @@ func initializePayment() error {
 		return fmt.Errorf("refusing to start: %w", err)
 	}
 
-	roleHolders := []paymentRoleHolder{{"EnygmaDvp", enygmaDvpABI, enygmaDvpAddress}, {"Verifier", verifierABI, verifierAddress}}
+	dvpHolder := paymentRoleHolder{name: "EnygmaDvp", abi: enygmaDvpABI, contract: enygmaDvpAddress, deploy: receipts["EnygmaDvp"].BlockNumber}
+	verifierHolder := paymentRoleHolder{name: "Verifier", abi: verifierABI, contract: verifierAddress, deploy: receipts["Verifier"].BlockNumber, owners: []common.Address{enygmaDvpAddress}}
+	vaults := []paymentVault{
+		{"Erc20CoinVault", 0, common.HexToAddress(receipts["Erc20CoinVault"].ContractAddress), common.HexToAddress(receipts["ERC20"].ContractAddress), receipts["Erc20CoinVault"].BlockNumber},
+		{"UsdrCoinVault", 1, common.HexToAddress(receipts["UsdrCoinVault"].ContractAddress), common.HexToAddress(receipts["UsdrERC20"].ContractAddress), receipts["UsdrCoinVault"].BlockNumber},
+	}
 	if owner.governance != nil {
 		if err := requirePaymentGovernanceCode(client, *owner.governance); err != nil {
 			return fmt.Errorf("refusing the config's owner settings: %w", err)
@@ -221,7 +230,10 @@ func initializePayment() error {
 		}
 		if !owns {
 			fmt.Println("The deployer no longer holds EnygmaDvp's owner role: an earlier run got to the handover. Finishing it...")
-			return handOverPayment(client, auth, *owner.governance, roleHolders...)
+			if err := checkPaymentVaults(client, vaultABI, enygmaDvpAddress, verifierAddress, auth.From, vaults...); err != nil {
+				return fmt.Errorf("refusing the handover: %w", err)
+			}
+			return handOverPaymentChecked(client, auth, *owner.governance, dvpHolder, verifierHolder)
 		}
 	}
 
@@ -278,11 +290,7 @@ func initializePayment() error {
 	}
 
 	fmt.Println("Registering Erc20CoinVault (main payment token, vaultId 0)...")
-	if err := ensurePaymentVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 0,
-		common.HexToAddress(receipts["Erc20CoinVault"].ContractAddress),
-		common.HexToAddress(receipts["ERC20"].ContractAddress),
-		treeDepth,
-	); err != nil {
+	if err := ensurePaymentVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 0, vaults[0].vault, vaults[0].asset, treeDepth); err != nil {
 		return fmt.Errorf("failed to register Erc20CoinVault: %w", err)
 	}
 
@@ -290,12 +298,15 @@ func initializePayment() error {
 	// vaultId=1 automatically (2nd vault on this EnygmaDvp instance). See
 	// EnygmaDvp.paymentWithUsdrFee.
 	fmt.Println("Registering UsdrCoinVault (vaultId 1)...")
-	if err := ensurePaymentVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 1,
-		common.HexToAddress(receipts["UsdrCoinVault"].ContractAddress),
-		common.HexToAddress(receipts["UsdrERC20"].ContractAddress),
-		treeDepth,
-	); err != nil {
+	if err := ensurePaymentVault(client, auth, enygmaDvpABI, enygmaDvpAddress, 1, vaults[1].vault, vaults[1].asset, treeDepth); err != nil {
 		return fmt.Errorf("failed to register UsdrCoinVault: %w", err)
+	}
+
+	// A vault found registered was bound when it was registered, perhaps to
+	// another verifier or auction address: each is read back.
+	fmt.Println("Reading the vaults' bindings back...")
+	if err := checkPaymentVaults(client, vaultABI, enygmaDvpAddress, verifierAddress, auth.From, vaults...); err != nil {
+		return fmt.Errorf("refusing the deployment: %w", err)
 	}
 
 	// usdrTokenId defaults to 0 — the same fixed convention value every
@@ -326,7 +337,7 @@ func initializePayment() error {
 
 	if owner.governance == nil {
 		fmt.Println("The config names no owner.governance: the deployer keeps EnygmaDvp's and the Verifier's roles.")
-	} else if err := handOverPayment(client, auth, *owner.governance, roleHolders...); err != nil {
+	} else if err := handOverPaymentChecked(client, auth, *owner.governance, dvpHolder, verifierHolder); err != nil {
 		return err
 	}
 

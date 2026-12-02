@@ -222,9 +222,9 @@ func deployForInit(t *testing.T, owner map[string]any) *testDeployment {
 		"UsdrCoinVault":       map[string]string{"contractAddress": d.vaultUsdr.Hex()},
 		"UsdrERC20":           map[string]string{"contractAddress": testUsdrToken.Hex()},
 	})
-	for _, c := range []string{"EnygmaDvp", "Verifier"} {
-		raw, _, _, _ := shippedArtifact(t, c)
-		dst := filepath.Join(d.root, "artifacts", "contracts", "core", "contracts", c+".sol", c+".json")
+	for _, c := range []string{"EnygmaDvp", "Verifier", "vaults/Erc20CoinVault"} {
+		raw, _, _, _ := shippedArtifact(t, filepath.Base(c))
+		dst := filepath.Join(d.root, "artifacts", "contracts", "core", "contracts", c+".sol", filepath.Base(c)+".json")
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			t.Fatal(err)
 		}

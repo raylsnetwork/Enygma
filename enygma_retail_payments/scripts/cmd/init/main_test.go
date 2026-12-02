@@ -88,7 +88,7 @@ func projectRoot(t *testing.T, edit func(slots []map[string]any)) string {
 		},
 	})
 	write(filepath.Join("build", "receipts.json"), map[string]any{})
-	for _, name := range []string{"EnygmaDvp", "Verifier"} {
+	for _, name := range []string{"EnygmaDvp", "Verifier", "Erc20CoinVault"} {
 		rel := filepath.Join("contracts", "abis", name+".json")
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", rel))
 		if err != nil {
