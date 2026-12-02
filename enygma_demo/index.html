@@ -1129,7 +1129,7 @@ window.__ENYGMA = { _q: [], register: function(name, bootFn){ this._q.push([name
         </div>
         <div class="split-preview">
           <div class="split-label">
-            <span>Spending note of <b class="mono" id="noteVal">100</b> · token <span class="mono">tokenId=1 (demoUSD)</span> — this note is consumed whole and replaced by two new ones:</span>
+            <span>Spending note of <b class="mono" id="noteVal">100</b> · token <span class="mono">tokenId=0 (demoUSD)</span> — this note is consumed whole and replaced by two new ones:</span>
           </div>
           <div class="split-bar" id="splitBar">
             <div class="split-seg split-send" id="splitSegSend" style="width:30%"><span id="splitSendLabel">30 → Bob</span></div>
@@ -2187,7 +2187,7 @@ window.__ENYGMA = { _q: [], register: function(name, bootFn){ this._q.push([name
         </div>
         <div class="story-body">
           <div class="ex-live-tag empty"><span class="dot"></span>REFERENCE EXAMPLE</div>
-          <div class="ex-card"><div class="ex-row hl"><div class="ex-rval">Alice agrees to send <b>5 USDr</b> (token_id = 10, fungible vault) in exchange for Bob's <b>Concert Ticket #25</b> (token_id = 25, non-fungible vault).</div></div></div>
+          <div class="ex-card"><div class="ex-row hl"><div class="ex-rval">Alice agrees to send <b>5 USDr</b> (token_id = 0, fungible vault) in exchange for Bob's <b>Concert Ticket #25</b> (token_id = 25, non-fungible vault).</div></div></div>
         </div>
       </div>
 
@@ -3985,7 +3985,7 @@ async function makeUser(name, idx, given){
   const mlKemAuditCt = randHex(40); // stand-in; real capsule is 1088 bytes
   const auditKey = await hkdf(auditSS, 'enygma-audit-view-key-v1', 32);
   const aesAuditCt = await aesGcmEncrypt(auditKey, skViewSeed.slice(0,32));
-  return { name, color: colorFor(idx), isYou: !!given, seed, skSpend, pkSpend, skViewSeed, pkView, auditSS, mlKemAuditCt, auditKey, aesAuditCt, note: {amount:100, tokenId:1} };
+  return { name, color: colorFor(idx), isYou: !!given, seed, skSpend, pkSpend, skViewSeed, pkView, auditSS, mlKemAuditCt, auditKey, aesAuditCt, note: {amount:100, tokenId:0} };
 }
 
 async function boot(identity, opts){
@@ -5193,7 +5193,7 @@ const COLORS = ["#3355F0","#0E9C7C","#D93A5C","#B87708"];
 const CONTRACT_ADDR = '0x' + '4e7967a3fbc1'.padEnd(40,'0');
 
 const ASSETS = {
-  usdr:   { key:'usdr',   label:'USDr',           std:'ERC-20',   tokenId:10, group:'fungible',    fungible:true,  defaultAmount:5,  icon:'coin' },
+  usdr:   { key:'usdr',   label:'USDr',           std:'ERC-20',   tokenId:0,  group:'fungible',    fungible:true,  defaultAmount:5,  icon:'coin' },
   ticket: { key:'ticket', label:'Concert Ticket', std:'ERC-721',  tokenId:25, group:'nonfungible', fungible:false, defaultAmount:1,  icon:'ticket' },
 };
 const GROUP_LABEL = { fungible:'Fungible vault · GROUP_ID_FUNGIBLES', nonfungible:'Non-fungible vault · GROUP_ID_NON_FUNGIBLES' };
@@ -6250,7 +6250,7 @@ const COLORS = ["#8B3346","#0E9C82","#B87708","#3355F0","#7A6BA8","#D93A5C"];
 const CONTRACT_ADDR = '0x' + 'a0c710n2e79'.padEnd(40,'0');
 
 const ASSETS = {
-  usdc: { key:'usdc', label:'USDC', std:'ERC-20', tokenId:1, group:'fungible', fungible:true, defaultAmount:500 },
+  usdc: { key:'usdc', label:'USDC', std:'ERC-20', tokenId:0, group:'fungible', fungible:true, defaultAmount:500 },
   art:  { key:'art',  label:'Art Piece', std:'ERC-721', tokenId:101, group:'nonfungible', fungible:false, defaultAmount:1 },
 };
 const GROUP_SHORT = { fungible:'USDC (fungible)', nonfungible:'NFT (non-fungible)' };

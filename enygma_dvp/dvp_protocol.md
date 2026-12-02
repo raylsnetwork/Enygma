@@ -464,13 +464,15 @@ As a result a deposit publishes the whole note opening in its calldata: the owne
 
 What stays private is which spend is the note's: the nullifier that spends it needs $sk^{\text{spend}}$, so only its owner can link the two. That hides the note only among the notes of its own tree. Every spend publishes the number of its note's tree and the Merkle root it proves against, so the deposited note can be spent only by a spend that names its tree, and such a spend hides among the leaves that tree held at that root: at most $2^{d} - 1$, and few in a tree that has just started or in a quiet vault. Anyone who pays for deposits can add leaves of their own to a tree, which leaves fewer of a spend's candidates other users' notes; the depth sets what filling a tree costs. A [private mint](#private-issuance) creates a note without revealing its opening.
 
+`Erc20CoinVault` takes only a note a proof can spend: an amount above 0 and below $10^{36}$ (`MAX_VALUE`, the bound the circuits put on every note value; a proof takes a zero-value input only as padding) and the vault's token id, `TOKEN_ID` (0), since the vault holds one ERC-20. Anything else reverts (`ZeroDepositAmount`, `AmountOutOfRange`, `InvalidTokenId`). Every Payment-family proof gives its outputs its inputs' token id, so a deposit of another id would pass that id on to every note paid from it, and each withdrawal of those notes would publish it.
+
 ### Nullifiers across vaults
 
 Each vault numbers its own leaves from 0, so one key can hold notes at the same $globalIdx$ in two vaults (an Erc20 vault and the USDr vault, say): its own change notes do whenever a payment adds two leaves to each vault, and anyone can put a note for a registered key at a chosen position of a vault, since deposits take any $pk^{\text{spend}}$ and the next leaf index is public. The nullifier hashes the vault's address in, $\mathrm{H}(sk^{\text{spend}},\ globalIdx,\ vault)$, so the two notes' nullifiers are unrelated: a spend in one vault cannot be matched to a spend in the other, and a note planted at a victim's position in another vault does not mark the victim's spend. Each vault records its own spent nullifiers, so neither note can be spent twice. The formula does not name the chain: a key used on two deployments whose vaults share an address publishes the same nullifier for notes at the same position of each.
 
 ### Exits
 
-An ERC20 withdrawal publishes its recipient address and amount. They are call arguments, and the vault pays the recipient with an ordinary token transfer. They also open output 0 of the proof, which the vault recomputes as $\mathrm{H}(\mathrm{uint160}(recipient),\ 0,\ amount,\ token_{id})$. ERC20 amounts and token IDs must be below the BN254 scalar field modulus for deposits and withdrawals. The Payment circuits impose their own tighter amount bound.
+An ERC20 withdrawal publishes its recipient address and amount. They are call arguments, and the vault pays the recipient with an ordinary token transfer. They also open output 0 of the proof, which the vault recomputes as $\mathrm{H}(\mathrm{uint160}(recipient),\ 0,\ amount,\ token_{id})$. The amount must be below $10^{36}$, the circuits' bound on every note value, and the token id must be the vault's `TOKEN_ID` (`AmountOutOfRange`, `InvalidTokenId`), as for a deposit. The onchain Poseidon reduces its inputs mod $p$, and with these bounds the amount it hashes is the amount the vault pays out.
 
 | Function (`Erc20CoinVault`) | Receipt | Public | Change note |
 | --- | --- | --- | --- |
@@ -484,7 +486,7 @@ The change note itself stays private: its commitment hides the remainder, and th
 
 **The change note's ciphertexts are not bound to the proof.** The Payment-family statements have a `CiphertextHash` slot, which every payment path checks against the ciphertexts it publishes (`CiphertextHash.sol`), but `_settlePartialWithdraw` does not check it: it emits whatever `ciphertextI`/`ciphertextII` its caller passes. Anyone who sees a pending `partialWithdraw` or `partialWithdrawWithRelayerFee` can settle the same receipt first with other ciphertexts, or with none. The recipient, amount and outputs are fixed by the proof, so nothing can be redirected, but the owner's scan finds a false or missing ciphertext for the change note. The circuit fixes the change note's salt to $\mathrm{H}(sk^{\text{spend}},\ nf_0)$, so the owner can always rebuild the note from its key and the transaction's `Nullifier` and `PartialWithdrawal` events (`core.WithdrawChangeNote`), without the ciphertexts.
 
-The legacy ERC20 `withdraw` expects $\mathrm{H}(uid,\ recipient)$ in output 0. That opening is unreachable for the four-input note commitments produced by current Payment-family proofs. Use one of the three withdrawal entry points above for those proofs.
+**The legacy `withdraw` and `verifyOwnership` are retired** ([ADR 0012](../docs/adr/0012-retire-the-erc20-vault-legacy-paths.md)). They opened output 0 as $\mathrm{H}(\mathrm{H}(asset,\ amount),\ recipient)$ and $\mathrm{H}(\mathrm{H}(asset,\ amount),\ 0)$, two-input Poseidon hashes that no Payment-family circuit produces: each constrains every output to a four-input note commitment. So no receipt could reach them. They also checked less than `withdrawV2`: `withdraw` took a payment receipt (`StMessage = 0`) and inserted no change note. Both now revert `Erc20LegacyPathRetired`. `withdrawV2` and the partial withdrawals take only receipts whose `StMessage` is `WITHDRAW_MESSAGE`, and the payment paths refuse that value, so a withdrawal receipt settles only as a withdrawal.
 
 ### Erc721 vault: legacy paths
 
@@ -524,6 +526,9 @@ The order matters because a vault takes its addresses once and keeps them.
 that moment to the vault's `initializeVault`, which runs only once.
 `registerAssetGroup` reads the verifier from `EnygmaDvp` the same way. So:
 
+- **`registerVault` before `initializeDvp` reverts.** The vault would keep
+  verifier address 0, so deposits would go in and nothing could come out:
+  `initializeVault` refuses it (`ZeroVerifierAddress`).
 - **A second `initializeDvp` does not reach registered vaults.** It changes
   only the address `EnygmaDvp` holds. Vaults and asset groups registered
   earlier keep verifying against the old verifier. Keys registered from then
@@ -532,8 +537,9 @@ that moment to the vault's `initializeVault`, which runs only once.
   undo a mistaken call, call `initializeDvp` again with the first verifier's
   address.
 - **A vault trusts the auction address that was stored when it was
-  registered.** It grants that address `DEFAULT_AUCTION_ROLE` for good (today
-  `address(0)`, as nothing calls `registerEnygmaAuction`).
+  registered.** It grants that address `DEFAULT_AUCTION_ROLE` for good. While
+  none is stored (address 0, as nothing calls `registerEnygmaAuction`), it
+  grants the role to no account.
 
 ### `addEnygma`'s powers
 
@@ -723,7 +729,7 @@ both setters revert `FeeOutOfRange` at or above it. The owner
 |---|---|---|---|
 | `relayerFixedFeeAmount` | 0 | `setRelayerFixedFee(amount)` | `paymentWithRelayerFee`, `channelPaymentWithRelayerFee` |
 | `usdrFixedFeeAmount` | 0 | `setUsdrFixedFee(amount)` | `paymentWithUsdrFee`, `channelPaymentWithUsdrFee` (USDr leg) |
-| `usdrTokenId` | 0 | `setUsdrTokenId(tokenId)` | the same two calls; both init scripts set it to 0, its default |
+| `usdrTokenId` | 0 | `setUsdrTokenId(tokenId)` | the same two calls; both init scripts set it to 0, its default. The USDr vault takes deposits of its `TOKEN_ID` (0) only, so with any other value no deposited USDr note can pay a USDr leg |
 | `usdrFeeVaultId` | unset | `setUsdrFeeVaultId(vaultId)` | the same two calls, which revert `InvalidUsdrVault` until it is set; both init scripts set it to 1 |
 
 `paymentWithFee` and `channelPaymentWithFee` check against no stored value:
@@ -787,17 +793,9 @@ receipt without paying for it.
 
 ### Front-running that blocks a call
 
-Two public calls can be blocked by anyone who copies a pending transaction
-from the mempool. Neither loses funds; the sender retries with fresh input.
+A public call can be blocked by anyone who copies a pending transaction
+from the mempool. It loses no funds; the sender retries with fresh input.
 
-- **Ownership challenges.** `Erc20CoinVault.verifyOwnership` takes
-  the proof's message as a challenge and registers it through
-  `EnygmaDvp.checkAndRegisterChallenge`, which rejects a challenge it has seen
-  before (`RottenChallenge`). The function is public, and all vaults share one
-  set of challenges. So anyone who sees a pending `verifyOwnership` can
-  register its challenge first, or submit the same receipt themselves, and the
-  owner's call reverts. To recover, the owner proves again with a new
-  challenge.
 - **Channel ids.** `ChannelRegistry.openChannel` stores the first record
   written under a `channelId` and rejects later ones
   (`ChannelAlreadyExists`). A copier can therefore open the sender's
@@ -808,12 +806,19 @@ from the mempool. Neither loses funds; the sender retries with fresh input.
   and so a new channel id (`SHA256(0x01 || sharedSecret)`), and opens that
   channel instead.
 
+`EnygmaDvp.checkAndRegisterChallenge` is public too, and rejects a challenge
+it has seen before (`RottenChallenge`), so a copier could register an
+ownership proof's challenge first. Its one caller left,
+`Erc721CoinVault.verifyOwnership`, takes no proof that can be made (see
+[Erc721 vault: legacy paths](#erc721-vault-legacy-paths));
+`Erc20CoinVault.verifyOwnership` is retired.
+
 ---
 
 ## Security Goals
 
 - **Atomicity**: either both sides settle or Alice recovers her original asset
-- **Privacy**: commitments hide owners, amounts, token identifiers, and linkage; deposits, exits and spends across vaults reveal what [What the chain sees](#what-the-chain-sees-deposits-spends-and-exits) lists
+- **Privacy**: commitments hide owners, amounts, NFT token identifiers, and linkage (an ERC-20 vault takes deposits and withdrawals of its one token id, `TOKEN_ID`, only); deposits, exits and spends across vaults reveal what [What the chain sees](#what-the-chain-sees-deposits-spends-and-exits) lists
 - **Fairness**: Bob cannot receive Alice's asset unless he spends his own input
 - **Replay resistance**: nullifiers prevent double-spending
 - **Timeout safety**: locked funds can be recovered after the deadline

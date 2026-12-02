@@ -12,6 +12,8 @@ const { expectRevert } = require("./helpers.js");
 // goes into the next tree.
 const DEPTH = 3;
 const TREE_ID = 9;
+// The vault's verifier: a vault needs one, but registerCoins verifies nothing.
+const VERIFIER = "0x000000000000000000000000000000000000dEaD";
 
 // Deploys a Poseidon library from its abi and bytecode: the artifacts the
 // compile hook writes for these libraries lack deployedLinkReferences, which
@@ -115,7 +117,7 @@ describe("Merkle leaf positions", function () {
   it("a vault logs LeafInserted with its vault id beside each Commitment, and logs none for an all-zero registerCoins", async function () {
     const [dvp] = await ethers.getSigners();
     const vault = await (await ethers.getContractFactory("Erc20CoinVault")).deploy(dvp.address);
-    await (await vault.initializeVault(4, 1, dvp.address, 8, wrapper.address, ethers.constants.AddressZero, dvp.address)).wait();
+    await (await vault.initializeVault(4, 1, dvp.address, 8, wrapper.address, VERIFIER, dvp.address)).wait();
 
     const receipt = await (await vault.registerCoins([41, 0, 42])).wait();
     expect(positions(vault, receipt)).to.deep.equal([[4, 41, 0, 0], [4, 42, 0, 1]]);
