@@ -286,8 +286,8 @@ func TestReplayNamesTheAccount(t *testing.T) {
 	if _, err := Check(dir, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `by "p1", GitHub account #583231`) {
-		t.Fatalf("a replay says\n%s\nwant the account's id", out.String())
+	if !strings.Contains(out.String(), `attributed by the coordinator to "p1", GitHub account #583231`) {
+		t.Fatalf("a replay says\n%s\nwant the coordinator's attribution and the account ID", out.String())
 	}
 }
 
