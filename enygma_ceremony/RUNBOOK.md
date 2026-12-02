@@ -96,9 +96,10 @@ its notice or its status: those come from the party the announcement is there to
    least 5 minutes before R (see the close, below); to leave more time, choose a
    later round than `beacon` names (quicknet gives one every 3 s, so 200 rounds more is 10
    minutes): `coordinate` refuses only one too early.
-10. **Announce, for Phase 1:** the domain size, C, T and R. **For each Phase 2, also:** the
+10. **Announce, for Phase 1:** the domain size, C, T and R. **For the Phase 2, also:** the
    circuits' commit, each circuit's R1CS sha256 and the start's sha256 (`phase2-new` prints them),
-   and the SRS sha256 it starts from, once Phase 1 is sealed and resealed (below).
+   and the SRS sha256 it starts from, once independently imported (below). One Phase 2, `enygma`,
+   covers retail's and institutional payments' circuits ([ADR 0011](../docs/adr/0011-one-phase-2-for-the-protocols-shipping-together.md)).
 
 ## During a phase
 
@@ -170,7 +171,7 @@ with a new round. Choose a later round in advance when the checks below need mor
    a local copy fetched from the published one, which also shows the published copy is the same
    chain: `rayls-ceremony verify -static <published copy> -dir <copy> -head <the head> -size <n> -key <the
    key> -drand <R> -mine <lined-up receipts>`
-   (a Phase 2: `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
+   (a Phase 2: `-ceremony enygma -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
    Either replays every step (about 45 s each at 2^18). Use a stopped, healthy coordinator directory or an immutable checked copy before sealing. The coordinator's own directory holds its `closed` file, if it has one (a phase
    closed at C does; one ended by a stop does not), and its `schedule` (a phase started with
    `-close-at` and `-drand` does); copy both into a fetched copy, which holds the states and
@@ -193,10 +194,10 @@ with a new round. Choose a later round in advance when the checks below need mor
    of tau (its sha256 and BLAKE2b, and `snarkjs powersoftau verify`), imports it, and publishes
    the SRS's sha256 they got. It must be the announced one. A Phase 2 is only as sound as the SRS
    it starts from.
-4. Each Phase 2 starts from that SRS (`phase2-new … -srs ceremony.srs -srs-sha256 <announced>`), is
+4. The Phase 2 starts from that SRS (`phase2-new … -srs ceremony.srs -srs-sha256 <announced>`), is
    served with it (`coordinate -srs … -srs-sha256 … -r1cs …`) and closes as above. Seal with
-   `rayls-ceremony phase2-seal -ceremony <protocol> -srs ceremony.srs -srs-sha256 <announced digest>
-   -r1cs <circuit directory> -transcript <phase directory> -head <announced head>
+   `rayls-ceremony phase2-seal -ceremony enygma -srs ceremony.srs -srs-sha256 <announced digest>
+   -r1cs <the directory of both protocols' exports> -transcript <phase directory> -head <announced head>
    -include <lined-up receipts> -key <announced key> -drand <R> -close-at <C> -keys <new directory>`. Its
    `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
    `"unverified": true`.
@@ -222,7 +223,7 @@ users look for them there, not on the coordinator's page.
 4. `rayls-ceremony verify -static <copy> -dir <a new directory> -head <announced head> -key <announced
    key> -drand <announced round> -mine <receipts>` for the published receipt of every trusted
    contributor, with the phase named: `-size <n>` for
-   Phase 1; for a Phase 2, `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>`.
+   Phase 1; for a Phase 2, `-ceremony enygma -srs <SRS> -srs-sha256 <announced> -r1cs <dir>`.
    Without `-srs` and `-r1cs` a Phase 2 ends `NOT VERIFIED`; without `-size` or `-ceremony`, any
    phase a host serves passes for the one meant. `-key` and `-drand` check every entry is signed
    with the key announced, for the round announced (a program built for the key takes it as

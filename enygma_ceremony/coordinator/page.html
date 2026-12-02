@@ -206,6 +206,16 @@ const protocols = {
 function el(id) { return document.getElementById(id); }
 function text(id, value) { el(id).textContent = value; }
 function protocolName(name) { return protocols[name] || name; }
+// phaseName names a Phase 2 in a heading: its protocol, or, for several protocols' circuits, both, or how many.
+function phaseName(s) {
+  const n = (s.protocols || []).length;
+  return !n ? protocolName(s.ceremony) : n <= 2 ? protocolList(s) : `${["three", "four"][n - 3] || n} protocols`;
+}
+// protocolList names every protocol of a Phase 2 of several protocols' circuits.
+function protocolList(s) {
+  const names = (s.protocols || []).map(protocolName);
+  return names.length < 3 ? names.join(" and ") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+}
 function duration(seconds) {
   if (!seconds) return "–";
   if (seconds < 90) return Math.round(seconds) + " s";
@@ -214,7 +224,7 @@ function duration(seconds) {
 function shortHash(h) { return h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-8)}` : h; }
 
 function phaseTitle(s) {
-  return s.phase === "phase 1" ? "Phase 1: the shared foundation" : `Phase 2: keys for ${protocolName(s.ceremony)}`;
+  return s.phase === "phase 1" ? "Phase 1: the shared foundation" : `Phase 2: keys for ${phaseName(s)}`;
 }
 
 function closes(s) {
@@ -229,8 +239,9 @@ function renderPhases(s) {
   text("phase1-tag", one ? (s.closed ? "Closed" : "Open now") : "Complete");
   el("phase2").className = "card phase" + (one ? "" : " now");
   text("phase2-tag", one ? "Comes next" : (s.closed ? "Closed" : "Open now"));
-  text("phase2-name", one ? "Phase 2: keys for each protocol" : `Phase 2: keys for ${protocolName(s.ceremony)}`);
+  text("phase2-name", one ? "Phase 2: keys for each protocol" : `Phase 2: keys for ${phaseName(s)}`);
   text("phase2-what", one ? "One ceremony per protocol, built on Phase 1."
+    : (s.protocols || []).length ? `One ceremony for several protocols, built on Phase 1: your one contribution makes the keys of ${protocolList(s)}.`
     : `One ceremony per protocol, built on Phase 1. This one makes the keys of ${protocolName(s.ceremony)}.`);
   // Which Phase 1 this Phase 2 builds on: its SRS, as the server says. Its keys are only as sound as that
   // Phase 1, so the values are for comparing with the ceremony's announcement, not for taking on trust.
@@ -274,7 +285,7 @@ function renderHow(s) {
   // does not serve, and the phase announced (I3).
   // The phase as announced, not as this server names it: verify holds the chain to it.
   const phase = s.phase === "phase 2"
-    ? `-ceremony <the protocol announced> -srs <the SRS> -srs-sha256 <its sha256, as announced> -r1cs <the circuits' directory>`
+    ? `-ceremony <the name announced> -srs <the SRS> -srs-sha256 <its sha256, as announced> -r1cs <the circuits' directory>`
     : `-size <the size announced>`;
   text("verify", `rayls-ceremony verify -static <this phase's published copy> -dir <a new directory> ` +
     `-head <the head announced at the close> ${phase} -mine <your receipt> ` +

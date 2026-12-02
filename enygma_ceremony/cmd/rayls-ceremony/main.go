@@ -658,13 +658,25 @@ func phase2Seal(fs *flag.FlagSet) func([]string, io.Writer) error {
 		// not from reading the keys back after they are in place (audit I8).
 		for i, ci := range circuits {
 			k := sealed.Keys[i]
-			record.Circuits = append(record.Circuits, circuitRecord{Name: ci.Name, PK: ci.PK, VK: ci.VK,
+			record.Circuits = append(record.Circuits, circuitRecord{Name: ci.Name, Protocol: ci.Protocol, PK: ci.PK, VK: ci.VK,
 				R1CS: hex.EncodeToString(k.R1CS[:]), PKHash: hex.EncodeToString(k.PK[:]), VKHash: hex.EncodeToString(k.VK[:])})
+		}
+		// Each protocol's folder holds the record too, so it is what that
+		// protocol's server installs, keys and record (ADR 0011): written
+		// before the one at the root, which marks the seal done.
+		var copies error
+		for _, p := range protocolsOf(circuits) {
+			err := writeRecord(filepath.Join(partial, p, phase2SealFile), record)
+			if err != nil && !errors.Is(err, errRecordInPlace) {
+				return discarded(errors.Join(sealErr, err))
+			}
+			copies = errors.Join(copies, err)
 		}
 		rerr := writeKeyRecord(filepath.Join(partial, phase2SealFile), record)
 		if rerr != nil && !errors.Is(rerr, errRecordInPlace) {
-			return discarded(errors.Join(sealErr, rerr))
+			return discarded(errors.Join(sealErr, copies, rerr))
 		}
+		rerr = errors.Join(copies, rerr)
 		// The seal is complete: kept from here on, for the operator to move
 		// into place should anything below fail.
 		kept = true

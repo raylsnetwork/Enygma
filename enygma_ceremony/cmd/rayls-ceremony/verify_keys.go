@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"enygma_ceremony/ceremony"
 )
@@ -17,11 +19,14 @@ const phase2SealFile = "ceremony-seal.json"
 
 // verifyKeys is the release check after independently importing the SRS
 // again and replaying Phase 2. The approved digests must come from that
-// review, outside the installed bundle.
+// review, outside the installed bundle. A Phase 2 of several protocols
+// (ADR 0011) is checked one protocol's installed keys at a time
+// (-protocol), against that protocol's fresh export.
 func verifyKeys(fs *flag.FlagSet) func([]string, io.Writer) error {
-	name := fs.String("ceremony", "", "approved protocol name")
+	name := fs.String("ceremony", "", "approved name of the Phase 2")
+	protocol := fs.String("protocol", "", "the protocol whose keys are installed, when the Phase 2 sealed several protocols' circuits")
 	srs := fs.String("srs", "", "the SRS, imported from Hermez's powers of tau, with its record beside it (<srs>.json)")
-	r1cs := fs.String("r1cs", "", "fresh export of the release circuits, with keys.json")
+	r1cs := fs.String("r1cs", "", "fresh export of the protocol's release circuits, with keys.json")
 	keys := fs.String("keys", "", "installed key directory, with its Phase 2 seal record")
 	srsHash := fs.String("srs-record-sha256", "", "approved SHA-256 of the SRS's record")
 	phase2Hash := fs.String("phase2-seal-sha256", "", "approved SHA-256 of the Phase 2 seal record")
@@ -29,15 +34,19 @@ func verifyKeys(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if len(args) != 0 || *name == "" || *srs == "" || *r1cs == "" || *keys == "" {
 			return fmt.Errorf("%w: give -ceremony, -srs, -r1cs, -keys and both approved records' digests", errUsage)
 		}
-		if err := verifyInstalledKeys(*name, *srs, *r1cs, *keys, *srsHash, *phase2Hash); err != nil {
+		if err := verifyInstalledKeys(*name, *protocol, *srs, *r1cs, *keys, *srsHash, *phase2Hash); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(out, "Verified %s's installed circuits and keys against the approved SRS and Phase 2 records.\n", *name)
+		of := *name
+		if *protocol != "" {
+			of = *protocol + " in " + *name
+		}
+		_, err := fmt.Fprintf(out, "Verified %s's installed circuits and keys against the approved SRS and Phase 2 records.\n", of)
 		return err
 	}
 }
 
-func verifyInstalledKeys(name, srs, r1cs, keys, srsHash, phase2Hash string) error {
+func verifyInstalledKeys(name, protocol, srs, r1cs, keys, srsHash, phase2Hash string) error {
 	imported, err := readApprovedSeal(srs+".json", srsHash, "srs")
 	if err != nil {
 		return err
@@ -68,12 +77,16 @@ func verifyInstalledKeys(name, srs, r1cs, keys, srsHash, phase2Hash string) erro
 	if err != nil {
 		return err
 	}
-	if len(circuits) != len(phase2.Circuits) {
-		return fmt.Errorf("release exports %d circuits, the approved seal has %d", len(circuits), len(phase2.Circuits))
+	approved, err := protocolKeys(phase2.Circuits, protocol)
+	if err != nil {
+		return err
+	}
+	if len(circuits) != len(approved) {
+		return fmt.Errorf("release exports %d circuits, the approved seal has %d", len(circuits), len(approved))
 	}
 	for i, circuit := range circuits {
-		sealed := phase2.Circuits[i]
-		if sealed.Name != circuit.Name || sealed.PK != circuit.PK || sealed.VK != circuit.VK {
+		sealed := approved[i]
+		if sealed.Name != circuit.Name || filepath.Clean(sealed.PK) != filepath.Clean(circuit.PK) || filepath.Clean(sealed.VK) != filepath.Clean(circuit.VK) {
 			return fmt.Errorf("%s: circuit or installed key paths differ from the approved seal", circuit.Name)
 		}
 		for _, file := range []struct{ path, want string }{
@@ -87,6 +100,46 @@ func verifyInstalledKeys(name, srs, r1cs, keys, srsHash, phase2Hash string) erro
 		}
 	}
 	return nil
+}
+
+// protocolKeys is the circuits of sealed that protocol's keys are, named
+// and placed as its own export and server name and place them: in a Phase
+// 2 of several protocols (ADR 0011), the circuits of protocol, out of
+// their <protocol>.<name> and <protocol>/; in one of a protocol's circuits
+// alone, every one, with protocol "".
+func protocolKeys(sealed []circuitRecord, protocol string) ([]circuitRecord, error) {
+	var protocols []string
+	for _, c := range sealed {
+		if c.Protocol != "" && !slices.Contains(protocols, c.Protocol) {
+			protocols = append(protocols, c.Protocol)
+		}
+	}
+	switch {
+	case len(protocols) == 0 && protocol == "":
+		return sealed, nil
+	case len(protocols) == 0:
+		return nil, fmt.Errorf("%w: the approved Phase 2 sealed one protocol's circuits, not %s among several: give no -protocol", errUsage, protocol)
+	case protocol == "":
+		return nil, fmt.Errorf("%w: the approved Phase 2 sealed the circuits of %s: name the protocol installed with -protocol", errUsage, strings.Join(protocols, ", "))
+	}
+	var own []circuitRecord
+	for _, c := range sealed {
+		if c.Protocol != protocol {
+			continue
+		}
+		name, ok1 := strings.CutPrefix(c.Name, protocol+".")
+		pk, ok2 := strings.CutPrefix(c.PK, protocol+"/")
+		vk, ok3 := strings.CutPrefix(c.VK, protocol+"/")
+		if !ok1 || !ok2 || !ok3 {
+			return nil, fmt.Errorf("the approved Phase 2's circuit %s, of %s, is not named or placed as that protocol's", c.Name, protocol)
+		}
+		c.Name, c.PK, c.VK = name, pk, vk
+		own = append(own, c)
+	}
+	if len(own) == 0 {
+		return nil, fmt.Errorf("the approved Phase 2 sealed no circuit of %s, only of %s", protocol, strings.Join(protocols, ", "))
+	}
+	return own, nil
 }
 
 // readApprovedSeal reads the record at path, which must have the approved
