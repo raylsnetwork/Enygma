@@ -23,7 +23,7 @@ module=${1:-}
 case "$module" in
     retail)
         dir=enygma_retail_payments/gnark_circuits keygen=./cmd/keygen stamp=scripts/keys/keys.src
-        next_steps="after make retail-keygen, re-export what is built from the keys as enygma_retail_payments/setup.sh step 4/5 does (export_vk, export_verifier and the PrivateMintVerifier ABI); then make dvp-keygen, which copies the PrivateMint and Payment-family keys" ;;
+        next_steps="after make retail-keygen, re-export what is built from the keys as enygma_retail_payments/setup.sh does (export_vk, and export_verifier into enygma_dvp's PrivateMintVerifier.sol, whose build copy_dvp_abis.sh copies); then make dvp-keygen, which copies the PrivateMint and Payment-family keys" ;;
     payments)
         dir=enygma_payments/gnark-server keygen=./keygen stamp=keys/keys.src
         next_steps="after make payments-keygen, copy each regenerated verifier into the contracts: enygma_payments/gnark-server/keys/EnygmaVerifier.sol to enygma_payments/contracts/enygma/contracts/EnygmaVerifier.sol, and likewise EnygmaFeeVerifier.sol and UsdrVerifier.sol. keys/zkdvp's DepositVerifier.sol and WithdrawVerifier6.sol have no copy to update: nothing deploys them (the suites register mock Deposit and Withdraw verifiers)" ;;
