@@ -80,14 +80,24 @@ enygma_retail_payments/
 │   ├── cmd/deploy      # Deploys all contracts; writes build/receipts.json
 │   └── cmd/init        # Initializes EnygmaDvp on-chain with VKs and vault
 ├── contracts/          # Solidity contracts
-│   └── abis/           # Compiled contract ABIs (flat JSON files)
+│   └── abis/           # Copies of enygma_dvp's build (scripts/copy_dvp_abis.sh)
 └── build/              # Deployment receipts + exported VK JSONs (gitignored)
 ```
 
+> **The deployed bytecode** is built from source, and `enygma_dvp`'s
+> `test/hardhat/RetailArtifacts.test.js` checks each artifact `scripts/cmd/deploy` loads:
+> `contracts/abis/` holds copies of `enygma_dvp`'s build (`scripts/copy_dvp_abis.sh`), and
+> `contracts/user_registry/UserRegistry.json`, `private_tags/contracts/TagChannelRegistry.json`
+> and `TagRegistry.json` are builds of the `.sol` beside them. After changing one of those
+> three sources, run `npx hardhat run scripts/retail_artifacts.js` in `enygma_dvp` and commit
+> the JSON it writes.
+>
 > **Note on `PrivateMintPK.key` / `PrivateMintVK.key`:** `make dvp-keygen` copies these
-> keys into `enygma_dvp`. The `PrivateMintVerifier` contract bytecode has their VK baked
-> in at compile time, so regenerating them means re-exporting the verifier (`setup.sh`
-> step 4/5) and rerunning `make dvp-keygen`; otherwise proof verification reverts on-chain.
+> keys into `enygma_dvp`. `enygma_dvp`'s `PrivateMintVerifier.sol`, which both deployments
+> deploy, has their VK baked in, so regenerating them means writing that file again
+> (`setup.sh` step 1/5, `go run ./cmd/export_verifier/`), compiling and copying it, and
+> rerunning `make dvp-keygen`; otherwise proof verification reverts on-chain. The
+> `export_verifier` unit test fails while the committed file is another key's verifier.
 >
 > **The Payment-family keys** (`Payment`, `Payment2in`, `PaymentFee`,
 > `PaymentRelayerFeePublic`, `UsdrFee`) are enygma_dvp's too: its gnark server proves
@@ -124,9 +134,10 @@ npx hardhat node
 
 ### 2. Deploy, export VK, and initialize contracts
 
-Run `setup.sh` from the `enygma_retail_payments/` root. It compiles contracts,
-regenerates Poseidon artifacts, copies the updated ABI, exports the Payment VK,
-deploys all contracts, and initializes them on-chain.
+Run `setup.sh` from the `enygma_retail_payments/` root. It writes `enygma_dvp`'s
+`PrivateMintVerifier.sol` from the PrivateMint VK, compiles contracts, regenerates
+Poseidon artifacts, copies the updated ABIs, exports the VKs, deploys all contracts,
+and initializes them on-chain.
 
 ```bash
 bash setup.sh
@@ -136,8 +147,12 @@ bash setup.sh
 <summary>Manual steps (equivalent to setup.sh)</summary>
 
 ```bash
+# Write enygma_dvp's PrivateMintVerifier.sol from the PrivateMint VK
+cd gnark_circuits
+go run ./cmd/export_verifier/ ../../enygma_dvp/contracts/core/contracts/PrivateMintVerifier.sol
+
 # Compile Solidity contracts and regenerate Poseidon artifacts
-cd ../enygma_dvp
+cd ../../enygma_dvp
 npx hardhat compile
 node regen_poseidon.mjs
 
@@ -217,8 +232,9 @@ when a circuit source or `enygma_gnark_shared` no longer matches the stamp. (`go
 ./cmd/keygen -only Payment,PaymentFee` regenerates just those circuits, but writes no
 stamp.)
 
-After regenerating, re-run `setup.sh` (or the manual steps 2c–2e above) to export the
-new VK, the `PrivateMintVerifier` and its ABI, and re-initialize the contracts; then
+After regenerating, re-run `setup.sh` (or the manual steps above) to export the new VKs,
+write `enygma_dvp`'s `PrivateMintVerifier.sol` and copy its build, and re-initialize the
+contracts; commit the `.sol` and `contracts/abis/PrivateMintVerifier.json` with the keys; then
 `make dvp-keygen`, which copies the new PrivateMint and Payment-family keys (see the notes
 above).
 
