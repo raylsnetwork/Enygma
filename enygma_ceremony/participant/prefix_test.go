@@ -70,7 +70,7 @@ func TestAncestryBeforeContribution(t *testing.T) {
 		select {
 		case <-busy:
 		case <-time.After(5 * time.Second):
-			stop()
+			_ = stop()
 			t.Fatal("queue worker did not start the next state")
 		}
 		if err := stop(); err != nil || !c.prefix.Matches(genesis.Info) {

@@ -287,7 +287,7 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 		}
 		defer func() {
 			if stopPrefetch != nil {
-				stopPrefetch()
+				_ = stopPrefetch() // leaving early: the error returned already says why
 			}
 			c.prefix = nil
 		}()
