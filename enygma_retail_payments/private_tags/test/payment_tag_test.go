@@ -247,7 +247,7 @@ func TestPaymentWithTagNotification(t *testing.T) {
 	// ── Step 4: Register Alice and Bob in UserRegistry ───────────────────────
 	t.Log("Step 4 — registering Alice and Bob in UserRegistry")
 
-	if err := rpcore.Register(client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceView.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceView.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Alice Register: %v", err)
 		}
@@ -256,7 +256,7 @@ func TestPaymentWithTagNotification(t *testing.T) {
 		t.Logf("  Alice registered (%s)", aliceAuth.From.Hex())
 	}
 
-	if err := rpcore.Register(client, bobAuth, registryAddr, bobSpend.PublicKey, bobView.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, bobAuth, registryAddr, bobSpend.PublicKey, bobView.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Bob Register: %v", err)
 		}

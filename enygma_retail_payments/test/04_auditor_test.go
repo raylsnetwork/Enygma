@@ -95,7 +95,8 @@ func TestAuditorViewKeyRecovery(t *testing.T) {
 	t.Log("Step 4 — registering Alice and Bob on-chain with audit ciphertexts")
 
 	if err := rpcore.Register(client, aliceAuth, registryAddr,
-		aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt); err != nil {
+		aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt,
+		attest(t, client, registryAddr, auditorPair, aliceAuth.From, aliceSpend.PublicKey, aliceView.EncapsKey, aliceMlKemCt, aliceAesCt)); err != nil {
 		if strings.Contains(err.Error(), "AlreadyRegistered") ||
 			strings.Contains(err.Error(), "45ed80e9") {
 			t.Skip("requires a fresh Hardhat node — Alice already registered")
@@ -105,7 +106,8 @@ func TestAuditorViewKeyRecovery(t *testing.T) {
 	t.Logf("  Alice registered (%s)", aliceAuth.From.Hex())
 
 	if err := rpcore.Register(client, bobAuth, registryAddr,
-		bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt); err != nil {
+		bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt,
+		attest(t, client, registryAddr, auditorPair, bobAuth.From, bobSpend.PublicKey, bobView.EncapsKey, bobMlKemCt, bobAesCt)); err != nil {
 		if strings.Contains(err.Error(), "AlreadyRegistered") ||
 			strings.Contains(err.Error(), "45ed80e9") {
 			t.Skip("requires a fresh Hardhat node — Bob already registered")

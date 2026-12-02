@@ -724,12 +724,35 @@ func runFlow(b *Broker, withTag bool) {
 	// ── Step: Registration ────────────────────────────────────────────────────
 	emit("register", "running", "Register on-chain", "Publishing keys to UserRegistry…")
 
-	// Use empty audit ciphertexts (demo doesn't exercise the auditor path).
-	stubMlKemCt := make([]byte, 1088)
-	stubAesCt := make([]byte, 92)
+	// The UserRegistry takes a registration only with its auditor signer's
+	// attestation that the audit ciphertexts open to the view key being
+	// registered. This demo plays no auditor otherwise, so it makes one here
+	// and, as the registry's owner (Alice's account is the deployer's), makes
+	// its signing address the registry's auditor signer.
+	auditor, err := rpcore.NewAuditorKeyPair()
+	if err != nil {
+		fail("register", "Register on-chain", err)
+		return
+	}
+	if err := rpcore.SetAuditorSigner(client, aliceAuth, registryAddr, auditor.Signer); err != nil {
+		fail("register", "Register on-chain", fmt.Errorf("SetAuditorSigner: %w", err))
+		return
+	}
+	// register encrypts a user's view key to that auditor, has it attest
+	// the registration, and registers the user with the attestation.
+	register := func(auth *bind.TransactOpts, pkSpend *big.Int, view *rpcore.ViewKeyPair) error {
+		mlKemCt, aesCt, err := rpcore.EncryptViewKeyForAuditor(auditor.EncapsKey, view.DecapsKey)
+		if err != nil {
+			return err
+		}
+		attestation, err := rpcore.AttestEscrow(auditor, big.NewInt(chainID), registryAddr, auth.From, pkSpend, view.EncapsKey, mlKemCt, aesCt)
+		if err != nil {
+			return err
+		}
+		return rpcore.Register(client, auth, registryAddr, pkSpend, view.EncapsKey, mlKemCt, aesCt, attestation)
+	}
 
-	if err := rpcore.Register(client, aliceAuth, registryAddr,
-		aliceSpend.PublicKey, aliceView.EncapsKey, stubMlKemCt, stubAesCt); err != nil {
+	if err := register(aliceAuth, aliceSpend.PublicKey, aliceView); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			fail("register", "Register on-chain", fmt.Errorf("Alice Register: %w", err))
 			return
@@ -740,8 +763,7 @@ func runFlow(b *Broker, withTag bool) {
 	}
 	panel(0, "status", "Registered")
 
-	if err := rpcore.Register(client, bobAuth, registryAddr,
-		bobSpend.PublicKey, bobView.EncapsKey, stubMlKemCt, stubAesCt); err != nil {
+	if err := register(bobAuth, bobSpend.PublicKey, bobView); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			fail("register", "Register on-chain", fmt.Errorf("Bob Register: %w", err))
 			return

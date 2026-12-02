@@ -38,6 +38,11 @@ type Config struct {
 			Private string `json:"private"`
 		} `json:"accounts"`
 	} `json:"network"`
+	// Auditor.Signer is the address of the key the auditor signs its
+	// attestations of registrations with (see auditorSigner).
+	Auditor struct {
+		Signer string `json:"signer"`
+	} `json:"auditor"`
 }
 
 // ReceiptData holds deployment receipt information.
@@ -113,6 +118,12 @@ func deploy() error {
 	fmt.Printf("owner: %s\n", owner.From.Hex())
 	fmt.Printf("alice: %s\n", config.Network.Accounts[1].Address)
 	fmt.Printf("bob:   %s\n", config.Network.Accounts[2].Address)
+
+	// Checked before anything is deployed: the UserRegistry is among the last.
+	registrySigner, err := auditorSigner(config.Auditor.Signer, owner.From)
+	if err != nil {
+		return err
+	}
 
 	receipts := make(DeploymentReceipts)
 
@@ -232,11 +243,16 @@ func deploy() error {
 	userRegistryAddress, receipt, err := deployContractFromPath(
 		client, owner,
 		filepath.Join(projectRoot, "contracts", "user_registry", "UserRegistry.json"),
+		registrySigner,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to deploy UserRegistry: %w", err)
 	}
-	fmt.Printf("UserRegistry → %s\n", userRegistryAddress.Hex())
+	fmt.Printf("UserRegistry → %s (auditor signer %s)\n", userRegistryAddress.Hex(), registrySigner.Hex())
+	if registrySigner == owner.From {
+		fmt.Println("  auditor.signer is empty in the config: the deployer signs attestations until the owner calls setAuditorSigner")
+	}
+	fmt.Println("  the owner can import registrations from an earlier registry (importUser) until it calls closeImport")
 	receipts["UserRegistry"] = receiptToData(receipt, userRegistryAddress)
 
 	fmt.Println("Deploying TagChannelRegistry...")
@@ -319,8 +335,33 @@ func deployContract(client *ethclient.Client, auth *bind.TransactOpts, contractN
 	return address, receipt, nil
 }
 
-// deployContractFromPath deploys a contract from an explicit artifact file path.
-func deployContractFromPath(client *ethclient.Client, auth *bind.TransactOpts, artifactPath string) (common.Address, *types.Receipt, error) {
+// auditorSigner is the address the UserRegistry is deployed to take
+// attestations from: configured, the config's auditor.signer, or the
+// deployer's own when that is empty, as on a local stack, whose runs each set
+// their own auditor's with setAuditorSigner. It refuses a value that is not
+// an address, a mixed-case one that fails its EIP-55 checksum (a mistyped
+// signer would let nobody register), and the zero address, which the
+// registry's constructor refuses.
+func auditorSigner(configured string, deployer common.Address) (common.Address, error) {
+	if configured == "" {
+		return deployer, nil
+	}
+	if !common.IsHexAddress(configured) {
+		return common.Address{}, fmt.Errorf("auditor.signer %q is not an address", configured)
+	}
+	signer := common.HexToAddress(configured)
+	if digits := strings.TrimPrefix(strings.TrimPrefix(configured, "0x"), "0X"); digits != strings.ToLower(digits) && digits != strings.ToUpper(digits) && digits != signer.Hex()[2:] {
+		return common.Address{}, fmt.Errorf("auditor.signer %q fails its EIP-55 checksum: copy the address again from its source", configured)
+	}
+	if signer == (common.Address{}) {
+		return common.Address{}, fmt.Errorf("auditor.signer is the zero address: leave it empty for the deployer to sign attestations")
+	}
+	return signer, nil
+}
+
+// deployContractFromPath deploys a contract from an explicit artifact file
+// path, with args as its constructor's arguments.
+func deployContractFromPath(client *ethclient.Client, auth *bind.TransactOpts, artifactPath string, args ...interface{}) (common.Address, *types.Receipt, error) {
 	data, err := os.ReadFile(artifactPath)
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("read artifact %s: %w", artifactPath, err)
@@ -333,7 +374,7 @@ func deployContractFromPath(client *ethclient.Client, auth *bind.TransactOpts, a
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("parse ABI: %w", err)
 	}
-	address, tx, _, err := bind.DeployContract(auth, parsedABI, common.FromHex(artifact.Bytecode), client)
+	address, tx, _, err := bind.DeployContract(auth, parsedABI, common.FromHex(artifact.Bytecode), client, args...)
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("deploy: %w", err)
 	}

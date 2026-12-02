@@ -44,6 +44,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -70,6 +71,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/iden3/go-iden3-crypto/constants"
 	"github.com/iden3/go-iden3-crypto/poseidon"
 	dvpcore "github.com/raylsnetwork/enygma_dvp/src/core"
@@ -82,6 +84,16 @@ const primerPage = "../shield_demo/protocol.html"
 // auditHKDFInfo is the HKDF info string the audit key is derived under
 // (src/core/auditor); the primer shows it, so the test derives with it too.
 const auditHKDFInfo = "enygma-audit-view-key-v1"
+
+// The EIP-712 type strings of the auditor's attestation and of its domain,
+// and the domain's name and version (UserRegistry.sol); the primer shows the
+// first, and the test hashes with them all, apart from the client library.
+const (
+	attestationType       = "EscrowAttestation(address user,uint256 pkSpend,bytes pkView,bytes mlKemAuditCt,bytes aesAuditCt)"
+	attestationDomainType = "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+	attestationDomainName = "Enygma UserRegistry"
+	attestationDomainVer  = "1"
+)
 
 // primerData is the primer's data block: the run's values, one entry per
 // step, keyed by step name. Every value is a decimal or 0x string, in full.
@@ -270,30 +282,96 @@ func TestProtocolPrimer(t *testing.T) {
 		data.Steps["keys"] = primerEntry{Values: v, Ledger: []ledgerItem{}}
 	})
 
-	check("auditor", "the auditor's key pair is the ML-KEM-768 key pair of its seed", func(t *testing.T) {
+	check("auditor", "the auditor's key pair is the ML-KEM-768 key pair of its seed, and its signer the address of its signing key", func(t *testing.T) {
 		seed := auditor.DecapsKey.Bytes()
 		checkKEMSeed(t, "the auditor's key", seed, auditor.EncapsKey)
+		// An address is the last 20 bytes of keccak256 of the public key's
+		// two coordinates.
+		pub := auditor.SignKey.PublicKey
+		if signer := common.BytesToAddress(crypto.Keccak256(common.LeftPadBytes(pub.X.Bytes(), 32), common.LeftPadBytes(pub.Y.Bytes(), 32))[12:]); signer != auditor.Signer {
+			t.Errorf("the auditor's signer is %s, its signing key's address %s", auditor.Signer.Hex(), signer.Hex())
+		}
 		data.Steps["auditor"] = primerEntry{Values: map[string]string{
-			"auditor.seed": hexutil.Encode(seed),
-			"auditor.ek":   hexutil.Encode(auditor.EncapsKey),
+			"auditor.seed":   hexutil.Encode(seed),
+			"auditor.ek":     hexutil.Encode(auditor.EncapsKey),
+			"auditor.signer": auditor.Signer.Hex(),
 		}, Ledger: []ledgerItem{}}
 	})
 
-	check("registration", "the calldata publishes pk_spend, the view key and audit ciphertexts the auditor opens to the view key's seed", func(t *testing.T) {
+	check("registration", "the calldata publishes pk_spend, the view key, audit ciphertexts the auditor opens to the view key's seed, and the auditor's attestation of them, which the registry takes no registration without", func(t *testing.T) {
 		registryABI := loadOnchainABIFile(t, userRegistryArtifact)
+		registry := bindContract(t, client, registryAddr, registryABI)
 		registered := registryABI.Events["UserRegistered"].ID
-		v := map[string]string{"hkdfInfo": auditHKDFInfo}
+		invalidAttestation := registryABI.Errors["InvalidAttestation"].ID.Bytes()[:4]
+
+		// The attestation's type hash and domain, hashed here and read from
+		// the registry.
+		word := func(b []byte) []byte { return common.LeftPadBytes(b, 32) }
+		typeHash := crypto.Keccak256([]byte(attestationType))
+		domain := crypto.Keccak256(crypto.Keccak256([]byte(attestationDomainType)),
+			crypto.Keccak256([]byte(attestationDomainName)), crypto.Keccak256([]byte(attestationDomainVer)),
+			word(big.NewInt(hardhatChainID).Bytes()), word(registryAddr.Bytes()))
+		for method, want := range map[string][]byte{"ESCROW_ATTESTATION_TYPEHASH": typeHash, "domainSeparator": domain} {
+			var out []any
+			if err := registry.Call(&bind.CallOpts{Context: ctx}, &out, method); err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+			if got := out[0].([32]byte); !bytes.Equal(got[:], want) {
+				t.Errorf("the registry's %s is %x, want %x", method, got, want)
+			}
+		}
+		// digestOf is the digest the auditor signs for one registration.
+		digestOf := func(user common.Address, pkSpend *big.Int, pkView, capsule, aesCt []byte) (structHash, digest []byte) {
+			structHash = crypto.Keccak256(typeHash, word(user.Bytes()), word(pkSpend.Bytes()),
+				crypto.Keccak256(pkView), crypto.Keccak256(capsule), crypto.Keccak256(aesCt))
+			return structHash, crypto.Keccak256([]byte("\x19\x01"), domain, structHash)
+		}
+
+		v := map[string]string{"hkdfInfo": auditHKDFInfo, "typeHash": hexutil.Encode(typeHash), "domain": hexutil.Encode(domain)}
 		ledger := []ledgerItem{}
+		var senderAttestation []byte
 		for _, u := range users {
 			mlKemCt, aesCt, err := rpcore.EncryptViewKeyForAuditor(auditor.EncapsKey, u.view.DecapsKey)
 			if err != nil {
 				t.Fatalf("%s: EncryptViewKeyForAuditor: %v", u.name, err)
 			}
+			// The auditor signs once the audit ciphertexts open to the view
+			// key being registered; attest makes it the registry's auditor.
+			attestation := attest(t, client, registryAddr, auditor, u.addr, u.spend.PublicKey, u.view.EncapsKey, mlKemCt, aesCt)
+			if u.id == "sender" {
+				senderAttestation = attestation
+			} else {
+				// Before Ana registers, the registry refuses her registration,
+				// called from her account: with the Sender's attestation, with
+				// one her own account's key signed, and, with the auditor's
+				// own, once a bit of her capsule differs.
+				_, digest := digestOf(u.addr, u.spend.PublicKey, u.view.EncapsKey, mlKemCt, aesCt)
+				selfSigned, err := crypto.Sign(digest, u.key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selfSigned[64] += 27
+				otherCapsule := slices.Clone(mlKemCt)
+				otherCapsule[0] ^= 1
+				for name, args := range map[string][]any{
+					"otherUser":        {u.spend.PublicKey, u.view.EncapsKey, mlKemCt, aesCt, senderAttestation},
+					"selfSigned":       {u.spend.PublicKey, u.view.EncapsKey, mlKemCt, aesCt, selfSigned},
+					"otherCiphertexts": {u.spend.PublicKey, u.view.EncapsKey, otherCapsule, aesCt, attestation},
+				} {
+					var out []any
+					err := registry.Call(&bind.CallOpts{Context: ctx, Pending: true, From: u.addr}, &out, "register", args...)
+					if !revertedWith(err, invalidAttestation) {
+						t.Errorf("register with %s: %v, want InvalidAttestation", name, err)
+						continue
+					}
+					v[name] = "InvalidAttestation"
+				}
+			}
 			auth, err := bind.NewKeyedTransactorWithChainID(u.key, big.NewInt(hardhatChainID))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := rpcore.Register(client, auth, registryAddr, u.spend.PublicKey, u.view.EncapsKey, mlKemCt, aesCt); err != nil {
+			if err := rpcore.Register(client, auth, registryAddr, u.spend.PublicKey, u.view.EncapsKey, mlKemCt, aesCt, attestation); err != nil {
 				t.Fatalf("%s: register: %v", u.name, err)
 			}
 
@@ -306,12 +384,58 @@ func TestProtocolPrimer(t *testing.T) {
 			}
 			tx, from, args := calldataOf(t, client, registryABI, logs[0].TxHash, "register", u.addr, registryAddr)
 			pkSpend, pkView, calldataCapsule, calldataAesCt := args[0].(*big.Int), args[1].([]byte), args[2].([]byte), args[3].([]byte)
+			calldataAttestation := args[4].([]byte)
 			if pkSpend.Cmp(u.spend.PublicKey) != 0 || !bytes.Equal(pkView, u.view.EncapsKey) {
 				t.Errorf("%s: the calldata's keys are not the user's", u.name)
 			}
 			if !bytes.Equal(calldataCapsule, mlKemCt) || !bytes.Equal(calldataAesCt, aesCt) {
 				t.Errorf("%s: the calldata's audit ciphertexts are not the ones built", u.name)
 			}
+			if !bytes.Equal(calldataAttestation, attestation) {
+				t.Errorf("%s: the calldata's attestation is not the auditor's", u.name)
+			}
+
+			// The attestation, checked as the registry checks it: the digest
+			// recomputed from the calldata and its sender, and the address
+			// its signature recovers to, which is the registry's auditor
+			// signer and the attester the registry holds for the user.
+			structHash, digest := digestOf(from, pkSpend, pkView, calldataCapsule, calldataAesCt)
+			if lib := rpcore.AttestationDigest(big.NewInt(hardhatChainID), registryAddr, from, pkSpend, pkView, calldataCapsule, calldataAesCt); !bytes.Equal(lib.Bytes(), digest) {
+				t.Errorf("%s: the client library's digest is %x, want %x", u.name, lib, digest)
+			}
+			var held []any
+			if err := registry.Call(&bind.CallOpts{Context: ctx}, &held, "attestationDigest", from, pkSpend, pkView, calldataCapsule, calldataAesCt); err != nil {
+				t.Fatalf("%s: attestationDigest: %v", u.name, err)
+			}
+			if got := held[0].([32]byte); !bytes.Equal(got[:], digest) {
+				t.Errorf("%s: the registry's digest is %x, want %x", u.name, got, digest)
+			}
+			if len(calldataAttestation) != 65 || (calldataAttestation[64] != 27 && calldataAttestation[64] != 28) {
+				t.Fatalf("%s: the attestation is %d bytes ending in v = %d, want 65 with v 27 or 28", u.name, len(calldataAttestation), calldataAttestation[len(calldataAttestation)-1])
+			}
+			if halfN := new(big.Int).Rsh(crypto.S256().Params().N, 1); new(big.Int).SetBytes(calldataAttestation[32:64]).Cmp(halfN) > 0 {
+				t.Errorf("%s: the attestation's s is in the upper half of the curve order", u.name)
+			}
+			raw := slices.Clone(calldataAttestation)
+			raw[64] -= 27
+			signedBy, err := crypto.SigToPub(digest, raw)
+			if err != nil {
+				t.Fatalf("%s: recover the attestation's signer: %v", u.name, err)
+			}
+			signer := crypto.PubkeyToAddress(*signedBy)
+			registrySigner, err := rpcore.AuditorSigner(client, registryAddr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attester, err := rpcore.AttesterOf(client, registryAddr, u.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if signer != auditor.Signer || signer != registrySigner || signer != attester {
+				t.Errorf("%s: the attestation's signer is %s, the auditor's %s, the registry's auditorSigner %s and its attesterOf %s: want one address",
+					u.name, signer.Hex(), auditor.Signer.Hex(), registrySigner.Hex(), attester.Hex())
+			}
+			v["auditorSigner"] = registrySigner.Hex()
 			keys, err := rpcore.LookupKeys(client, registryAddr, u.addr)
 			if err != nil {
 				t.Fatal(err)
@@ -366,13 +490,22 @@ func TestProtocolPrimer(t *testing.T) {
 			v[p+"sealed"] = hexutil.Encode(sealed)
 			v[p+"aesCt"] = hexutil.Encode(calldataAesCt)
 			v[p+"opened"] = hexutil.Encode(opened)
+			v[p+"structHash"] = hexutil.Encode(structHash)
+			v[p+"digest"] = hexutil.Encode(digest)
+			v[p+"attestation"] = hexutil.Encode(calldataAttestation)
 			label := "register · " + u.name
 			ledger = append(ledger,
 				ledgerItem{Tx: label, Field: "msg.sender", Value: from.Hex(), MsgSender: true},
 				ledgerItem{Tx: label, Field: "pkSpend", Value: pkSpend.String()},
 				ledgerItem{Tx: label, Field: "pkView", Value: hexutil.Encode(pkView)},
 				ledgerItem{Tx: label, Field: "mlKemAuditCt", Value: hexutil.Encode(calldataCapsule)},
-				ledgerItem{Tx: label, Field: "aesAuditCt", Value: hexutil.Encode(calldataAesCt)})
+				ledgerItem{Tx: label, Field: "aesAuditCt", Value: hexutil.Encode(calldataAesCt)},
+				ledgerItem{Tx: label, Field: "attestation", Value: hexutil.Encode(calldataAttestation)})
+		}
+		for _, name := range []string{"otherUser", "selfSigned", "otherCiphertexts"} {
+			if v[name] == "" {
+				t.Errorf("the registry's refusal of a registration with %s was not checked", name)
+			}
 		}
 		data.Steps["registration"] = primerEntry{Values: v, Ledger: ledger}
 	})
@@ -2525,6 +2658,23 @@ func fundAccount(t *testing.T, ctx context.Context, client *ethclient.Client, ad
 	if r, err := bind.WaitMined(ctx, client, tx); err != nil || r.Status != types.ReceiptStatusSuccessful {
 		t.Fatalf("fund %s: receipt %v, err %v", addr.Hex(), r, err)
 	}
+}
+
+// revertedWith says err is the revert of a call with the custom error whose
+// selector is selector. The node names no error of a contract it has no
+// artifact for, as the UserRegistry: it reports the return data.
+func revertedWith(err error, selector []byte) bool {
+	if err == nil {
+		return false
+	}
+	want := hexutil.Encode(selector)[2:]
+	var de rpc.DataError
+	if errors.As(err, &de) {
+		if data, ok := de.ErrorData().(string); ok && strings.HasPrefix(strings.TrimPrefix(data, "0x"), want) {
+			return true
+		}
+	}
+	return strings.Contains(err.Error(), want)
 }
 
 // calldataOf reads the transaction txHash back from the chain and returns it,

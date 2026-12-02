@@ -722,7 +722,7 @@
     <div class="callout-icon">🔑</div>
     <div class="callout-body">
       <strong>What gets published on-chain</strong>
-      <p><code>pk_spend</code> (uint256) · <code>pk_view</code> (1184 bytes) · <code>mlKemAuditCt</code> (1088 bytes) · <code>aesAuditCt</code> (92 bytes)</p>
+      <p><code>pk_spend</code> (uint256) · <code>pk_view</code> (1184 bytes) · <code>mlKemAuditCt</code> (1088 bytes) · <code>aesAuditCt</code> (92 bytes) · <code>attestation</code> (65 bytes, the auditor's signature)</p>
     </div>
   </div>
 
@@ -782,11 +782,20 @@
       <div class="action alice-action">
         <div class="action-title">Call register()</div>
         <div class="action-body">
+          with the auditor's <code>attestation</code><br/>
           <code>msg.value = 0</code> (free registration)
         </div>
       </div>
     </div>
-    <div class="step-cell empty"></div>
+    <div class="step-cell auditor-cell">
+      <div class="action auditor-action">
+        <div class="action-title">Attest the registration</div>
+        <div class="action-body">
+          Opens <code>mlKemAuditCt</code>, <code>aesAuditCt</code> with <code>sk_auditor</code>; checks KeyGen(seed) == <code>pk_view</code><br/>
+          then signs EIP-712 <code>EscrowAttestation(user, pkSpend, pkView, mlKemAuditCt, aesAuditCt)</code>, user = the registering account
+        </div>
+      </div>
+    </div>
     <div class="step-cell chain-cell">
       <div class="action chain-action">
         <div class="action-title">UserRegistry.register()</div>
@@ -794,6 +803,8 @@
           ✓ pkView.length == 1184<br/>
           ✓ mlKemAuditCt.length == 1088<br/>
           ✓ aesAuditCt.length == 92<br/>
+          ✓ pkSpend &lt; p, held by no other account<br/>
+          ✓ attestation recovers to <code>auditorSigner</code><br/>
           ✓ not already registered<br/>
           ✓ msg.value ≥ 0<br/>
           → stores keys, emits <code>UserRegistered</code>
@@ -850,7 +861,7 @@
     <div class="step-cell auditor-cell">
       <div class="action auditor-action">
         <div class="action-title">pk_auditor available</div>
-        <div class="action-body">User fetches it to encrypt their view key</div>
+        <div class="action-body">User fetches it to encrypt their view key; the auditor attests the registration as in Mode A</div>
       </div>
     </div>
     <div class="step-cell empty"></div>

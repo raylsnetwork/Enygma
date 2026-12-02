@@ -16,13 +16,21 @@ type AuditedRegistration struct {
 	// Keys are the spend and view keys the user registered.
 	Keys           *UserKeys
 	MlKemCt, AesCt []byte
+	// Attester is the auditor signer whose attestation the registry holds
+	// for the registration, zero for one the owner imported that no auditor
+	// has attested.
+	Attester common.Address
 	auditor.AuditCheck
 }
 
 // AuditRegistrations has the auditor check every registration in the
 // UserRegistry, in registration order: whether its audit ciphertexts open
 // with auditorDK, and whether they open to the view key the user registered.
-// The contract checks only their lengths, so every registration is checked.
+// The registry took each on an attestation or as an import, and cannot open
+// the ciphertexts itself, so every registration is checked and comes with
+// its attester: a registration the auditor cannot read was imported and
+// never attested, or attested by another auditor signer, or by this
+// auditor's own, wrongly.
 func AuditRegistrations(
 	client *ethclient.Client,
 	registryAddr common.Address,
@@ -46,7 +54,11 @@ func AuditRegistrations(
 		if err != nil {
 			return nil, err
 		}
-		regs = append(regs, AuditedRegistration{User: user, Keys: keys, MlKemCt: mlKemCt, AesCt: aesCt,
+		attester, err := AttesterOf(client, registryAddr, user)
+		if err != nil {
+			return nil, err
+		}
+		regs = append(regs, AuditedRegistration{User: user, Keys: keys, MlKemCt: mlKemCt, AesCt: aesCt, Attester: attester,
 			AuditCheck: auditor.CheckAuditCiphertexts(auditorDK, mlKemCt, aesCt, keys.ViewKey)})
 	}
 	return regs, nil

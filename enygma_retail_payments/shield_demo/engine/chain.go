@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	rpcore "github.com/raylsnetwork/enygma_retail_payments/src/core"
+
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -173,6 +175,27 @@ func (c *chain) auth(keyHex string) (*bind.TransactOpts, error) {
 	}
 	auth.GasLimit = 8_000_000
 	return auth, nil
+}
+
+// useAuditorSigner makes signer the UserRegistry's auditor signer, as the
+// registry's owner (the account ownerKeyHex controls), unless it is already.
+// It reports whether it sent the transaction.
+func (c *chain) useAuditorSigner(signer common.Address, ownerKeyHex string) (sent bool, err error) {
+	current, err := rpcore.AuditorSigner(c.client, c.registryAddr)
+	if err != nil {
+		return false, err
+	}
+	if current == signer {
+		return false, nil
+	}
+	auth, err := c.auth(ownerKeyHex)
+	if err != nil {
+		return false, err
+	}
+	if err := rpcore.SetAuditorSigner(c.client, auth, c.registryAddr, signer); err != nil {
+		return false, fmt.Errorf("make the auditor's signing address the UserRegistry's auditor signer: %w", err)
+	}
+	return true, nil
 }
 
 // newAccount generates a fresh account key, so a run never collides with

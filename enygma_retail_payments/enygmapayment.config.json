@@ -57,5 +57,8 @@
     "relayer-fixed-fee": "0",
     "usdr-fixed-fee": "0",
     "governance": ""
+  },
+  "auditor": {
+    "signer": ""
   }
 }

@@ -4,35 +4,53 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdsa"
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"math/big"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"golang.org/x/crypto/hkdf"
 )
 
 // hkdfInfo domain-separates the audit key from the payment salt and channel key.
 const hkdfInfo = "enygma-audit-view-key-v1"
 
-// AuditorKeyPair is an ML-KEM-768 keypair held by the auditor.
+// AuditorKeyPair holds the auditor's keys: an ML-KEM-768 keypair and a
+// secp256k1 signing key.
 // EncapsKey (1184 bytes) is published so users can encrypt for the auditor at
 // registration time. DecapsKey is kept secret and used to recover user view keys.
+// SignKey signs the auditor's attestations of registrations (AttestEscrow).
+// The UserRegistry takes a registration only with an attestation by its
+// auditorSigner, so that must be Signer, SignKey's address.
 type AuditorKeyPair struct {
 	DecapsKey *mlkem.DecapsulationKey768
 	EncapsKey []byte // 1184-byte encapsulation key, safe to publish
+	SignKey   *ecdsa.PrivateKey
+	Signer    common.Address
 }
 
-// NewAuditorKeyPair generates a fresh ML-KEM-768 auditor keypair.
+// NewAuditorKeyPair generates a fresh ML-KEM-768 auditor keypair and a fresh
+// signing key.
 func NewAuditorKeyPair() (*AuditorKeyPair, error) {
 	dk, err := mlkem.GenerateKey768()
 	if err != nil {
 		return nil, fmt.Errorf("auditor keygen: %w", err)
 	}
+	sk, err := crypto.GenerateKey()
+	if err != nil {
+		return nil, fmt.Errorf("auditor signing keygen: %w", err)
+	}
 	return &AuditorKeyPair{
 		DecapsKey: dk,
 		EncapsKey: dk.EncapsulationKey().Bytes(),
+		SignKey:   sk,
+		Signer:    crypto.PubkeyToAddress(sk.PublicKey),
 	}, nil
 }
 
@@ -100,9 +118,12 @@ func AuditorDecryptViewKey(
 }
 
 // AuditCheck is what the auditor finds in one registration's audit
-// ciphertexts. UserRegistry.register checks only their lengths, so a user can
-// register ciphertexts that do not open, or that open to a view key other
-// than the one they registered: either way the auditor cannot read their notes.
+// ciphertexts. The UserRegistry cannot open them, so it checks only their
+// lengths and the auditor's attestation: the auditor makes this check before
+// it attests a registration (AttestEscrow), and again on every registration
+// the registry holds (userregistry.AuditRegistrations). Ciphertexts that do
+// not open, or that open to a view key other than the registered one, leave
+// the auditor unable to read the user's notes.
 type AuditCheck struct {
 	// ViewKey is the view key the ciphertexts open to, nil if they do not
 	// open: they are junk, or encrypted to another auditor.
@@ -123,6 +144,85 @@ func CheckAuditCiphertexts(auditorDK *mlkem.DecapsulationKey768, mlKemCt, aesCt,
 		return AuditCheck{}
 	}
 	return AuditCheck{ViewKey: view, Matches: bytes.Equal(view.EncapsulationKey().Bytes(), pkView)}
+}
+
+// Why AttestEscrow refuses a registration.
+var (
+	// ErrEscrowUnreadable: the audit ciphertexts do not open with the
+	// auditor's key. They are junk, or encrypted to another auditor.
+	ErrEscrowUnreadable = errors.New("audit ciphertexts do not open with the auditor's key")
+	// ErrEscrowMismatch: the audit ciphertexts open, but to a view key other
+	// than the one being registered.
+	ErrEscrowMismatch = errors.New("audit ciphertexts open to a view key other than pkView")
+)
+
+// AttestEscrow is the auditor's side of a registration. It checks the
+// registration's audit ciphertexts with CheckAuditCiphertexts and, only if
+// they open to the view key pkView, signs the registration's attestation
+// (AttestationDigest) for the UserRegistry at registryAddr on chainID. It
+// refuses any other with an error wrapping ErrEscrowUnreadable or
+// ErrEscrowMismatch. pkSpend is signed as given: the auditor never sees
+// sk_spend, so it cannot check it; signing it keeps the attestation from
+// being used with another pkSpend.
+// The signature is 65 bytes, r || s || v with v 27 or 28, as
+// UserRegistry.register takes it.
+func AttestEscrow(
+	kp *AuditorKeyPair,
+	chainID *big.Int,
+	registryAddr common.Address,
+	user common.Address,
+	pkSpend *big.Int,
+	pkView, mlKemCt, aesCt []byte,
+) ([]byte, error) {
+	if kp.SignKey == nil {
+		return nil, errors.New("the auditor has no signing key")
+	}
+	check := CheckAuditCiphertexts(kp.DecapsKey, mlKemCt, aesCt, pkView)
+	if !check.Opens() {
+		return nil, fmt.Errorf("refuse to attest %s: %w", user.Hex(), ErrEscrowUnreadable)
+	}
+	if !check.Matches {
+		return nil, fmt.Errorf("refuse to attest %s: %w", user.Hex(), ErrEscrowMismatch)
+	}
+	digest := AttestationDigest(chainID, registryAddr, user, pkSpend, pkView, mlKemCt, aesCt)
+	sig, err := crypto.Sign(digest.Bytes(), kp.SignKey)
+	if err != nil {
+		return nil, fmt.Errorf("sign attestation: %w", err)
+	}
+	sig[64] += 27
+	return sig, nil
+}
+
+// AttestationDigest is the EIP-712 digest the auditor signs for one
+// registration, the one UserRegistry.attestationDigest computes: an
+// EscrowAttestation of the user's address, pkSpend and the keccak256 of pkView
+// and of each audit ciphertext, in the domain ("Enygma UserRegistry", "1",
+// chainID, registryAddr). The address and the domain keep an attestation from
+// being used for another user, on another chain or on another registry.
+func AttestationDigest(
+	chainID *big.Int,
+	registryAddr common.Address,
+	user common.Address,
+	pkSpend *big.Int,
+	pkView, mlKemAuditCt, aesAuditCt []byte,
+) common.Hash {
+	word := func(b []byte) []byte { return common.LeftPadBytes(b, 32) }
+	domain := crypto.Keccak256(
+		crypto.Keccak256([]byte("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")),
+		crypto.Keccak256([]byte("Enygma UserRegistry")),
+		crypto.Keccak256([]byte("1")),
+		word(chainID.Bytes()),
+		word(registryAddr.Bytes()),
+	)
+	structHash := crypto.Keccak256(
+		crypto.Keccak256([]byte("EscrowAttestation(address user,uint256 pkSpend,bytes pkView,bytes mlKemAuditCt,bytes aesAuditCt)")),
+		word(user.Bytes()),
+		word(pkSpend.Bytes()),
+		crypto.Keccak256(pkView),
+		crypto.Keccak256(mlKemAuditCt),
+		crypto.Keccak256(aesAuditCt),
+	)
+	return common.BytesToHash(crypto.Keccak256([]byte("\x19\x01"), domain, structHash))
 }
 
 // deriveAuditKey runs HKDF-SHA256 over the ML-KEM shared secret to produce a

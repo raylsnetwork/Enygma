@@ -417,12 +417,12 @@ func TestFullPaymentUsdrFeeWithTagsViaRelayer(t *testing.T) {
 		t.Fatalf("Bob NewViewKeyPair: %v", err)
 	}
 
-	if err := rpcore.Register(client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceView.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, aliceAuth, registryAddr, aliceSpend.PublicKey, aliceView.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Alice Register: %v", err)
 		}
 	}
-	if err := rpcore.Register(client, bobAuth, registryAddr, bobSpend.PublicKey, bobView.EncapsKey, make([]byte, 1088), make([]byte, 92)); err != nil {
+	if err := registerAudited(t, client, bobAuth, registryAddr, bobSpend.PublicKey, bobView.DecapsKey); err != nil {
 		if !strings.Contains(err.Error(), "AlreadyRegistered") && !strings.Contains(err.Error(), "45ed80e9") {
 			t.Fatalf("Bob Register: %v", err)
 		}

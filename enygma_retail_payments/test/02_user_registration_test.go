@@ -4,7 +4,8 @@ package tests
 //
 // TestUserRegistration verifies the full registration flow:
 //  1. Alice and Bob each supply a spend key and a 1184-byte view key.
-//  2. Both call UserRegistry.register(pkSpend, pkView) on-chain.
+//  2. Both call UserRegistry.register on-chain with those keys, their audit
+//     ciphertexts and the auditor's attestation of the registration.
 //  3. LookupKeys confirms both keys are readable back from the contract.
 //  4. getUserCount, getUserIndex, and getUserAt are verified for round-trip correctness.
 //
@@ -72,7 +73,8 @@ func TestUserRegistration(t *testing.T) {
 	t.Log("Step 1 — Alice registers her spend key, view key, and audit ciphertexts on-chain")
 
 	if err := rpcore.Register(client, aliceAuth, registryAddr,
-		alicePkSpend, aliceViewPair.EncapsKey, aliceMlKemCt, aliceAesCt); err != nil {
+		alicePkSpend, aliceViewPair.EncapsKey, aliceMlKemCt, aliceAesCt,
+		attest(t, client, registryAddr, auditorPair, aliceAuth.From, alicePkSpend, aliceViewPair.EncapsKey, aliceMlKemCt, aliceAesCt)); err != nil {
 		if strings.Contains(err.Error(), "AlreadyRegistered") ||
 			strings.Contains(err.Error(), "45ed80e9") {
 			t.Skip("requires a fresh Hardhat node — Alice already registered")
@@ -85,7 +87,8 @@ func TestUserRegistration(t *testing.T) {
 	t.Log("Step 2 — Bob registers his spend key, view key, and audit ciphertexts on-chain")
 
 	if err := rpcore.Register(client, bobAuth, registryAddr,
-		bobPkSpend, bobViewPair.EncapsKey, bobMlKemCt, bobAesCt); err != nil {
+		bobPkSpend, bobViewPair.EncapsKey, bobMlKemCt, bobAesCt,
+		attest(t, client, registryAddr, auditorPair, bobAuth.From, bobPkSpend, bobViewPair.EncapsKey, bobMlKemCt, bobAesCt)); err != nil {
 		t.Fatalf("Bob Register: %v", err)
 	}
 	t.Logf("  Bob registered (Ethereum: %s)", bobAuth.From.Hex())
@@ -105,7 +108,6 @@ func TestUserRegistration(t *testing.T) {
 		t.Errorf("Alice viewKey length: got %d, want %d", len(aliceKeys.ViewKey), mlkemEncapKeySize)
 	}
 	t.Logf("  Alice: pkSpend=%s viewKey=%d bytes ✓", aliceKeys.SpendKey, len(aliceKeys.ViewKey))
-	_ = auditorPair // used above to encrypt view keys
 
 	bobAddr := common.HexToAddress(hardhatBobAddr)
 	bobKeys, err := rpcore.LookupKeys(client, registryAddr, bobAddr)
@@ -238,11 +240,14 @@ func TestSybilProtection(t *testing.T) {
 	carolAuthNoFee.Value = big.NewInt(0)
 	carolAuthNoFeePtr := &carolAuthNoFee
 
-	// We call the contract directly to test the revert.
+	// We call the contract directly to test the revert. The registration is
+	// attested, so the fee is all it lacks.
+	carolAttestation := attest(t, client, registryAddr, carolAuditorPair, carolAuth.From,
+		carolPkSpend, carolViewPair.EncapsKey, carolMlKemCt, carolAesCt)
 	registryABI := loadOnchainABIFile(t, userRegistryArtifact)
 	registry := bindContract(t, client, registryAddr, registryABI)
 	_, err = registry.Transact(carolAuthNoFeePtr, "register",
-		carolPkSpend, carolViewPair.EncapsKey, carolMlKemCt, carolAesCt)
+		carolPkSpend, carolViewPair.EncapsKey, carolMlKemCt, carolAesCt, carolAttestation)
 	if err == nil {
 		t.Fatal("expected InsufficientFee error, got nil")
 	}
@@ -258,7 +263,7 @@ func TestSybilProtection(t *testing.T) {
 
 	// rpcore.Register auto-queries the fee and sends it.
 	if err := rpcore.Register(client, carolAuth, registryAddr,
-		carolPkSpend, carolViewPair.EncapsKey, carolMlKemCt, carolAesCt); err != nil {
+		carolPkSpend, carolViewPair.EncapsKey, carolMlKemCt, carolAesCt, carolAttestation); err != nil {
 		if strings.Contains(err.Error(), "AlreadyRegistered") ||
 			strings.Contains(err.Error(), "45ed80e9") { // AlreadyRegistered(address) selector
 			t.Log("  Carol already registered — skipping registration step")

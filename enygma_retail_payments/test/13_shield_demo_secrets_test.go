@@ -20,6 +20,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -207,9 +208,11 @@ func checkKeyDetails(t *testing.T, e *engine.Engine, hops []engine.Event, audito
 }
 
 // checkRegistryDetails checks that each registration hop shows what the
-// UserRegistry holds for that user, and that each view-key recovery hop
-// shows the audit ciphertexts it holds and the user's view key, its public
-// half the registered one and its private half shortened.
+// UserRegistry holds for that user, with an attestation of it that the run's
+// auditor signed and the registry holds that auditor as the user's attester
+// for; and that each view-key recovery hop shows the audit ciphertexts the
+// registry holds and the user's view key, its public half the registered one
+// and its private half shortened.
 func checkRegistryDetails(t *testing.T, client *ethclient.Client, e *engine.Engine, hops []engine.Event) {
 	t.Helper()
 	registryAddr := common.HexToAddress(loadOnchainReceipts(t)["UserRegistry"].ContractAddress)
@@ -220,6 +223,10 @@ func checkRegistryDetails(t *testing.T, client *ethclient.Client, e *engine.Engi
 	type held struct {
 		spendPk, viewPk string
 		audit           engine.AuditCiphertexts
+		// digest is the digest an attestation of the registration signs,
+		// and attester the auditor signer the registry holds for it.
+		digest   common.Hash
+		attester common.Address
 	}
 	onChain := func(a engine.Actor) held {
 		keys, err := rpcore.LookupKeys(client, registryAddr, a.Address)
@@ -230,8 +237,13 @@ func checkRegistryDetails(t *testing.T, client *ethclient.Client, e *engine.Engi
 		if err != nil {
 			t.Fatalf("%s: LookupAuditCiphertexts: %v", a.Name, err)
 		}
+		attester, err := rpcore.AttesterOf(client, registryAddr, a.Address)
+		if err != nil {
+			t.Fatalf("%s: AttesterOf: %v", a.Name, err)
+		}
 		return held{fmt.Sprintf("0x%064x", keys.SpendKey), "0x" + hex.EncodeToString(keys.ViewKey),
-			engine.AuditCiphertexts{Capsule: "0x" + hex.EncodeToString(mlKemCt), Sealed: "0x" + hex.EncodeToString(aesCt)}}
+			engine.AuditCiphertexts{Capsule: "0x" + hex.EncodeToString(mlKemCt), Sealed: "0x" + hex.EncodeToString(aesCt)},
+			rpcore.AttestationDigest(big.NewInt(hardhatChainID), registryAddr, a.Address, keys.SpendKey, keys.ViewKey, mlKemCt, aesCt), attester}
 	}
 	registered, recovered := map[string]int{}, map[string]int{}
 	for _, h := range hops {
@@ -243,8 +255,24 @@ func checkRegistryDetails(t *testing.T, client *ethclient.Client, e *engine.Engi
 				continue
 			}
 			registered[r.Owner]++
-			if w := onChain(a); r.SpendPk != w.spendPk || r.ViewPk != w.viewPk || r.Audit != w.audit {
+			w := onChain(a)
+			if r.SpendPk != w.spendPk || r.ViewPk != w.viewPk || r.Audit != w.audit {
 				t.Errorf("%s: registration detail differs from what the UserRegistry holds", r.Owner)
+			}
+			sig := hexBytes(t, r.Attestation)
+			if len(sig) != 65 || sig[64] < 27 {
+				t.Errorf("%s: registration detail's attestation is %d bytes, want a 65-byte signature with v 27 or 28", r.Owner, len(sig))
+				continue
+			}
+			sig[64] -= 27
+			pub, err := crypto.SigToPub(w.digest.Bytes(), sig)
+			if err != nil {
+				t.Errorf("%s: registration detail's attestation recovers to no signer: %v", r.Owner, err)
+				continue
+			}
+			if signer := crypto.PubkeyToAddress(*pub); signer != e.Auditor().Signer || signer != w.attester {
+				t.Errorf("%s: registration detail's attestation is signed by %s, the run's auditor is %s and the registry holds attester %s",
+					r.Owner, signer.Hex(), e.Auditor().Signer.Hex(), w.attester.Hex())
 			}
 		}
 		for _, d := range detailsOf(h, engine.DetailViewKeyRecovery) {

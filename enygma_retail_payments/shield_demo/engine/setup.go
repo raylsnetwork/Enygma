@@ -195,11 +195,26 @@ func (e *Engine) generateKeys(ctx context.Context, s *step) error {
 }
 
 // register publishes the sender's and each participant's keys in the
-// UserRegistry, with their view key encrypted to the auditor.
+// UserRegistry, with their view key encrypted to the auditor and the
+// auditor's attestation of the registration.
 func (e *Engine) register(ctx context.Context, s *step) error {
-	for _, a := range e.registrable() {
+	for i, a := range e.registrable() {
 		if err := s.await(ctx, "register", a.Name); err != nil {
 			return err
+		}
+		// The UserRegistry takes a registration only with its auditor
+		// signer's attestation, and each run makes an auditor of its own. So
+		// before the run's first registration the registry's owner (the
+		// funder, on the demo's stack) makes this auditor's signing address
+		// the registry's auditor signer.
+		if i == 0 {
+			sent, err := e.chain.useAuditorSigner(e.auditor.Signer, e.cfg.FunderKeyHex)
+			if err != nil {
+				return err
+			}
+			if sent {
+				s.log("chain", "UserRegistry.setAuditorSigner(%s) — the registry now takes the registrations this run's auditor attests", e.auditor.Signer.Hex())
+			}
 		}
 		mlKemCt, aesCt, err := rpcore.EncryptViewKeyForAuditor(e.auditor.EncapsKey, a.View.DecapsKey)
 		if err != nil {
@@ -207,12 +222,19 @@ func (e *Engine) register(ctx context.Context, s *step) error {
 		}
 		node := ActorNode(a.ID)
 		s.hop(node, node, "audit ciphertexts", fmt.Sprintf("%d-byte ML-KEM capsule to the auditor + %d-byte AES-GCM encryption of the view key's seed", len(mlKemCt), len(aesCt)))
+		// The auditor signs once it has opened the audit ciphertexts to the
+		// view key a.Name registers.
+		attestation, err := rpcore.AttestEscrow(e.auditor, e.chain.chainID, e.chain.registryAddr,
+			a.Address, a.Spend.PublicKey, a.View.EncapsKey, mlKemCt, aesCt)
+		if err != nil {
+			return fmt.Errorf("%s: %w", a.Name, err)
+		}
 		auth, err := e.chain.auth(a.keyHex)
 		if err != nil {
 			return err
 		}
 		if err := rpcore.Register(e.chain.client, auth, e.chain.registryAddr,
-			a.Spend.PublicKey, a.View.EncapsKey, mlKemCt, aesCt); err != nil {
+			a.Spend.PublicKey, a.View.EncapsKey, mlKemCt, aesCt, attestation); err != nil {
 			s.hopFailed(node, NodeUserRegistry, "register", err)
 			return fmt.Errorf("%s: %w", a.Name, err)
 		}
@@ -221,7 +243,7 @@ func (e *Engine) register(ctx context.Context, s *step) error {
 			return fmt.Errorf("%s: %w", a.Name, err)
 		}
 		details := []HopDetail{{Kind: DetailRegistration, Registration: &Registration{Owner: a.Name, SpendPk: fieldHex(a.Spend.PublicKey),
-			ViewPk: bytesHex(a.View.EncapsKey), Audit: auditCiphertexts(mlKemCt, aesCt)}}}
+			ViewPk: bytesHex(a.View.EncapsKey), Audit: auditCiphertexts(mlKemCt, aesCt), Attestation: bytesHex(attestation)}}}
 		// The Sender's registration carries the spend key card: a
 		// walkthrough's checked against the pk_spend the UserRegistry now
 		// holds, a full run's by name only. Its keygen hop comes before
@@ -239,7 +261,7 @@ func (e *Engine) register(ctx context.Context, s *step) error {
 		s.hop(node, NodeUserRegistry, "register", fmt.Sprintf("mined, %d gas: most of it stores the %d-byte view key on chain", receipt.GasUsed, len(a.View.EncapsKey)),
 			append(details, e.chain.receipt(receipt))...)
 		s.actor(a, "status", "Registered")
-		s.log("chain", "UserRegistry.register(%s) — view key encrypted to the auditor (%d + %d bytes)", a.Name, len(mlKemCt), len(aesCt))
+		s.log("chain", "UserRegistry.register(%s) — view key encrypted to the auditor (%d + %d bytes), attested by the auditor", a.Name, len(mlKemCt), len(aesCt))
 	}
 	s.done("Sender and %d participants registered, view keys encrypted to the auditor", K)
 	return nil

@@ -52,7 +52,9 @@
 
 **Audit ciphertexts**: the pair a user publishes at registration so the auditor can recover their view key: an ML-KEM-768 capsule to the auditor's public key (`mlKemAuditCt`) and the AES-256-GCM encryption of the view key's seed under the key derived from it (`aesAuditCt`).
 
-**Registration**: a user's one-time publication of their spend key, view key and audit ciphertexts in the `UserRegistry`, from their own address; it cannot be repeated for that address. _Avoid_: sign-up, onboarding.
+**Attestation**: the auditor's EIP-712 signature over one registration (the registering address, the spend key, the view key and the audit ciphertexts), which it gives only once the audit ciphertexts open, under its key, to that view key. The retail `UserRegistry` takes no registration without one by its `auditorSigner`.
+
+**Registration**: a user's one-time publication of their spend key, view key and audit ciphertexts in the `UserRegistry`, from their own address, with the auditor's attestation of them; it cannot be repeated for that address. _Avoid_: sign-up, onboarding.
 
 **Wallet**: a user's own software, which holds their spend key, view key and notes, makes their proofs, and builds their transactions. Private data never leaves it; only proofs, commitments, nullifiers and ciphertexts do. _Avoid_: frontend, client, app.
 

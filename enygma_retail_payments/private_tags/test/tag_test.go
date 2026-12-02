@@ -1261,7 +1261,9 @@ var _ = os.ReadFile
 
 // ── UserRegistry integration tests (gaps 1 & 2) ──────────────────────────────
 
-// deployUserRegistry deploys a fresh UserRegistry and returns its address.
+// deployUserRegistry deploys a fresh UserRegistry owned by auth and returns
+// its address. auth's account is its auditor signer until a registration
+// (registerAudited) makes an auditor's signing address that.
 func deployUserRegistry(t *testing.T, client *ethclient.Client, auth *bind.TransactOpts) common.Address {
 	t.Helper()
 	data, err := os.ReadFile("../../contracts/user_registry/UserRegistry.json")
@@ -1279,7 +1281,7 @@ func deployUserRegistry(t *testing.T, client *ethclient.Client, auth *bind.Trans
 	if err != nil {
 		t.Fatalf("parse ABI: %v", err)
 	}
-	addr, tx, _, err := bind.DeployContract(auth, a, common.FromHex(artifact.Bytecode), client)
+	addr, tx, _, err := bind.DeployContract(auth, a, common.FromHex(artifact.Bytecode), client, auth.From)
 	if err != nil {
 		t.Fatalf("DeployContract UserRegistry: %v", err)
 	}
@@ -1302,7 +1304,6 @@ func TestUserRegistryIntegration(t *testing.T) {
 		t.Skip("hardhat node not running on localhost:8545 — skipping")
 	}
 
-	bg := context.Background()
 	client := mustDial(t)
 	defer client.Close()
 
@@ -1325,8 +1326,6 @@ func TestUserRegistryIntegration(t *testing.T) {
 	}
 
 	alicePkView := aliceDK.EncapsulationKey().Bytes() // 1184 bytes
-	bobPkView := bobDK.EncapsulationKey().Bytes()
-	_ = bobDK
 
 	alicePkSpend := big.NewInt(0xA11CE)
 	bobPkSpend := big.NewInt(0xB0B)
@@ -1334,25 +1333,16 @@ func TestUserRegistryIntegration(t *testing.T) {
 	// ── Register Alice and Bob ────────────────────────────────────────────────
 	t.Log("Step 2 — registering Alice and Bob")
 
-	registerDirect := func(auth *bind.TransactOpts, pkSpend *big.Int, pkView []byte, name string) {
+	register := func(auth *bind.TransactOpts, pkSpend *big.Int, view *mlkem.DecapsulationKey768, name string) {
 		t.Helper()
-		data, _ := os.ReadFile("../../contracts/user_registry/UserRegistry.json")
-		var artifact struct {
-			ABI json.RawMessage `json:"abi"`
-		}
-		json.Unmarshal(data, &artifact)
-		a, _ := abi.JSON(strings.NewReader(string(artifact.ABI)))
-		c := bind.NewBoundContract(userRegistryAddr, a, client, client, client)
-		tx, err := c.Transact(auth, "register", pkSpend, pkView, make([]byte, 1088), make([]byte, 92))
-		if err != nil {
+		if err := registerAudited(t, client, auth, userRegistryAddr, pkSpend, view); err != nil {
 			t.Fatalf("%s register: %v", name, err)
 		}
-		bind.WaitMined(bg, client, tx)
 		t.Logf("  %s registered (addr=%s)", name, auth.From.Hex())
 	}
 
-	registerDirect(aliceAuth, alicePkSpend, alicePkView, "Alice")
-	registerDirect(bobAuth, bobPkSpend, bobPkView, "Bob")
+	register(aliceAuth, alicePkSpend, aliceDK, "Alice")
+	register(bobAuth, bobPkSpend, bobDK, "Bob")
 
 	// ── Gap 1: GetUserCount ───────────────────────────────────────────────────
 	t.Log("Step 3 — GetUserCount (gap 1: totalUsers for bitmap)")

@@ -64,13 +64,13 @@ $$
 
 ## Registration
 
-Upon completion of the key generation stage, each user registers both public keys, together with their view secret key encrypted to the auditor (the audit ciphertexts). Therefore, each user publishes:
+Upon completion of the key generation stage, each user registers both public keys, together with their view secret key encrypted to the auditor (the audit ciphertexts) and the auditor's attestation of that registration. Therefore, each user publishes:
 
 $$
-(id, pk_i^{\text{view}}, pk_i^{\text{spend}}, ct_i^{\text{audit}})
+(id, pk_i^{\text{view}}, pk_i^{\text{spend}}, ct_i^{\text{audit}}, \sigma_i^{\text{audit}})
 $$
 
-where $ct_i^{\text{audit}}$ is an ML-KEM-768 capsule to the auditor's public key and the AES-256-GCM encryption, under the key derived from its shared secret, of the seed of $sk_i^{\text{view}}$, with the capsule as associated data.
+where $ct_i^{\text{audit}}$ is an ML-KEM-768 capsule to the auditor's public key and the AES-256-GCM encryption, under the key derived from its shared secret, of the seed of $sk_i^{\text{view}}$, with the capsule as associated data, and $\sigma_i^{\text{audit}}$ is the auditor's signature over the other four (see [Audit ciphertexts](#audit-ciphertexts)).
 
 The output of this stage once different users register is a public-key record layer of the following style:
 
@@ -87,13 +87,26 @@ The output of this stage once different users register is a public-key record la
 
 ### Audit ciphertexts
 
-Every registration carries audit ciphertexts: the [UserRegistry](contracts/user_registry/UserRegistry.sol) rejects one without them. They are self-asserted. The contract checks only their lengths (1088 bytes for the capsule, 92 for the AES ciphertext), not that they open, nor that they open to $sk_i^{\text{view}}$ for the registered $pk_i^{\text{view}}$. A user can register well-sized junk, or another view key's ciphertexts, and the auditor then cannot read their notes.
+The payment circuits have no auditor output, so a user's audit ciphertexts are the auditor's only way to read the notes paid to them. The [UserRegistry](contracts/user_registry/UserRegistry.sol) cannot open them: on its own it could check only their lengths (1088 bytes for the capsule, 92 for the AES ciphertext), and a user could register well-sized junk, or another view key's ciphertexts. So `register(pkSpend, pkView, mlKemAuditCt, aesAuditCt, attestation)` takes a registration only with the auditor's **attestation** of it, and reverts with `InvalidAttestation` without one.
 
-So the auditor checks each registration after it is made: [AuditRegistrations](src/core/user_registry/audit.go) opens every registration's audit ciphertexts with the auditor's secret key and reports, per user, whether they open and whether the recovered view key's encapsulation key equals the registered $pk_i^{\text{view}}$. The auditor cannot tell a user who opted out from one who encrypted to a different auditor: either way the ciphertexts do not open. Making the ciphertexts verifiable on chain (a proof or an attestation at registration) is not part of the deployed contract.
+- **What the auditor checks.** Before it signs, the auditor opens the audit ciphertexts with its secret key and checks that the seed in them is the seed of the $pk_i^{\text{view}}$ being registered ([AttestEscrow](src/core/auditor/auditor.go)). It signs nothing for ciphertexts that do not open, or that open to another view key.
+- **What it signs.** A 65-byte secp256k1 signature over the EIP-712 struct `EscrowAttestation(address user,uint256 pkSpend,bytes pkView,bytes mlKemAuditCt,bytes aesAuditCt)`, in the domain of name `Enygma UserRegistry`, version `1`, the chain id and the registry's address. `user` is the registering account, which the registry takes from `msg.sender`: another account cannot register with the signature, so copying a pending registration gains nothing. The domain makes it count on one registry on one chain. The registry refuses a signature whose `s` is in the upper half of the curve order.
+- **Whose signature counts.** The registry's `auditorSigner`, set at deployment (the config's `auditor.signer`) and replaced only by the registry's owner (`setAuditorSigner`). `attesterOf(user)` is the signer whose attestation the registry holds for a user, which stays when the signer is replaced.
+- **The spend key.** The auditor signs $pk_i^{\text{spend}}$ as given: it never sees $sk_i^{\text{spend}}$, so it cannot tell whose key it is. The registry checks it instead: it must be below the BN254 scalar field (`PkSpendOutOfField`), and one account alone may hold it (`PkSpendTaken`; `userOfPkSpend` names the holder). An account that registers someone else's $pk^{\text{spend}}$ first still takes it: the key's owner is then refused, and registers another.
+
+**What this rests on.** The registry checks a signature, not the ciphertexts. Whoever holds the auditor's signing key can have a registration accepted that the auditor cannot read, and so can the registry's owner, who chooses the signer. Registering needs the auditor to answer: with the auditor unreachable, nobody new registers. A payer who reads a payee's keys from the registry and finds `attesterOf(payee)` equal to `auditorSigner` pays a note the auditor can read, as long as the signer's holder made the check above. The attestation says nothing about two users who exchange keys outside the registry.
+
+**After registration.** The auditor can still check every registration: [AuditRegistrations](src/core/user_registry/audit.go) opens each one's audit ciphertexts with the auditor's secret key and reports, per user, whether they open, whether the recovered view key's encapsulation key equals the registered $pk_i^{\text{view}}$, and the registration's attester. A registration it cannot read was imported and never attested (attester zero), or attested by another signer (an earlier auditor's), or by its own, wrongly.
+
+**Moving from an earlier registry.** The owner can copy registrations from an earlier registry with `importUser`, under `register`'s checks of sizes and of $pk^{\text{spend}}$, until it calls `closeImport`, which cannot be undone. An imported registration has no attester. The auditor checks it as above and, if it reads it, signs it; anyone can then record the signature with `attest(user, attestation)`. An import the auditor cannot read stays unattested.
 
 ### Registration fee
 
 `register` requires `msg.value >= registrationFee` and keeps all of it. The fee defaults to 0. The contract's owner (its deployer) can set it at any time with `setRegistrationFee` and withdraw everything the contract holds with `withdrawFees`.
+
+### The registry's owner
+
+The UserRegistry's owner is the account that deployed it, and the contract has no call that changes it: `scripts/cmd/init` hands `EnygmaDvp`'s and the Verifier's roles to `owner.governance`, not the registry's ownership. Besides the fee, the owner sets the auditor's signer and, until `closeImport`, imports registrations.
 
 ---
 
