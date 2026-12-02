@@ -33,10 +33,18 @@ Both deployment scripts require the following settings outside local Hardhat.
 | `CEREMONY_PHASE1_SEAL_SHA256` | Release-approved SHA-256 of the Phase 1 seal record |
 | `CEREMONY_PHASE2_SEAL_SHA256` | Release-approved SHA-256 of the payments Phase 2 seal record |
 | `REVIEWED_VERIFIER_ARTIFACT` | Reviewed transfer verifier build from the approved `Enygma` VK |
+| `VERIFIER_CHANGE_DELAY` | Seconds a verifier replacement waits, digits only, from `86400` (one day) to `2592000` (30 days) |
 
 The scripts check a fresh R1CS export and the installed keys against the approved
 seals, then verify the reviewed transfer artifact before sending deployment
 transactions. The local Hardhat scripts continue to accept development keys.
+
+`VERIFIER_CHANGE_DELAY` sets `Enygma.verifierChangeDelay`, which is immutable.
+Both scripts read it as a whole number of seconds written in digits only, and
+refuse anything else (`30d`, `1e6`, `0x...`, a sign or a space) rather than
+read a number out of it. Outside local Hardhat they require it, from one day to
+30 days. On local Hardhat it defaults to `0`, which applies verifier
+replacements at once, and any value up to 30 days is accepted.
 
 ## Register or replace proof verifiers
 
@@ -61,8 +69,6 @@ build. An artifact reconstructed from the target address would make the comparis
 circular. For deployments outside local Hardhat, set `REVIEWED_VERIFIER_ARTIFACT`
 to the approved artifact before invoking either deployment script. Both scripts
 include the main verifier's expected `runtimeHash` in their receipts.
-Outside local Hardhat, `deploy_node.js` also requires `VERIFIER_CHANGE_DELAY`
-in seconds. An explicit `0` allows immediate verifier replacement.
 
 Before calling a setter, submit a separate owner transaction using
 `approveVerifierRuntime(kind, splitCount, runtimeHash)`. Use the Keccak-256

@@ -5,6 +5,7 @@ Reads compiled Hardhat artifacts, deploys both contracts, writes deploy_receipts
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -46,10 +47,33 @@ if not IS_LOCAL_TARGET and os.environ.get("I_UNDERSTAND_THIS_TARGETS_A_REMOTE_CH
 #   60  blocks ≈ 30-60 s
 EPOCH_INTERVAL = int(os.environ.get("EPOCH_INTERVAL", "30"))
 
-# Seconds a replacement of an already-set verifier waits before
-# executeVerifierChange can apply it (Enygma.verifierChangeDelay, at most 30
-# days). 0 applies replacements at once: local development only.
-VERIFIER_CHANGE_DELAY = int(os.environ.get("VERIFIER_CHANGE_DELAY", "0"))
+# Bounds on Enygma's verifierChangeDelay, in seconds: the contract's
+# MAX_VERIFIER_CHANGE_DELAY, and the least this script deploys outside local Hardhat.
+MIN_REMOTE_VERIFIER_CHANGE_DELAY = 24 * 60 * 60
+MAX_VERIFIER_CHANGE_DELAY = 30 * 24 * 60 * 60
+
+
+def verifier_change_delay(value, local_target):
+    """Seconds a replacement of an already-set verifier waits before
+    executeVerifierChange can apply it, from VERIFIER_CHANGE_DELAY: whole
+    seconds in digits only, from one day to 30 days outside local Hardhat; on
+    local Hardhat 0 (replace at once) is allowed, and the default. Exits on
+    any other value."""
+    if not value:
+        if local_target:
+            return 0
+        sys.exit("set VERIFIER_CHANGE_DELAY for deployments outside local Hardhat")
+    if not re.fullmatch(r"[0-9]+", value):
+        sys.exit(f"set VERIFIER_CHANGE_DELAY to a whole number of seconds, digits only (got {value!r})")
+    delay = int(value)
+    least = 0 if local_target else MIN_REMOTE_VERIFIER_CHANGE_DELAY
+    if delay < least or delay > MAX_VERIFIER_CHANGE_DELAY:
+        where = "" if local_target else " outside local Hardhat"
+        sys.exit(f"set VERIFIER_CHANGE_DELAY between {least} and {MAX_VERIFIER_CHANGE_DELAY} seconds{where} (got {value})")
+    return delay
+
+
+VERIFIER_CHANGE_DELAY = verifier_change_delay(os.environ.get("VERIFIER_CHANGE_DELAY"), IS_LOCAL_TARGET)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONTRACTS_DIR = os.path.join(ROOT, "..", "contracts", "enygma", "artifacts", "contracts")
