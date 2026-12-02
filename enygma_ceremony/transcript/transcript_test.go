@@ -489,7 +489,7 @@ func TestCheckPhase2Start(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer os.Remove(Path(dir, 2))
+		defer func() { _ = os.Remove(Path(dir, 2)) }()
 		if err := CheckPhase2Prefix(dir, wrongBranch.Info, genesis.Hash, DefaultMaxBytes); err == nil {
 			t.Fatal("verified a contribution through a different predecessor")
 		}
