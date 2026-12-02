@@ -260,23 +260,3 @@ func TestV2Vaults_DvpLegChecks(t *testing.T) {
 		}
 	})
 }
-
-func TestV2Erc721Vault_LegacyOwnershipReceiptShapes(t *testing.T) {
-	vault := deployBareVaults(t, erc721VaultArtifact)[0]
-	for _, c := range []struct {
-		name string
-		n    int
-		want string
-	}{
-		{"empty statement", 0, selInvalidStatmentSize},
-		{"short statement", 3, selInvalidStatmentSize},
-		{"a destination leg", layout.DvpDestinationLen, selInvalidStatmentSize},
-		{"legacy ownership", 5, selInvalidMerkleRoot},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := vault.revert("checkReceiptConditions", fakeReceipt(c.n, 1, 1)); got != c.want {
-				t.Errorf("checkReceiptConditions reverted %q, want %q", got, c.want)
-			}
-		})
-	}
-}

@@ -4,14 +4,14 @@ package tests
 //
 // A note locked in a pending swap or auction (lockCoin) must not be spendable
 // until it is unlocked. transfer, withdrawV2 and partialWithdraw check the lock
-// through _nullifyFromReceipt, but the legacy withdraw functions of the ERC20
-// and ERC721 vaults set their nullifiers directly and skipped it. (The ERC1155
-// vault's withdraw is retired: test 34.)
+// through _nullifyFromReceipt, but the ERC20 vault's legacy withdraw sets its
+// nullifiers directly and skipped it. (The ERC1155 vault's withdraw is
+// retired: test 34; the ERC721 vault's legacy withdraw too: test 37.)
 //
 // This deploys a vault against AcceptAllVerifier, so only the vault's own
 // checks apply, deposits a note, locks its nullifier, and checks that the
 // legacy withdraw refuses it with CantSpendLockedCoin, then succeeds once the
-// note is unlocked, for each of the two vaults. Runs on go-ethereum's
+// note is unlocked. Runs on go-ethereum's
 // simulated backend; needs `npx hardhat compile` and the circomlibjs Poseidon
 // artifacts (node scripts/regen_poseidon.js).
 
@@ -264,35 +264,5 @@ func TestV2VaultLegacyWithdraw_RefusesLockedNote_Erc20(t *testing.T) {
 	})
 	if got := e.call(tABI, token, "balanceOf", recipient).(*big.Int); got.Cmp(amount) != 0 {
 		t.Fatalf("recipient balance %s, want %s", got, amount)
-	}
-}
-
-func TestV2VaultLegacyWithdraw_RefusesLockedNote_Erc721(t *testing.T) {
-	e := newLockEnv(t)
-	tABI, tBin := loadArtifact(t, "erc721/contracts/RaylsERC721.sol/RaylsERC721.json")
-	token := e.deploy(tABI, tBin, "NFT", "NFT")
-	vABI, vault := e.newVault("core/contracts/vaults/Erc721CoinVault.sol/Erc721CoinVault.json", token)
-
-	nftId := big.NewInt(5)
-	e.mustSend(tABI, token, "mint", e.auth.From, nftId)
-	e.mustSend(tABI, token, "approve", vault, nftId)
-	e.mustSend(vABI, vault, "deposit", []*big.Int{nftId, big.NewInt(123), big.NewInt(456)})
-
-	recipient := common.HexToAddress("0x00000000000000000000000000000000000000b0")
-	uid := e.call(vABI, vault, "generateUniqueId", []*big.Int{nftId}).(*big.Int)
-	wABI, _ := loadLinkedArtifact(t, "core/contracts/PoseidonWrapper.sol/PoseidonWrapper.json",
-		map[string]common.Address{"PoseidonT3": {}, "PoseidonT5": {}})
-	opening := e.call(wABI, e.wrapper, "poseidon", [2]*big.Int{uid, new(big.Int).SetBytes(recipient.Bytes())}).(*big.Int)
-
-	nf := big.NewInt(777)
-	root := e.call(vABI, vault, "getRoot").(*big.Int)
-	// legacy ownership layout: [message 0, tree 0, root, nullifier, output0]
-	rcpt := legacyReceipt([]*big.Int{big.NewInt(0), big.NewInt(0), root, nf, opening}, 1, 1)
-
-	e.checkLockedThenUnlocked(vABI, vault, nf, func() string {
-		return e.send(vABI, vault, "withdraw", []*big.Int{nftId}, recipient, rcpt)
-	})
-	if got := e.call(tABI, token, "ownerOf", nftId).(common.Address); got != recipient {
-		t.Fatalf("NFT owner %s, want %s", got.Hex(), recipient.Hex())
 	}
 }
