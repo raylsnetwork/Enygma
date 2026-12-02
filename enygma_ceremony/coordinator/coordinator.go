@@ -626,7 +626,7 @@ func New(cfg Config) (_ *Server, err error) {
 		// head announced, before the round is out.
 		if earliest := cfg.CloseAt.Add(cfg.Turn + BeaconMargin); !beaconAt.After(earliest) {
 			return nil, fmt.Errorf("coordinator: drand round %d is out at %s, not after the close plus a turn plus %s (%s): "+
-				"the last turn could end as the beacon is known; announce a later round (ceremony beacon -close-at -turn)",
+				"the last turn could end as the beacon is known; announce a later round (rayls-ceremony beacon -close-at -turn)",
 				cfg.DrandRound, beaconAt.UTC().Format(time.RFC3339), BeaconMargin, earliest.UTC().Format(time.RFC3339))
 		}
 	}

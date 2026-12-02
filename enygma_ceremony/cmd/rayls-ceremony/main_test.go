@@ -57,7 +57,7 @@ func TestCommandsRunACeremony(t *testing.T) {
 		args := step()
 		code, stdout, stderr := runCommand(args...)
 		if code != 0 {
-			t.Fatalf("ceremony %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout, stderr)
+			t.Fatalf("rayls-ceremony %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout, stderr)
 		}
 		outputs[strings.Join(args, " ")] = stdout
 	}

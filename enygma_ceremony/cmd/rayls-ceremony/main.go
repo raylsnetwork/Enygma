@@ -1,4 +1,4 @@
-// Command ceremony runs Enygma's multi-party Groth16 setup (package
+// Command rayls-ceremony runs Enygma's multi-party Groth16 setup (package
 // enygma_ceremony/ceremony). Run with no arguments, a build made for a
 // ceremony (make ceremony-dist CEREMONY_URL=…) joins that ceremony's
 // coordinator and contributes: all a participant does. The coordinator runs
@@ -22,7 +22,7 @@ import (
 	"enygma_ceremony/internal/termsafe"
 )
 
-const usage = `usage: ceremony [<command> [flags]]
+const usage = `usage: rayls-ceremony [<command> [flags]]
 
 participant
   (no command)                            join the ceremony this program was built for, and contribute
@@ -46,7 +46,7 @@ anyone
 coordinator
   coordinate  -dir DIR [-listen ADDR | -acme-domain HOST] …
                                           run a phase from DIR/state-0 for anyone with its address
-                                          (ceremony coordinate -h)
+                                          (rayls-ceremony coordinate -h)
   phase1-new  -size N -out STATE          start Phase 1 for circuits of up to N constraints
   phase2-new  -ceremony NAME -srs SRS -srs-sha256 SHA256 -r1cs DIR [-circuits A,B] -out STATE
                                           start Phase 2 for DIR's circuits (keys.json, or -circuits),
@@ -78,7 +78,7 @@ coordinator
 // defaultURL is the coordinator this program joins when run with no
 // command, set when it is built for a ceremony:
 //
-//	go build -ldflags "-X main.defaultURL=https://ceremony.example.org" ./cmd/ceremony
+//	go build -ldflags "-X main.defaultURL=https://ceremony.example.org" ./cmd/rayls-ceremony
 var defaultURL string
 
 // defaultGitHubApp is the client ID of the ceremony's GitHub OAuth app, set
@@ -146,7 +146,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err := body(fs.Args(), stdout); err != nil {
-		printError(stderr, "ceremony "+args[0], err)
+		printError(stderr, "rayls-ceremony "+args[0], err)
 		if errors.Is(err, errUsage) {
 			fs.Usage()
 			return 2

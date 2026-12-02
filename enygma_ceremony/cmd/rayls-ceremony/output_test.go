@@ -79,7 +79,7 @@ func TestMainFiltersItsOutput(t *testing.T) {
 func TestErrorsAreOneLine(t *testing.T) {
 	// A directory's name is printed in the error that it holds no phase.
 	code, _, stderr := runCommand("verify", "-unsigned", "-dir", filepath.Join(t.TempDir(), "\r\n"+forgedOK))
-	if code != 1 || strings.Contains(stderr, "\x1b") || strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "ceremony verify: ") {
+	if code != 1 || strings.Contains(stderr, "\x1b") || strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "rayls-ceremony verify: ") {
 		t.Fatalf("exit %d, error printed as %q", code, stderr)
 	}
 }

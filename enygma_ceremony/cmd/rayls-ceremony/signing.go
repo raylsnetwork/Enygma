@@ -149,7 +149,7 @@ func readSigningKey(path string) (ed25519.PrivateKey, error) {
 	text, ok := strings.CutPrefix(strings.TrimSpace(string(data)), seedPrefix)
 	seed, err := hex.DecodeString(text)
 	if !ok || err != nil || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%s is not a signing key as ceremony signing-key writes one", path)
+		return nil, fmt.Errorf("%s is not a signing key as rayls-ceremony signing-key writes one", path)
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
@@ -158,7 +158,7 @@ func readSigningKey(path string) (ed25519.PrivateKey, error) {
 // returns its reader: nil when not given. The key must be the one the
 // program was built with, when it was built with one.
 func signingKeyFlag(fs *flag.FlagSet) func(w io.Writer) (ed25519.PrivateKey, error) {
-	path := fs.String("sign-key", "", "a file holding the key to sign each accepted contribution with (ceremony signing-key), whose public half is announced; "+
+	path := fs.String("sign-key", "", "a file holding the key to sign each accepted contribution with (rayls-ceremony signing-key), whose public half is announced; "+
 		"a phase is signed from its first contribution or not at all")
 	return func(w io.Writer) (ed25519.PrivateKey, error) {
 		built, err := builtKey()

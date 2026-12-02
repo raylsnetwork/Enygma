@@ -25,8 +25,8 @@ its notice or its status: those come from the party the announcement is there to
    OAuth app and set the `CEREMONY_GITHUB_APP` repository variable to its client ID before tagging:
    the release's programs then refuse a coordinator naming another app.
 2. **Make the signing key** in a private directory on the Unix coordinator host. From the
-   announced checkout, build the program with `go -C enygma_ceremony build -o /path/to/ceremony
-   ./cmd/ceremony`. In the private directory, run `/path/to/ceremony signing-key -out sign.key`. It
+   announced checkout, build the program with `go -C enygma_ceremony build -o /path/to/rayls-ceremony
+   ./cmd/rayls-ceremony`. In the private directory, run `/path/to/rayls-ceremony signing-key -out sign.key`. It
    prints the key's public half: set the `CEREMONY_SIGN_KEY` repository variable to it before
    tagging, and announce it. The release's programs then take no acceptance not signed with it, and
    `verify` checks every entry with it ([ADR 0009](../docs/adr/0009-each-acceptance-is-signed-with-an-announced-key.md)).
@@ -79,7 +79,7 @@ its notice or its status: those come from the party the announcement is there to
    sha256 it was built on) through their own channel at once.
 7. **Plan the rescue.** The coordinator draws turns among the least-served networks, so an
    outsider needs many networks to crowd anyone out; still, a lined-up contributor who cannot get a
-   turn contributes by hand, and the operator adds it with `ceremony append -sign-key <the key
+   turn contributes by hand, and the operator adds it with `rayls-ceremony append -sign-key <the key
    file>` while the coordinator is stopped (README, Phase 1).
 8. **The coordinator's host.** Linux (`coordinate` refuses Windows), a DNS name, ports 80 and 443,
    the disk for every state of the phase, the sample systemd unit with an account of its own.
@@ -87,7 +87,7 @@ its notice or its status: those come from the party the announcement is there to
    and with `-deny-file <path>`, a file
    that is there (empty will do): a network can then be denied with a reload, which re-reads only
    a file it was started with.
-9. **Timing.** Choose the close C and the turn length T. `ceremony beacon -close-at C -turn T` names
+9. **Timing.** Choose the close C and the turn length T. `rayls-ceremony beacon -close-at C -turn T` names
    the drand round R: the first out after the close, a turn, 5 minutes to check the last upload
    and 5 to announce the head. Give `coordinate`
    `-close-at C -turn T -drand R`, the same T: it checks R against its own `-turn`, and keeps C, R
@@ -124,7 +124,7 @@ its notice or its status: those come from the party the announcement is there to
   `publication-pending.json` to resume a phase. If recovery cannot establish timely publication for a scheduled
   phase, retain the directory for inspection and start a fresh phase with a new round.
 - A participant receiving an uncertain or missed-cutoff result should retain the digest shown.
-  An operator can check a recovered contribution with `ceremony verify -dir <phase dir> -entries
+  An operator can check a recovered contribution with `rayls-ceremony verify -dir <phase dir> -entries
   -head <head> -key <announced key> -drand <R> -mine <digest>`. Finding the bytes documents
   what survived. A missed publication cutoff still disqualifies the phase.
 - The release's notes can be edited after publishing, and hold nothing participants run or
@@ -148,7 +148,7 @@ with a new round. Choose a later round in advance when the checks below need mor
    close are yours). A phase stopped before C (an interrupt, a systemd stop) is not marked closed:
    started again, it carries on. If the stop is meant to end it, the program says to announce its
    head as for a close; then `systemctl disable` the unit too, so no reboot starts it again.
-2. Find every lined-up contributor in the chain: `ceremony verify -dir <phase dir> -entries -head
+2. Find every lined-up contributor in the chain: `rayls-ceremony verify -dir <phase dir> -entries -head
    <the head> -size <n> -key <the key> -drand <R> -mine <their receipts>` (a Phase 2: `-ceremony
    <protocol>`; for a phase announced as unsigned use `-unsigned` in place of `-key` and `-drand`). It checks the
    entries make a chain to the head, each state has its entry's sha256, and each receipt is a
@@ -165,10 +165,10 @@ with a new round. Choose a later round in advance when the checks below need mor
 
 ## Sealing
 
-1. Seal from the coordinator's own directory, checked whole with `ceremony verify -dir <phase dir>
+1. Seal from the coordinator's own directory, checked whole with `rayls-ceremony verify -dir <phase dir>
    -head <the head> -size <n> -key <the key> -drand <R> -mine <lined-up receipts>`; or, better, from
    a local copy fetched from the published one, which also shows the published copy is the same
-   chain: `ceremony verify -static <published copy> -dir <copy> -head <the head> -size <n> -key <the
+   chain: `rayls-ceremony verify -static <published copy> -dir <copy> -head <the head> -size <n> -key <the
    key> -drand <R> -mine <lined-up receipts>`
    (a Phase 2: `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>` for `-size`).
    Either replays every step (about 45 s each at 2^18). Use a stopped, healthy coordinator directory or an immutable checked copy before sealing. The coordinator's own directory holds its `closed` file, if it has one (a phase
@@ -182,7 +182,7 @@ with a new round. Choose a later round in advance when the checks below need mor
    `verify -drand R` also refuses a chain whose last contribution was accepted at or after R came
    out, as the seal does. A pin, a head or a receipt given with nothing in it (an unset shell
    variable) is refused, not taken as left out.
-2. Phase 1: `ceremony phase1-seal -transcript <the phase dir, or your copy> -head <the head> -include <lined-up receipts>
+2. Phase 1: `rayls-ceremony phase1-seal -transcript <the phase dir, or your copy> -head <the head> -include <lined-up receipts>
    -drand R -close-at C -key <the key> -out phase1.srs` (`-key`, the key announced, checks each
    signature as it seals. Supply the announced key when using a source build. Use `-unsigned`
    only for a phase independently announced as unsigned. A nested Phase 1 reseal inherits that
@@ -193,7 +193,7 @@ with a new round. Choose a later round in advance when the checks below need mor
    must be the announced one. A Phase 2 is only as sound as the SRS it starts from.
 4. Each Phase 2 starts from that SRS (`phase2-new … -srs phase1.srs -srs-sha256 <announced>`), is
    served with it (`coordinate -srs … -srs-sha256 … -r1cs …`) and closes as above. Seal with
-   `ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <announced digest>
+   `rayls-ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <announced digest>
    -r1cs <circuit directory> -transcript <phase directory> -head <announced head>
    -include <lined-up receipts> -key <announced key> -drand <R> -close-at <C> -keys <new directory>`. Its
    `ceremony-seal.json` must name the announced SRS's sha256, and no record may say
@@ -217,7 +217,7 @@ users look for them there, not on the coordinator's page.
 3. Reseal each protocol's Phase 2 with your own SRS and R1CS files, and `-include` the receipts you
    trust; compare every key's sha256, and
    `ceremony-seal.json`'s `srs_sha256`, with yours.
-4. `ceremony verify -static <copy> -dir <a new directory> -head <announced head> -key <announced
+4. `rayls-ceremony verify -static <copy> -dir <a new directory> -head <announced head> -key <announced
    key> -drand <announced round> -mine <receipts>` for the published receipt of every trusted
    contributor, with the phase named: `-size <n>` for
    Phase 1; for a Phase 2, `-ceremony <protocol> -srs <SRS> -srs-sha256 <announced> -r1cs <dir>`.
@@ -227,14 +227,14 @@ users look for them there, not on the coordinator's page.
    `-key`'s default). Contributors do the same
    for their own, adding `-accepted <the acceptance their program printed>`: if their contribution
    is missing, publish the evidence JSON (`-evidence FILE`) with the public announcement.
-   `ceremony check-evidence -key <the announced key> FILE` can prove equivocation from the two
+   `rayls-ceremony check-evidence -key <the announced key> FILE` can prove equivocation from the two
    signatures. For LEFT OUT it authenticates the signed statements and exits 1. A third party
    must replay the actual announced chain with the phase parameters, key, round, head and
    acceptance, including when the reported chain is empty. Check whether the contribution
    appears under another index.
 5. Check that each phase's head was announced, publicly and with a timestamp you can check (the
    announcement channel's: a signed tag or commit in a mirror you trust, a post's time), before its
-   beacon round came out (`ceremony beacon -when <the round>` says when it comes out). A head
+   beacon round came out (`rayls-ceremony beacon -when <the round>` says when it comes out). A head
    announced after its round binds nothing: the beacon was known as it was chosen. Publish what you
    found, either way.
 6. Look at each seal record's `sealed_by`, the commit of the program that sealed: it must be the

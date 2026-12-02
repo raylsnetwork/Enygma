@@ -45,7 +45,7 @@ type Entry struct {
 	// contribution each for: github:<user id> (signed in with GitHub), in
 	// an open phase open:<random>, a value of the registration's own, or
 	// hand:<the contribution's sha256, cut short> for one the organizers
-	// added by hand (ceremony append). It is published, so it is never the
+	// added by hand (rayls-ceremony append). It is published, so it is never the
 	// registration's session token, which stays the participant's secret
 	// (audit R-074).
 	Identity string    `json:"identity"`

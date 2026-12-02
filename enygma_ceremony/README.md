@@ -24,7 +24,7 @@ each program's sha256, which participants compare before running (below).
   (`-srs-sha256`), and the SRS says which Phase 1 it seals.
 
 The ceremony is always open: anyone with its address can contribute, with no invitation. A
-participant runs one program, `ceremony`, from a terminal: it waits for their turn, adds the
+participant runs one program, `rayls-ceremony`, from a terminal: it waits for their turn, adds the
 machine's randomness to the latest state, uploads the result, and prints a receipt. The coordinator
 checks every upload before anyone builds on it, and anyone can download the transcript and check
 every step. The same program runs the coordinator and every check.
@@ -63,8 +63,8 @@ nor from the coordinator.
    d="$(mktemp -d)" && git clone --quiet --no-checkout https://github.com/<owner>/<repo>.git "$d/src" \
        && git -C "$d/src" checkout --quiet --detach <the commit announced> \
        && [ "$(git -C "$d/src" rev-parse HEAD)" = <the commit announced> ] \
-       && go -C "$d/src/enygma_ceremony" build -o "$d/ceremony" ./cmd/ceremony \
-       && "$d/ceremony" join -url <the coordinator's address> -sign-key <the key announced> -github-app <the app's client ID, as announced>
+       && go -C "$d/src/enygma_ceremony" build -o "$d/rayls-ceremony" ./cmd/rayls-ceremony \
+       && "$d/rayls-ceremony" join -url <the coordinator's address> -sign-key <the key announced> -github-app <the app's client ID, as announced>
    ```
 
    (`-github-app` only for a ceremony that signs in with GitHub; for a Phase 2, add `-srs-sha256
@@ -110,7 +110,7 @@ nor from the coordinator.
    a copy of the phase published apart from the coordinator, or have someone you trust check it:
 
    ```bash
-   ceremony verify -static <the phase's published copy> -dir <a new directory> \
+   rayls-ceremony verify -static <the phase's published copy> -dir <a new directory> \
        -head <the announced head> -mine <your receipt> -size <the announced size> \
        -key <the announced key> -drand <the announced round> -accepted <the file holding your acceptance>
    ```
@@ -126,7 +126,7 @@ nor from the coordinator.
    you. A pair signed with the key is printed as evidence though an entry elsewhere in the chain
    is damaged, or a static copy's later entry malformed (`verify` still fails, naming it).
    Publish the evidence JSON from `-evidence FILE` with the independently announced head.
-   Anyone can check the signatures with `ceremony check-evidence -key <the announced key> FILE`.
+   Anyone can check the signatures with `rayls-ceremony check-evidence -key <the announced key> FILE`.
    Two conflicting signatures prove equivocation. A signed acceptance and a signed statement
    about the head establish what the coordinator signed. For LEFT OUT the detached check exits
    with status 1. To establish omission, replay the public transcript up to the announced head
@@ -154,7 +154,7 @@ done. One contribution kept secret is what the ceremony needs: yours counts if i
 The receipt is yours only if this program made it. If the coordinator says you have contributed
 already, the program checks that against the contributions it made itself in this run, and against
 the coordinator's transcript; for a contribution made in an earlier run, give the sha256 that run
-printed: `ceremony join -mine <sha256>`. It never prints the coordinator's word as your receipt.
+printed: `rayls-ceremony join -mine <sha256>`. It never prints the coordinator's word as your receipt.
 Nothing it prints from elsewhere can draw on your terminal either: a coordinator's messages, a
 server's or a proxy's errors, a certificate's names, the names in a state. It drops the control
 characters that start escape sequences, and keeps such text inside a line of its own, so it
@@ -169,8 +169,8 @@ the release to the deployed keys, the announcements, and what each check does an
 ### Quick start
 
 1. On the Unix coordinator host, make the signing key with the program built from the commit to release
-   (`go -C enygma_ceremony build -o /path/to/ceremony ./cmd/ceremony`):
-   `/path/to/ceremony signing-key -out /srv/ceremony/sign.key` writes the key outside the checkout,
+   (`go -C enygma_ceremony build -o /path/to/rayls-ceremony ./cmd/rayls-ceremony`):
+   `/path/to/rayls-ceremony signing-key -out /srv/ceremony/sign.key` writes the key outside the checkout,
    where step 4's coordinator reads it, and prints its public half. Set the repository variables
    `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>` (a
    ceremony's release is refused without it; a rehearsal's, tagged `ceremony-v1-rehearsal`, may
@@ -180,8 +180,8 @@ the release to the deployed keys, the announcements, and what each check does an
    release, make the phase's start, and choose its close and beacon round:
 
    ```bash
-   ./ceremony-linux-amd64 phase1-new -size 262144 -out p1/state-0
-   ./ceremony-linux-amd64 beacon -close-at 2026-12-08T15:00:00Z -turn 60m
+   ./rayls-ceremony-linux-amd64 phase1-new -size 262144 -out p1/state-0
+   ./rayls-ceremony-linux-amd64 beacon -close-at 2026-12-08T15:00:00Z -turn 60m
    ```
 
 3. Announce, before the coordinator takes anyone, somewhere the repository's admins cannot edit
@@ -193,11 +193,11 @@ the release to the deployed keys, the announcements, and what each check does an
    Phase 2 start's sha256. Name the independent reviewers who rebuilt the commit to the published
    hashes. Follow the announcement checklist in the [runbook](RUNBOOK.md#before-any-phase-opens).
 4. Start the coordinator. Ports below 1024 need the right to bind them: as an ordinary user, give
-   the program it once (`sudo setcap cap_net_bind_service=+ep ./ceremony-linux-amd64`), or run it
+   the program it once (`sudo setcap cap_net_bind_service=+ep ./rayls-ceremony-linux-amd64`), or run it
    as the systemd service below.
 
    ```bash
-   ./ceremony-linux-amd64 coordinate -dir p1 -acme-domain ceremony.example.org \
+   ./rayls-ceremony-linux-amd64 coordinate -dir p1 -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
        -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
    ```
@@ -244,7 +244,7 @@ repository's control to check.
    `make ceremony-dist`, in a job that can write nothing, and publishes, in another, only while the
    tag still names the commit built (a draft first, the tag checked before and after it is
    published):
-   - `ceremony-<os>-<arch>` for macOS, Linux and Windows on x86-64 and ARM64, which join that
+   - `rayls-ceremony-<os>-<arch>` for macOS, Linux and Windows on x86-64 and ARM64, which join that
      coordinator when run with no arguments;
    - `SHA256SUMS`, and `BUILD`, the exact build command;
    - `COMMANDS.txt`, each system's commands (download and check, then run; and from source, with
@@ -415,7 +415,7 @@ in:
 
 ### 3. Phase 1, once for every protocol
 
-1. Start Phase 1: `ceremony phase1-new -size 262144 -out p1/state-0`. The domain must be a power
+1. Start Phase 1: `rayls-ceremony phase1-new -size 262144 -out p1/state-0`. The domain must be a power
    of two from 2 to 2^28 (the largest BN254's FFT supports), and at least the largest circuit's
    constraint count. Each `export_r1cs` prints the counts. A domain past 2^18 also needs
    participants to raise `join -max-state`. The largest circuits:
@@ -432,7 +432,7 @@ in:
    that comes out after the close and after the last turn can end, its upload checked, so nobody
    can know it while contributing, or while the last contribution can still be refused. The last
    turn handed out before the close may run `-turn` past it, and its check takes about a minute,
-   so `ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round out after
+   so `rayls-ceremony beacon -close-at 2026-12-08T15:00:00Z -turn 60m` names the first round out after
    the close, a turn and 10 minutes more: 5 to check the last upload, and 5 to announce the head
    (audit L12). `coordinate -close-at` takes its `-drand` (a rehearsal with no round:
    `-rehearsal`), and a close in whole seconds, as the closed marker and the SRS record it. A
@@ -470,7 +470,7 @@ in:
 3. Serve it, signing each contribution it accepts with the ceremony's key:
 
    ```bash
-   ceremony coordinate -dir p1 -auth open -acme-domain ceremony.example.org \
+   rayls-ceremony coordinate -dir p1 -auth open -acme-domain ceremony.example.org \
        -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 \
        -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key \
        -notice "Phase 1 closes 8 Dec 15:00 UTC; the beacon is drand quicknet round <R>."
@@ -478,7 +478,7 @@ in:
 
    - **Signed acceptances** ([ADR 0009](../docs/adr/0009-each-acceptance-is-signed-with-an-announced-key.md)):
      make the key once in a private directory on the Unix coordinator host before the release,
-     with `ceremony signing-key -out sign.key`. It writes
+     with `rayls-ceremony signing-key -out sign.key`. It writes
      the key to a new file only its owner can read and prints its public half: set that as the
      repository variable `CEREMONY_SIGN_KEY` before tagging, and announce it. The coordinator
      signs each entry it writes, with the phase (as every state of it names it) and its drand round
@@ -574,7 +574,7 @@ in:
      nothing if it has yet to reach publication. A publication already in progress can hold up the
      report. A missed publication cutoff disqualifies the phase, and the close report instructs
      the operator to run it again. First find
-     every contributor you lined up for the phase in this chain: `ceremony verify
+     every contributor you lined up for the phase in this chain: `rayls-ceremony verify
      -dir <dir> -entries -head <head> -size <n> -key <the key> -drand <R> -mine <their published
      receipts>` (a Phase 2:
      `-ceremony <protocol>` for `-size`) checks the entries make a chain to the head and each state
@@ -583,9 +583,9 @@ in:
      45 s a contribution at 2^18, comes before the seal. If one is missing, announce nothing and
      seal nothing: the queue is open to anyone, and a chain without
      them is one nobody you trust contributed to. Rerun the phase, or stop the coordinator, have a
-     lined-up contributor contribute by hand on the latest state (`ceremony contribute -in <latest>
+     lined-up contributor contribute by hand on the latest state (`rayls-ceremony contribute -in <latest>
      -out <next> -prev <its sha256>`, `<next>` outside the phase's directory), and add it with
-     `ceremony append -dir <dir> -in <next> -name <their name> -sign-key <the key file>`, which
+     `rayls-ceremony append -dir <dir> -in <next> -name <their name> -sign-key <the key file>`, which
      checks it on top of the
      latest, writes it and its entry as an upload would be (`hand:<its sha256, cut short>` for
      identity), and prints the new head. It is the organizers' own step: it does not hold to
@@ -629,7 +629,8 @@ in:
    User=ceremony
    Group=ceremony
    WorkingDirectory=/srv/ceremony
-   ExecStart=/srv/ceremony/ceremony coordinate -dir p1 -acme-domain ceremony.example.org -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
+   # The release's rayls-ceremony-linux-<arch>, installed as /srv/ceremony/rayls-ceremony.
+   ExecStart=/srv/ceremony/rayls-ceremony coordinate -dir p1 -acme-domain ceremony.example.org -release-url https://github.com/<owner>/<repo>/releases/tag/ceremony-v1 -close-at 2026-12-08T15:00:00Z -drand <R> -sign-key /srv/ceremony/sign.key
    AmbientCapabilities=CAP_NET_BIND_SERVICE
    Restart=on-failure
    # With -deny-file, `systemctl reload` re-reads it.
@@ -646,7 +647,7 @@ in:
 4. Seal it, with the head announced at the close:
 
    ```bash
-   ceremony phase1-seal -transcript p1 -head <head> -include <lined-up receipts> \
+   rayls-ceremony phase1-seal -transcript p1 -head <head> -include <lined-up receipts> \
        -key <the announced public key> -drand <R> -close-at 2026-12-08T15:00:00Z -out phase1.srs
    ```
 
@@ -687,13 +688,13 @@ in:
    - The circuits are exactly those `keys.json` names: every `.r1cs` file in the directory must be
      one of them. Without a `keys.json`, name them with `-circuits A,B,…`. Every command that takes
      `-r1cs` prints each circuit with its sha256.
-2. Start the phase from the SRS announced: `ceremony phase2-new -ceremony <protocol> -srs
+2. Start the phase from the SRS announced: `rayls-ceremony phase2-new -ceremony <protocol> -srs
    phase1.srs -srs-sha256 <its announced sha256> -r1cs <r1cs dir> -out p2/state-0`. It refuses
    any other file, and an SRS sealed with `-unverified-beacon` unless `-rehearsal` says otherwise.
    It prints what the SRS was sealed from, and the start's sha256: announce it, with the SRS's and
    each circuit's.
 3. Serve it, with a new close time and beacon round, and the SRS and circuits so its start is
-   checked: `ceremony coordinate -dir p2 -srs phase1.srs -srs-sha256 <its announced sha256> -r1cs
+   checked: `rayls-ceremony coordinate -dir p2 -srs phase1.srs -srs-sha256 <its announced sha256> -r1cs
    <r1cs dir> -close-at <C> -drand <R> -sign-key /srv/ceremony/sign.key …`, same address, same
    page, the same key. The page shows the SRS's sha256 and what it was sealed
    from, and `join` prints the SRS's sha256 with each Phase 2 receipt, for participants to compare
@@ -701,7 +702,7 @@ in:
 4. Seal it, with the head announced at the close:
 
    ```bash
-   ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <its announced sha256> \
+   rayls-ceremony phase2-seal -ceremony <protocol> -srs phase1.srs -srs-sha256 <its announced sha256> \
        -r1cs <r1cs dir> -transcript p2 -head <head> -include <lined-up receipts> \
        -key <the announced public key> -drand <R> -close-at <the close> -keys <a new keys dir>
    ```
@@ -743,26 +744,26 @@ export leaves them out. Take their keys from retail's Phase 2, as `make dvp-keyg
 today.
 
 Other commands:
-- `ceremony info <state>` says what a state file holds.
-- `ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
+- `rayls-ceremony info <state>` says what a state file holds.
+- `rayls-ceremony check -prev A -next B` checks one step: that B is a valid contribution on top of A.
   It does not check A, or how A was reached; `verify` checks a phase from its start.
-- `ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a Phase 2's announced SRS>]`
+- `rayls-ceremony contribute -in A -out B [-prev <A's sha256>] [-srs-sha256 <a Phase 2's announced SRS>]`
   checks a private copy of A before contributing. The final name B is published in one
   operation and must be unused. Allow two state-sized files for the private input and
   contribution, plus one beside B when publication requires a copy. When the output volume cannot enforce private permissions, the private
   files reside in the user's temporary directory. Use an output directory whose writers
   you trust. After an interruption, keep `in` and `out` in the work directory until you have
-  checked the recovered file with `ceremony check -prev A -next <work/out>` using the pinned
+  checked the recovered file with `rayls-ceremony check -prev A -next <work/out>` using the pinned
   original A. Compare its sha256 with the receipt when available, and verify the handed-over
   file has that sha256 before deleting the work directory.
-- `ceremony append -dir <dir> -in <state> -name <name> -sign-key <the key file>` adds a
+- `rayls-ceremony append -dir <dir> -in <state> -name <name> -sign-key <the key file>` adds a
   contribution made by hand on a phase's latest state, while no coordinator serves the directory,
   signed with the round of the phase's contributions, or of its closed marker.
 
 ### Checking a ceremony
 
 Anyone can check a ceremony without trusting the coordinator:
-- **Every step:** `ceremony verify -static <published copy> -dir <dir> -head <announced head> -key <announced key> -drand <round>`
+- **Every step:** `rayls-ceremony verify -static <published copy> -dir <dir> -head <announced head> -key <announced key> -drand <round>`
   downloads a phase's transcript and checks it from end to end, each step as it arrives, stopping
   at the first that fails. `-static` reads a copy of the phase's directory published apart from
   the coordinator, as it stands (`state-<i>` and `state-<i>.json`, from a release's downloads or
@@ -819,7 +820,7 @@ Anyone can check a ceremony without trusting the coordinator:
   terminal changes nothing in it, and an error line, cut to 1,000 characters, holds none of it),
   and `-evidence FILE` writes it to a new file too: the verdict, the key, the phase, the round,
   the signed records, and for LEFT OUT the head, the length of the chain checked and the
-  coordinator's signed entry for the claimed head, when available. `ceremony check-evidence
+  coordinator's signed entry for the claimed head, when available. `rayls-ceremony check-evidence
   -key KEY FILE` authenticates the signed statements. It can prove equivocation with the key
   alone. Every LEFT OUT verdict requires independent verification of the transcript at the
   announced head, including a chain reported empty. A host that
@@ -874,7 +875,7 @@ Anyone can check a ceremony without trusting the coordinator:
    circuit export.
 
    ```bash
-   ceremony verify-keys -ceremony "$PROTOCOL" -srs "$SRS" \
+   rayls-ceremony verify-keys -ceremony "$PROTOCOL" -srs "$SRS" \
        -r1cs "$R1CS_DIR" -keys "$INSTALLED_KEY_ROOT" \
        -phase1-seal-sha256 "$APPROVED_PHASE1_SEAL_SHA256" \
        -phase2-seal-sha256 "$APPROVED_PHASE2_SEAL_SHA256"
@@ -1031,7 +1032,7 @@ On an Apple-silicon laptop:
 | `participant/` | A participant's side: joining, waiting, contributing in memory, uploading, heartbeats, riding out restarts. |
 | `transcript/` | A phase's transcript: its directory layout, fetching it, checking it end to end, and the coordinator's signatures on its entries. |
 | `drand/` | Fetching a drand quicknet round and checking its signature. |
-| `cmd/ceremony/` | The program. |
+| `cmd/rayls-ceremony/` | The program. |
 | `internal/testcircuits/` | Two small circuits (one with an in-circuit commitment) the tests run whole ceremonies for. |
 | `internal/fuzzedit/` | Edit scripts, for fuzz targets that edit a contribution made in the fuzzing process. |
 | `internal/termsafe/` | What keeps text from elsewhere from acting on a terminal: one line of plain text for a value, and a filter on everything the program prints. |

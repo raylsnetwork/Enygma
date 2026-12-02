@@ -118,7 +118,7 @@ jobs:
         run: |
           $tests = @("TestWindowsSealPublication", "TestContributeWithNoLinks")
           $pattern = "^(" + ($tests -join "|") + ")$"
-          $events = go -C enygma_ceremony test -json -count=1 -run $pattern ./cmd/ceremony
+          $events = go -C enygma_ceremony test -json -count=1 -run $pattern ./cmd/rayls-ceremony
           $status = $LASTEXITCODE
           $events | ForEach-Object { Write-Host $_ }
           if ($status -ne 0) { exit $status }

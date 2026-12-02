@@ -1,7 +1,12 @@
 # make ceremony-dist
 /dist/
 
-# go build's binaries, built here or in the command's directory (not
-# /ceremony: that is the ceremony package, and go build will not write there)
+# go build's binaries, built here (go build ./cmd/rayls-ceremony) or in the
+# command's directory
+/rayls-ceremony
+/rayls-ceremony.exe
+/cmd/rayls-ceremony/rayls-ceremony
+/cmd/rayls-ceremony/rayls-ceremony.exe
+# and built in the command's directory before it was renamed from cmd/ceremony
 /cmd/ceremony/ceremony
 /cmd/ceremony/ceremony.exe

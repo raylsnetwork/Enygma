@@ -272,7 +272,7 @@ function renderHow(s) {
   const phase = s.phase === "phase 2"
     ? `-ceremony <the protocol announced> -srs <the SRS> -srs-sha256 <its sha256, as announced> -r1cs <the circuits' directory>`
     : `-size <the size announced>`;
-  text("verify", `ceremony verify -static <this phase's published copy> -dir <a new directory> ` +
+  text("verify", `rayls-ceremony verify -static <this phase's published copy> -dir <a new directory> ` +
     `-head <the head announced at the close> ${phase} -mine <your receipt> ` +
     `-key <the key announced> -drand <the round announced> -accepted <the file holding your acceptance>`);
 }
