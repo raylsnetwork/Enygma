@@ -101,14 +101,14 @@ func TestSignedAcceptance(t *testing.T) {
 			t.Errorf("%s: %v, confirmed %v\n%s", c.what, err, res.Confirmed, out.String())
 		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
 			t.Errorf("%s: %v, want an error saying %q\n%s", c.what, err, c.want, out.String())
-		case c.want == "" && (c.made == nil) != strings.Contains(out.String(), "compare it with the announcement yourself"):
+		case c.want == "" && (c.made == nil) != strings.Contains(out.String(), "compare the phase in the signed receipt with the announcement"):
 			t.Errorf("%s: said the phase was not checked %v, this run having made no contribution %v\n%s", c.what,
-				strings.Contains(out.String(), "compare it with the announcement yourself"), c.made == nil, out.String())
+				strings.Contains(out.String(), "compare the phase in the signed receipt with the announcement"), c.made == nil, out.String())
 		case c.want == "" && c.made == nil && !strings.Contains(out.String(), "cannot check the earlier participant name or identity"):
 			t.Errorf("%s: no limitation on the earlier open attribution\n%s", c.what, out.String())
 		case c.want == "different participant or identity" && !strings.Contains(out.String(), lineOf(t, transcript.Acceptance{Phase: phase, Entry: *c.entry})):
 			t.Errorf("%s: missing the conflicting signed record\n%s", c.what, out.String())
-		case c.want != "" && strings.Contains(out.String(), "Keep this line"):
+		case c.want != "" && strings.Contains(out.String(), "Save this signed acceptance"):
 			t.Errorf("%s: printed an acceptance to keep\n%s", c.what, out.String())
 		case strings.Contains(c.want, "the key announced,") || strings.Contains(c.want, "signs nothing"):
 			if registered.Load() {
@@ -198,8 +198,9 @@ func TestPublicAcceptanceMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	phase := transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8})
 	start, hash := [32]byte{}, [32]byte{1}
+	info := ceremony.Info{Kind: ceremony.KindPhase1, N: 8, Index: 1, Hash: hash}
+	phase := transcript.Phase(info)
 	e := transcript.Sign(key, phase, transcript.Entry{
 		Index: 1, Participant: "alice", Identity: "open:a", Prev: hex.EncodeToString(start[:]),
 		SHA256: hex.EncodeToString(hash[:]), At: time.Unix(1, 0).UTC(), Round: 7,
@@ -209,24 +210,41 @@ func TestPublicAcceptanceMatches(t *testing.T) {
 	changed = transcript.Sign(key, phase, changed)
 	unsigned := e
 	unsigned.Sig = ""
+	receipt := lineOf(t, transcript.Acceptance{Phase: phase, Entry: e})
 	for _, tc := range []struct {
 		name    string
-		public  transcript.Entry
+		public  *transcript.Entry
 		wantErr string
 	}{
-		{"same record", e, ""},
-		{"different signed timestamp", changed, "differs from its acceptance"},
-		{"missing public signature", unsigned, "invalid signature"},
+		{"same record", &e, ""},
+		{"different signed timestamp", &changed, "differs from its acceptance"},
+		{"missing public signature", &unsigned, "invalid signature"},
+		{"transcript unavailable", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var out syncBuffer
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_ = json.NewEncoder(w).Encode(transcript.Transcript{Start: e.Prev, Contributions: []transcript.Entry{tc.public}})
+				if !strings.Contains(out.String(), "\n"+receipt+"\n") {
+					t.Error("signed receipt was not printed before reading the transcript")
+				}
+				if tc.public == nil {
+					closeConnection(t, w)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(transcript.Transcript{Start: e.Prev, Contributions: []transcript.Entry{*tc.public}})
 			}))
 			defer srv.Close()
-			c := &Client{URL: srv.URL, HTTP: srv.Client(), SignKey: pub}
-			err := c.confirm(t.Context(), e.Index, hash, &start, coordinator.Reply{Phase: phase, Entry: &e})
+			c := &Client{URL: srv.URL, HTTP: srv.Client(), SignKey: pub, Out: &out}
+			r, err := c.accepted(t.Context(), coordinator.Reply{Phase: phase, Entry: &e},
+				e.Index, hash, &start, info, phase, attribution{name: e.Participant, id: e.Identity}, false)
 			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("confirm: %v, want %q", err, tc.wantErr)
+			}
+			if r.Confirmed != (tc.public != nil && tc.wantErr == "") {
+				t.Errorf("unexpected confirmation status %v", r.Confirmed)
+			}
+			if strings.Count(out.String(), "The coordinator accepted your contribution") != 1 {
+				t.Errorf("want one acceptance message, got\n%s", out.String())
 			}
 		})
 	}

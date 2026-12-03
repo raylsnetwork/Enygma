@@ -135,8 +135,7 @@ func askName(in *bufio.Reader, w io.Writer) func() string {
 	}
 }
 
-// joinAndReport runs c until it has contributed, and tells the participant
-// what to publish.
+// joinAndReport runs c and prints the check against the announced transcript.
 func joinAndReport(c *participant.Client, w io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -144,30 +143,20 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 	c.Contribute = contributeInChild(ctx) // the randomness never lives in this process
 	// The child is started only from the file read here (programFile): one
 	// this program cannot read stops it now, not at its turn.
-	if _, err := selfHash(); err != nil {
+	hash, err := selfHash()
+	if err != nil {
 		return fmt.Errorf("this program cannot read its own file, which it contributes from and checks: %w", err)
 	}
-	fmt.Fprint(w, selfDescription())
-	fmt.Fprintf(w, "Joining the Enygma setup ceremony at %s.\nLeave this running until it says you are done; it waits for your turn by itself.\n", c.URL)
+	commit := coordinator.Version()
+	if commit == "" {
+		commit = "unknown (build in a Git checkout with go build or go run -buildvcs=true)"
+	}
+	fmt.Fprintf(w, "Enygma setup ceremony\n  Coordinator %s\n  Commit %s\n  Client SHA-256 %x\n\n"+
+		"Compare the commit and client hash with the announcement.\n\n", c.URL, commit, hash)
 	r, err := c.Run(ctx)
 	if err != nil {
 		return err
 	}
-	if r.Already {
-		fmt.Fprintf(w, "The coordinator reports contribution %d with the sha256 you supplied, %x\n", r.Index, r.SHA256)
-		fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind, c.SignKey))
-		return nil
-	}
-	fmt.Fprintf(w, "\nThe coordinator accepted your contribution as number %d.\n", r.Index)
-	switch r.Of.Kind {
-	case ceremony.KindPhase1:
-		fmt.Fprintf(w, "  to Phase 1 for circuits of up to %d constraints\n", r.Of.N)
-	case ceremony.KindPhase2:
-		// Whose keys depends on the SRS it builds on (audit H1).
-		fmt.Fprintf(w, "  to %s's Phase 2 on the SRS of sha256 %x: check it is the one announced\n", r.Of.Ceremony, r.Of.SRS)
-	}
-	fmt.Fprintf(w, "  on top of sha256 %x\n", r.Prev)
-	fmt.Fprintf(w, "  your contribution sha256 %x  <- publish this yourself, where the coordinator has no say\n", r.SHA256)
 	fmt.Fprint(w, checkAdvice(r.SHA256, r.Of.Kind, c.SignKey))
 	return nil
 }
@@ -178,26 +167,32 @@ func joinAndReport(c *participant.Client, w io.Writer) error {
 // can say to one participant alone, and so does any check that asks the
 // coordinator.
 func checkAdvice(mine [32]byte, kind ceremony.Kind, key ed25519.PublicKey) string {
-	phase2 := " -ceremony <the announced name> -srs <the SRS> -srs-sha256 <its announced sha256> -r1cs <the circuits>"
-	also, note := "", ""
+	const continuation = " \\\n    "
+	phase2 := []string{
+		"-ceremony 'ANNOUNCED_CEREMONY' -srs 'SRS_FILE'",
+		"-srs-sha256 'SRS_SHA256' -r1cs 'CIRCUITS_DIR'",
+	}
+	lines := []string{"rayls-ceremony verify -static 'ARCHIVE_URL' -dir 'NEW_DIR'", "-head 'ANNOUNCED_HEAD'"}
+	note := ""
 	switch kind {
 	case ceremony.KindPhase2:
-		also = phase2
+		lines = append(lines, phase2...)
 	case ceremony.KindPhase1:
-		also = " -size <the announced size>"
+		lines = append(lines, "-size 'ANNOUNCED_SIZE'")
 	default:
-		note = "  (for a Phase 2, with" + phase2 + ")\n"
+		note = "  For Phase 1, add -size 'ANNOUNCED_SIZE'. For Phase 2, add these flags.\n    " +
+			strings.Join(phase2, continuation) + "\n"
 	}
-	signature := " -key <the announced public key> -drand <the announced round>"
 	if key != nil {
-		signature = fmt.Sprintf(" -key %x -drand <the round announced for the phase> -accepted <a file holding the signed acceptance above>", []byte(key))
+		lines = append(lines, fmt.Sprintf("-key %x", []byte(key)), "-drand 'ANNOUNCED_ROUND' -accepted 'ACCEPTANCE_FILE'")
 	} else {
+		lines = append(lines, "-key 'ANNOUNCED_KEY' -drand 'ANNOUNCED_ROUND'")
 		note += "  If the announcement explicitly calls the phase unsigned, replace -key and -drand with -unsigned.\n"
 	}
-	return "That is the coordinator's word, which it could give you alone. Your contribution counts only if it is in the\n" +
-		"chain that ends at the head announced at the close. Then check that, from a copy of the phase the coordinator\n" +
-		"does not serve to you alone:\n" +
-		fmt.Sprintf("  rayls-ceremony verify -static <the phase's published copy> -dir <a new directory> -head <the announced head>%s%s -mine %x\n", also, signature, mine) + note
+	lines = append(lines, fmt.Sprintf("-mine %x", mine))
+	return "\nAfter the close\n" +
+		"  Verify your receipt against the announced final head and an independent transcript archive.\n\n" +
+		"  " + strings.Join(lines, continuation) + "\n" + note
 }
 
 // isTerminal reports whether f is a terminal, as when the program was started
@@ -823,23 +818,6 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 		fmt.Fprintf(w, "checks the enygma Phase 2 from the pinned start of sha256 %x before contributing\n", pinnedPhase2Start)
 		return nil
 	}
-}
-
-// selfDescription says which program is about to draw the participant's
-// randomness: the commit it was built from, and its own sha256, to compare
-// with the ceremony's announcement (its commit, and each binary's sha256).
-// Go stamps the commit into a go build of a clone, never a go run (audit
-// I18): one built so says how to build it to compare.
-func selfDescription() string {
-	v := coordinator.Version()
-	if v == "" {
-		v = "unknown (no commit stamped: go run, -buildvcs=false, or outside a git clone; build it with go build in a clone of the commit announced, as the release's COMMANDS.txt says, to compare it)"
-	}
-	s := "This program: commit " + v
-	if h, err := selfHash(); err == nil { // the file a contribution's child is started from, checked against it then
-		s += fmt.Sprintf(", sha256 %x", h)
-	}
-	return s + ". Compare them with the ceremony's announcement.\n"
 }
 
 // coordinate runs a phase as a service until interrupted. On the first

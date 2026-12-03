@@ -6,6 +6,8 @@ At Rayls, we have created a new suite of privacy protocols, which we call Enygma
 * [Enygma Delivery-vs-Payment (DvP)](./enygma_dvp) (UTXO-based)
 * [Enygma Delivery-vs-Payment (DvP) Auctions](./enygma_dvp_auctions) (UTXO-based)
 
+**Participate in the setup ceremony.** Anyone can contribute to the Groth16 keys for retail and institutional payments from a terminal with Git and Go. [Three commands to join, then verify your receipt and remove the clone](./enygma_ceremony/README.md#join-from-source).
+
 There is also an [interactive demo](./enygma_demo) — one self-contained HTML file, no build step.
 You generate a keypair, choose which of the four protocols to run it through, and watch the
 cryptography happen: real commitments, real AEAD payloads, real trial decryption. Institutional
@@ -28,10 +30,6 @@ and manual run steps.
 | [`enygma_dvp`](./enygma_dvp) | UTXO-based | contracts, gnark proof server, relayer, deploy/init scripts, demo |
 | [`enygma_dvp_auctions`](./enygma_dvp_auctions) | UTXO-based | contracts, gnark proof server, deploy/init scripts |
 | [`enygma_demo`](./enygma_demo) | — | single-file interactive HTML demo (no build step) |
-
-[`enygma_ceremony`](./enygma_ceremony) runs the multi-party trusted setup that makes a variant's
-production Groth16 keys, in place of a keygen target's single-party setup: anyone contributes by
-downloading one program from the ceremony's page and running it.
 
 ### Relayer deployment
 
