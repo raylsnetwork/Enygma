@@ -2,29 +2,30 @@
 
 ## Join from source
 
-On macOS or Linux, with Git and Go installed, paste the three lines from the independent ceremony
-announcement. This quickstart uses `main`, which the organizers keep at the reviewed commit for the
-contribution window.
+You need Git and Go 1.26 or later on macOS or Linux. Open a terminal in the directory where
+you want to create the `Enygma` checkout and run these commands.
 
 ```sh
 git clone --depth 1 https://github.com/raylsnetwork/Enygma &&
 cd Enygma &&
-./join-ceremony
+./join-ceremony https://enygma-ceremony.rayls.com/
 ```
 
-A shallow clone downloads the current files and one commit of history. `join-ceremony` builds the
-participant locally using the public HTTPS address and signing key checked into the reviewed source.
-With open registration, type a name or press Return to stay anonymous. If the ceremony uses
-GitHub sign-in, the launcher uses the announced app and the client prompts you to approve a device
-code. The client waits for your turn and tells you when the coordinator accepts your contribution.
+The launcher builds the client on your computer and uses the public signing key checked into the
+reviewed source for this URL. Compare the commit it prints with the independent ceremony
+announcement. During the contribution window, `main` points to that commit.
 
-To build from the exact commit in the announcement, use the verified release source commands.
-[Contributing](#contributing)
+With open registration, enter a display name or press Return to stay anonymous. If asked to sign in
+with GitHub, follow the device-code prompt in the terminal. Keep the terminal open while the client
+waits for your turn and until it says the coordinator accepted your contribution.
 
 **Keep your receipt outside the clone.** Save the line marked `your contribution sha256` and save the
 single line of signed acceptance JSON in a separate file, such as `$HOME/enygma-acceptance.json`.
 Publish your receipt through your own channel. After the ceremony closes, [verify your contribution
 and optionally delete the clone](#verify-your-contribution-and-remove-the-clone).
+
+Windows release binaries and instructions for building a specific commit are in the
+[contribution guide](#contributing).
 
 ## How the setup works
 

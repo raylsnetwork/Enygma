@@ -70,6 +70,7 @@ ol.how { padding-left: 22px; margin: 12px 0 0; }
 ol.how li { margin: 10px 0; }
 pre { margin: 8px 0 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
   font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+.join-command { white-space: pre; overflow-x: auto; }
 details { margin-top: 18px; }
 summary { cursor: pointer; color: var(--muted); font-weight: 600; font-size: 15px; padding: 4px 0; }
 summary:hover { color: var(--fg); }
@@ -122,6 +123,35 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
     no one ever holds the secret that could forge a proof. You contribute from your own computer, with a program
     you get from GitHub, not from this server.</p>
 
+  <h2>Contribute</h2>
+  <div class="card">
+    <p class="status-line" id="open-what">Loading…</p>
+    <div id="source-quickstart" hidden>
+      <p>On macOS or Linux, install Git and Go 1.26 or later. Copy these commands from the
+        <a href="https://github.com/raylsnetwork/Enygma#join-the-setup-ceremony">GitHub quickstart</a>
+        into a terminal.</p>
+      <pre class="join-command"><code id="join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma &amp;&amp;
+cd Enygma &amp;&amp;
+./join-ceremony https://enygma-ceremony.rayls.com/</code></pre>
+      <p class="hint">Compare the commit printed by the client with the independent ceremony announcement.</p>
+      <p id="join-auth"></p>
+      <p>Keep the terminal open until the coordinator accepts your contribution. Save the contribution SHA-256
+        and the signed acceptance JSON.</p>
+    </div>
+    <details id="release-options">
+      <summary>Release downloads and builds from a specific commit</summary>
+      <ol class="how">
+        <li id="release-step">Open the ceremony's GitHub release from the independent announcement.</li>
+        <li>Download the release's <code>COMMANDS.txt</code> and compare its SHA-256 with the announcement.
+          Follow the commands for your operating system. Compare the downloaded program's SHA-256 with
+          the announcement before running it. The file also has instructions for building the announced commit.</li>
+        <li>Leave the client running until it says the coordinator accepted your contribution. Save the
+          contribution SHA-256 and, for a signed ceremony, the signed acceptance JSON.</li>
+      </ol>
+    </details>
+  </div>
+
+  <h2>Ceremony progress</h2>
   <div class="phases">
     <div class="card phase" id="phase1">
       <div class="head"><span class="num">1</span><span class="name">Phase 1: the shared foundation</span><span class="tag" id="phase1-tag"></span></div>
@@ -146,28 +176,6 @@ footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: 
     <div class="stat"><div class="label">Contributing now</div><div class="value" id="now">–</div></div>
     <div class="stat"><div class="label">Average turn, of up to the last 10 contributions</div><div class="value" id="turn">–</div></div>
     <div class="stat"><div class="label">Turns without a contribution</div><div class="value" id="wasted">–</div></div>
-  </div>
-
-  <h2>Contribute</h2>
-  <div class="card">
-    <p class="status-line" id="open-what">Loading…</p>
-    <p>This server never sends you code. The program that draws your randomness comes from the ceremony's GitHub
-      release, built in the open from a tagged commit, or from source you build yourself.</p>
-    <ol class="how">
-      <li id="release-step">Open the ceremony's release on GitHub. Take the link from the ceremony's announcement or
-        the repository, rather than from this page alone.</li>
-      <li>Download the release's <code>COMMANDS.txt</code> and check its sha256 against the one the ceremony's
-        announcement gives: the release's notes can be edited, and hold no commands; the announcement is what counts.
-        Then, in a terminal (PowerShell on Windows), run its first command for your system: it downloads the program
-        and checks its sha256 against the release. Compare that sha256 with the announcement too, then run the second
-        command. The production program verifies the history from its pinned Phase 2 opening. Leave it running until it says you are done, then publish the
-        receipt it prints.</li>
-      <li>Or build it from source, with the command <code>COMMANDS.txt</code> gives for your shell: it clones the
-        commit the announcement names into a new directory, builds there, and runs what it built, passing it the
-        coordinator's address, the signing key and the GitHub app the release was built with. Compare the commit it prints with the
-        announcement. This page gives no command to join with: take them from that file alone, whose sha256 the
-        announcement gives.</li>
-    </ol>
   </div>
 
   <h2>Contributors</h2>
@@ -201,8 +209,10 @@ const protocols = {
   enygma_dvp: "Enygma Delivery-vs-Payment",
   enygma_dvp_auctions: "Enygma DvP Auctions",
 };
+const publicCoordinator = window.location.origin === "https://enygma-ceremony.rayls.com";
 
 function el(id) { return document.getElementById(id); }
+el("release-options").open = !publicCoordinator;
 function text(id, value) { el(id).textContent = value; }
 function protocolName(name) { return protocols[name] || name; }
 // phaseName names a Phase 2 in a heading: its protocol, or, for several protocols' circuits, both, or how many.
@@ -273,12 +283,15 @@ function circuits(s) {
 }
 
 function renderHow(s) {
+  el("source-quickstart").hidden = !publicCoordinator || s.closed || s.paused;
+  text("join-auth", s.auth === "github"
+    ? "Follow the GitHub sign-in prompt in the terminal."
+    : "Enter a display name or press Enter to stay anonymous.");
   const step = el("release-step");
   if (s.release_url && s.release_url.startsWith("https://")) {
     const a = document.createElement("a");
     a.href = s.release_url; a.rel = "noopener noreferrer"; a.textContent = s.release_url;
-    step.replaceChildren("Open the ceremony's release on GitHub: ", a,
-      ". Take the link from the ceremony's announcement or the repository too, and check they match.");
+    step.replaceChildren("Check the release link against the independent announcement, then open ", a, ".");
   }
   // The check that counts (audit H2): the chain that ends at the announced head, from a copy this server
   // does not serve, and the phase announced (I3).
@@ -303,7 +316,8 @@ function renderStatus(s) {
   text("now", s.contributing || "Nobody");
   text("turn", duration(s.average_turn));
   text("wasted", (s.turns_without_contribution || 0).toLocaleString());
-  text("open-what", s.closed ? `${phaseTitle(s)} is closed.` : `${phaseTitle(s)} is open.${closes(s)}`);
+  const state = s.closed ? "closed" : s.paused ? "paused" : "open";
+  text("open-what", `${phaseTitle(s)} is ${state}.${state === "open" ? closes(s) : ""}`);
   renderHow(s);
   text("footer", `Latest state fingerprint ${s.latest}` + (s.version ? ` · This server runs commit ${s.version}` : ""));
 }

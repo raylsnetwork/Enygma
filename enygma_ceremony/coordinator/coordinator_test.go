@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -1106,6 +1107,24 @@ func TestPage(t *testing.T) {
 		if resp, _ := h.get(path, nil); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: %d, want 404: the coordinator serves no participant code", path, resp.StatusCode)
 		}
+	}
+}
+
+// TestPageQuickstartMatchesGuide keeps the terminal commands on the page in sync with the GitHub guide.
+func TestPageQuickstartMatchesGuide(t *testing.T) {
+	_, command, found := bytes.Cut(page, []byte(`<code id="join-command">`))
+	command, _, ended := bytes.Cut(command, []byte("</code>"))
+	if !found || !ended || len(command) == 0 {
+		t.Fatal("the coordinator page is missing its join commands")
+	}
+
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n```sh\n" + html.UnescapeString(string(command)) + "\n```\n"
+	if !strings.Contains(string(readme), want) {
+		t.Fatal("the coordinator's join commands differ from the participant guide")
 	}
 }
 
