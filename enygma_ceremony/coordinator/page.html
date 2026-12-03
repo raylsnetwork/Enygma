@@ -6,199 +6,401 @@
 <title>Enygma setup ceremony</title>
 <style>
 :root {
-  --bg: #f7f7f5; --fg: #18181b; --muted: #5b5b66; --faint: #8a8a96; --line: #e4e4e7; --card: #ffffff;
-  --accent: #4338ca; --accent-fg: #ffffff; --accent-bg: #eef2ff;
-  --ok: #15803d; --ok-bg: #f0fdf4; --warn-bg: #fff7e6; --warn-fg: #7c4a03; --warn-line: #f5d9a8;
-  --code-bg: #f4f4f5;
-  --shadow: 0 1px 2px rgba(24, 24, 27, 0.04), 0 4px 16px rgba(24, 24, 27, 0.04);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0b0e; --fg: #f4f4f5; --muted: #a1a1aa; --faint: #71717a; --line: #27272a; --card: #141418;
-    --accent: #a5b4fc; --accent-fg: #1e1b4b; --accent-bg: #1e1b4b;
-    --ok: #4ade80; --ok-bg: #052e16; --warn-bg: #2a1d05; --warn-fg: #fcd34d; --warn-line: #4a3510;
-    --code-bg: #1c1c21;
-    --shadow: none;
-  }
+  color-scheme: dark;
+  --canvas: #101412;
+  --header: #111613;
+  --surface: #171e1a;
+  --raised: #1c2520;
+  --terminal: #111813;
+  --line: #303d35;
+  --rail: #3d4e44;
+  --fg: #f0f5f0;
+  --muted: #a6b5aa;
+  --subtle: #8fa096;
+  --accent: #b5eca8;
+  --accent-strong: #c8f7be;
+  --accent-ink: #162819;
+  --accent-surface: #25392a;
+  --track-done: #597d5e;
+  --warn: #f2c58d;
+  --warn-surface: #2e251b;
+  --warn-line: #5c4630;
+  --hero-light: #1c2b21;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--bg); color: var(--fg);
-  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
-main { max-width: 900px; margin: 0 auto; padding: 48px 20px 72px; }
-h1 { font-size: 32px; line-height: 1.2; margin: 0 0 10px; letter-spacing: -0.02em; }
-h2 { font-size: 20px; margin: 44px 0 14px; letter-spacing: -0.01em; }
-p { margin: 8px 0; }
-a { color: var(--accent); overflow-wrap: anywhere; }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
-.lead { color: var(--muted); font-size: 17px; margin: 0 0 28px; max-width: 680px; }
-.hint { font-size: 14px; color: var(--muted); }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; box-shadow: var(--shadow); }
-.card.spaced { margin-top: 12px; }
+body {
+  margin: 0;
+  background: radial-gradient(ellipse 55rem 31rem at 82% 6rem, var(--hero-light), transparent), var(--canvas);
+  color: var(--fg);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
 [hidden] { display: none !important; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:hover { color: var(--accent-strong); }
+:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 4px; }
+h1, h2, h3, p { margin: 0; }
+h2 { font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 650; }
+.shell { width: min(1120px, calc(100% - 72px)); margin-inline: auto; }
+.topbar { background: var(--header); border-bottom: 1px solid var(--line); }
+.topbar .shell { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 68px; gap: 24px; }
+.wordmark { display: inline-flex; align-items: center; gap: 12px; width: fit-content; color: var(--fg); text-decoration: none; font-size: 20px; font-weight: 700; letter-spacing: -.035em; }
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  aspect-ratio: 1;
+  border: 1px solid var(--track-done);
+  border-radius: 7px;
+  background: var(--accent-surface);
+}
+.brand-mark::after { content: ""; width: 9px; height: 9px; border: 1.5px solid var(--accent); transform: rotate(45deg); }
+.topbar nav { display: flex; gap: 28px; }
+.topbar nav a { font-size: 14px; font-weight: 550; color: var(--muted); text-decoration: none; }
+.topbar nav a:hover, .wordmark:hover { color: var(--accent-strong); }
+.connection {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.connection[data-state="open"] { color: var(--accent); }
+.connection:is([data-state="paused"], [data-state="offline"]) { color: var(--warn); }
 
-/* The two phases */
-.phases { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.phase .num { display: inline-flex; width: 28px; height: 28px; border-radius: 50%; align-items: center; justify-content: center;
-  font-weight: 700; font-size: 14px; background: var(--code-bg); color: var(--muted); margin-right: 10px; flex: none; }
-.phase .head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 0; margin-bottom: 6px; }
-.phase .name { font-weight: 650; font-size: 16px; }
-.phase p { color: var(--muted); font-size: 14.5px; margin: 0; }
-.phase .tag { margin-left: auto; font-size: 12.5px; font-weight: 600; border-radius: 999px; padding: 2px 10px;
-  border: 1px solid var(--line); color: var(--faint); }
-.phase .tag:empty { display: none; }
-.phase.now { border-color: var(--accent); }
-.phase.now .num { background: var(--accent); color: var(--accent-fg); }
-.phase.now .tag { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
-.phase.past .num { background: var(--ok-bg); color: var(--ok); }
-.phase.past .tag { color: var(--ok); border-color: var(--ok); }
-.why { margin: 14px 2px 0; font-size: 14.5px; color: var(--muted); }
+.hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: center; gap: 48px; padding: 57px 0 36px; }
+.hero h1 { font-size: clamp(44px, 5.7vw, 76px); line-height: 1.02; font-weight: 650; letter-spacing: -.062em; }
+.lead { max-width: 34ch; margin-top: 16px; color: var(--muted); font-size: 18px; }
+.primary-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 44px;
+  margin-top: 25px;
+  padding: 9px 15px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.primary-link::after { content: "↓"; font-size: 16px; }
+.primary-link:hover { color: var(--accent-ink); background: var(--accent-strong); }
+.schedule {
+  min-width: 0;
+  padding: 22px 24px;
+  border: 1px solid var(--rail);
+  border-radius: 16px;
+  background: var(--raised);
+}
+.schedule h2 { font-size: 15px; font-weight: 650; letter-spacing: 0; }
+.schedule-note { margin-top: 12px; color: var(--muted); }
+.countdown { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.time-part { min-width: 0; }
+.time-part + .time-part { padding-left: 10px; border-left: 1px solid var(--rail); }
+.time-part strong {
+  display: block;
+  color: var(--accent);
+  font: 550 clamp(26px, 3.25vw, 45px)/1.05 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.07em;
+}
+.time-part span { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; }
+.schedule-date { display: flex; flex-wrap: wrap; gap: 3px 10px; align-items: baseline; margin-top: 17px; padding-top: 13px; border-top: 1px solid var(--rail); font-size: 13px; }
+.schedule-date span { color: var(--muted); }
 
-.notice { border-radius: 12px; padding: 12px 16px; margin: 20px 0 0; background: var(--warn-bg); color: var(--warn-fg);
-  border: 1px solid var(--warn-line); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+.timeline-panel { padding: 23px 26px; }
+.timeline { --marker: 20px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 22px 0 0; padding: 0; list-style: none; }
+.milestone { position: relative; min-width: 0; padding-right: 14px; }
+.milestone:last-child { padding-right: 0; }
+.milestone:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--marker) / 2 - .5px);
+  left: var(--marker);
+  right: 0;
+  height: 1px;
+  background: var(--rail);
+}
+.milestone[data-state="complete"]::after { background: var(--track-done); }
+.marker {
+  display: grid;
+  place-items: center;
+  width: var(--marker);
+  height: var(--marker);
+  margin-bottom: 12px;
+  border: 1px solid var(--rail);
+  border-radius: 50%;
+  background: var(--surface);
+}
+.milestone[data-state="complete"] .marker { background: var(--accent-surface); border-color: var(--track-done); }
+.milestone[data-state="complete"] .marker::before {
+  content: "";
+  width: 8px;
+  height: 4px;
+  margin-top: -2px;
+  border-bottom: 1.5px solid var(--accent);
+  border-left: 1.5px solid var(--accent);
+  transform: rotate(-45deg);
+}
+.milestone:is([data-state="current"], [data-state="paused"]) .marker { border-color: currentColor; }
+.milestone:is([data-state="current"], [data-state="paused"]) .marker::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.milestone[data-state="current"] .marker, .milestone:is([data-state="current"], [data-state="complete"]) .milestone-state { color: var(--accent); }
+.milestone[data-state="paused"] :is(.marker, .milestone-state) { color: var(--warn); }
+.milestone h3 { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+.milestone-state { color: var(--subtle); font-size: 13px; font-weight: 650; }
+.milestone-detail { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.notice { margin-top: 14px; padding: 11px 15px; border: 1px solid var(--warn-line); border-radius: 10px; background: var(--warn-surface); color: var(--warn); font-size: 14px; }
 .notice:empty { display: none; }
 
-/* Live numbers */
-.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 20px; }
-.stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; }
-.stat .label { color: var(--muted); font-size: 13px; }
-.stat .value { font-size: 22px; font-weight: 650; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* How to contribute */
-.status-line { font-weight: 650; font-size: 17px; margin: 0 0 6px; }
-ol.how { padding-left: 22px; margin: 12px 0 0; }
-ol.how li { margin: 10px 0; }
-pre { margin: 8px 0 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
-  font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
-.join-command { white-space: pre; overflow-x: auto; }
-details { margin-top: 18px; }
-summary { cursor: pointer; color: var(--muted); font-weight: 600; font-size: 15px; padding: 4px 0; }
+.contribute {
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.65fr);
+  gap: 30px;
+  margin-top: 18px;
+  padding: 25px 26px;
+}
+.contribute > * { min-width: 0; }
+.contribute p { margin-top: 8px; }
+.contribute .hint { max-width: 43ch; }
+.hint { color: var(--muted); font-size: 14px; }
+.quickstart-link { display: inline-block; margin-top: 10px; font-size: 14px; font-weight: 650; }
+pre {
+  margin: 8px 0 0;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--terminal);
+  color: var(--fg);
+  font: 13px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre code { font: inherit; }
+.join-command { margin-top: 0; white-space: pre; overflow-x: auto; }
+summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; }
 summary:hover { color: var(--fg); }
+.contribute details { margin-top: 13px; }
+.contribute ol { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+.contribute li + li { margin-top: 7px; }
 
-/* Contributors */
-.table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
-/* A name, however wide or however many marks it stacks, stays in its cell
-   (audit L22): the name column takes what the others leave (max-width: 0
-   keeps it from widening the table), and only the name is cut short, with
-   an ellipsis, never the account's id or its GitHub badge (audit L17). */
+.activity { margin-top: 38px; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 14px 0 0;
+  overflow: hidden;
+}
+.stat { display: flex; flex-direction: column-reverse; justify-content: space-between; gap: 3px; min-width: 0; padding: 15px 18px; }
+.stat + .stat { border-left: 1px solid var(--line); }
+.stat dt { color: var(--muted); font-size: 13px; }
+.stat dd {
+  margin: 0;
+  font-size: 25px;
+  line-height: 1.25;
+  font-weight: 630;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.035em;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.stat dd.name { font-size: 19px; letter-spacing: -.025em; }
+.transcript { margin-top: 16px; overflow: hidden; }
+.transcript h3 { padding: 15px 18px; border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 650; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 10px 16px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+thead { background: var(--raised); }
+th { color: var(--muted); font-size: 12px; font-weight: 650; }
+tr:last-child td { border-bottom: 0; }
+td.num { color: var(--muted); width: 1%; white-space: nowrap; }
+td.hash { color: var(--muted); font: 12px/1.45 var(--mono); white-space: nowrap; }
+td.when { color: var(--muted); white-space: nowrap; }
+/* Keep receipts and verified identities visible when names are wide (audit L22). */
 td.who { width: 100%; max-width: 0; overflow: hidden; }
 .who-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
-/* The name is clipped across only (clip visible), so marks above and below
-   a letter are drawn whole, inside the cell, which clips the rest; a
-   browser without clip keeps the hidden before it. */
 .who-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; white-space: nowrap; }
 .who-name.cut, .who-name.whole { cursor: pointer; }
 .who-tag { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--muted); }
-.who-tag .badge { margin-left: 0; }
 .who-id { min-width: 0; overflow-wrap: anywhere; }
 .who-name.whole { white-space: normal; overflow-wrap: anywhere; }
-th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-tr:last-child td { border-bottom: 0; }
-th { color: var(--muted); font-weight: 600; font-size: 13px; }
-td.num { color: var(--muted); width: 1%; white-space: nowrap; }
-td.hash { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: var(--muted); white-space: nowrap; }
-td.when { color: var(--muted); white-space: nowrap; }
-.badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; margin-left: 8px;
-  border: 1px solid var(--line); color: var(--muted); }
-.badge.github { color: var(--ok); border-color: var(--ok); }
-.empty { padding: 18px 14px; color: var(--muted); }
-footer { margin-top: 44px; color: var(--faint); font-size: 13px; overflow-wrap: anywhere; }
+.badge { border: 1px solid var(--track-done); border-radius: 5px; padding: 0 5px; color: var(--accent); font-size: 11px; font-weight: 650; }
+.empty, .transcript-message { padding: 15px 18px; color: var(--muted); }
 
-@media (max-width: 720px) {
-  main { padding: 32px 16px 56px; }
-  h1 { font-size: 27px; }
-  .phases { grid-template-columns: 1fr; }
-  .stats { grid-template-columns: 1fr 1fr; }
+.reference { margin-top: 24px; }
+.reference details { border-bottom: 1px solid var(--line); padding: 12px 0; }
+.reference summary { font-size: 15px; }
+.reference p { margin-top: 9px; color: var(--muted); font-size: 14px; }
+footer { padding: 24px 0 36px; color: var(--subtle); font: 12px/1.6 var(--mono); overflow-wrap: anywhere; }
+
+@media (max-width: 850px) {
+  .shell { width: calc(100% - 48px); }
+  .hero { gap: 26px; }
+  .schedule { padding: 17px; }
+  .stat { padding: 13px 12px; }
+}
+@media (max-width: 680px) {
+  .shell { width: calc(100% - 36px); }
+  .topbar .shell { display: flex; justify-content: space-between; gap: 14px; min-height: 57px; }
+  .topbar nav { display: none; }
+  .connection { font-size: 12px; }
+  .hero { grid-template-columns: 1fr; gap: 22px; padding: 34px 0 22px; }
+  .lead { margin-top: 12px; font-size: 16px; }
+  .primary-link { margin-top: 17px; }
+  .time-part strong { font-size: clamp(29px, 8vw, 41px); }
+  .timeline-panel, .contribute { padding: 17px 18px; }
+  .timeline { grid-template-columns: 1fr; margin-top: 16px; }
+  .milestone { display: grid; grid-template-columns: var(--marker) minmax(0, 1fr); gap: 12px; padding: 0 0 16px; }
+  .milestone:last-child { padding-bottom: 0; }
+  .milestone .marker { margin-bottom: 0; }
+  .milestone:not(:last-child)::after { top: var(--marker); bottom: 0; left: calc(var(--marker) / 2 - .5px); width: 1px; height: auto; right: auto; }
+  .milestone-detail { margin-top: 2px; }
+  .contribute { grid-template-columns: 1fr; gap: 14px; margin-top: 14px; }
+  .activity { margin-top: 28px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat + .stat { border-left: 0; }
+  .stat:nth-child(even) { border-left: 1px solid var(--line); }
+  .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .stat:last-child { grid-column: 1 / -1; }
   td.when, th.when { display: none; }
-  th, td { padding-left: 9px; padding-right: 9px; }
-  td.hash { font-size: 12px; }
+  th, td { padding-inline: 10px; }
+  td.hash { font-size: 11px; }
 }
 </style>
 </head>
 <body>
-<main>
-  <h1>Enygma setup ceremony</h1>
-  <p class="lead">Enygma's privacy rests on a set of cryptographic keys. This ceremony makes them together, so that
-    no one ever holds the secret that could forge a proof. You contribute from your own computer, with a program
-    you get from GitHub, not from this server.</p>
+<header class="topbar">
+  <div class="shell">
+    <a class="wordmark" href="#overview"><span class="brand-mark" aria-hidden="true"></span>Enygma</a>
+    <nav aria-label="Ceremony">
+      <a href="#timeline">Timeline</a>
+      <a href="#contribute">Contribute</a>
+      <a href="#activity">Transcript</a>
+    </nav>
+    <div class="connection" id="connection" role="status"><span id="connection-label">Connecting</span></div>
+  </div>
+</header>
+<main class="shell" id="overview">
+  <section class="hero" aria-labelledby="page-title">
+    <div>
+      <h1 id="page-title">Setup ceremony</h1>
+      <p class="lead">Help generate the cryptographic keys for private transactions on Enygma.</p>
+      <a class="primary-link" id="hero-action" href="#contribute">How to contribute</a>
+    </div>
+    <div class="schedule" aria-labelledby="schedule-title">
+      <h2 id="schedule-title">Contribution window</h2>
+      <div class="countdown" id="countdown" role="timer" aria-label="Time remaining" aria-live="off" hidden>
+        <div class="time-part"><strong id="countdown-days">00</strong><span>Days</span></div>
+        <div class="time-part"><strong id="countdown-hours">00</strong><span>Hours</span></div>
+        <div class="time-part"><strong id="countdown-minutes">00</strong><span>Minutes</span></div>
+        <div class="time-part"><strong id="countdown-seconds">00</strong><span>Seconds</span></div>
+      </div>
+      <p class="schedule-note" id="schedule-note">Waiting for the coordinator’s schedule.</p>
+      <p class="schedule-date" id="schedule-date" hidden><span>Scheduled close</span> <time id="close-date"></time></p>
+    </div>
+  </section>
 
-  <h2>Contribute</h2>
-  <div class="card">
-    <p class="status-line" id="open-what">Loading…</p>
-    <div id="source-quickstart" hidden>
-      <p>On macOS or Linux, install Git and Go 1.26 or later. Copy these commands from the
-        <a href="https://github.com/raylsnetwork/Enygma#join-the-setup-ceremony">GitHub quickstart</a>
-        into a terminal.</p>
-      <pre class="join-command"><code id="join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma &amp;&amp;
+  <section class="timeline-panel panel" id="timeline" aria-labelledby="timeline-title">
+    <h2 id="timeline-title">Ceremony timeline</h2>
+    <ol class="timeline" role="list">
+      <li class="milestone" id="phase1">
+        <span class="marker" aria-hidden="true"></span>
+        <div><h3>Phase 1</h3><p class="milestone-state" id="phase1-status">—</p><p class="milestone-detail" id="phase1-detail">Shared setup parameters</p></div>
+      </li>
+      <li class="milestone" id="phase2">
+        <span class="marker" aria-hidden="true"></span>
+        <div><h3>Phase 2</h3><p class="milestone-state" id="phase2-status">—</p><p class="milestone-detail">Circuit-specific keys</p></div>
+      </li>
+      <li class="milestone" id="closing">
+        <span class="marker" aria-hidden="true"></span>
+        <div>
+          <h3>Contributions close</h3>
+          <p class="milestone-state" id="closing-status">—</p>
+          <time class="milestone-detail" id="closing-date" hidden></time>
+          <p class="milestone-detail" id="closing-note">Awaiting schedule</p>
+        </div>
+      </li>
+      <li class="milestone" id="sealing">
+        <span class="marker" aria-hidden="true"></span>
+        <div><h3>Ceremony sealing</h3><p class="milestone-state">TBD</p><p class="milestone-detail">After the transcript is verified</p></div>
+      </li>
+    </ol>
+  </section>
+  <p class="notice" id="notice" role="status"></p>
+
+  <section class="contribute panel" id="contribute" aria-labelledby="contribute-title">
+    <div>
+      <h2 id="contribute-title">Join the ceremony</h2>
+      <p class="hint" id="join-state">Waiting for the coordinator’s status.</p>
+      <a class="quickstart-link" id="quickstart-link" href="https://github.com/raylsnetwork/Enygma#join-the-setup-ceremony" hidden>Open GitHub quickstart ↗</a>
+    </div>
+    <div>
+      <div id="source-quickstart" hidden>
+        <pre class="join-command" tabindex="0" aria-label="Terminal commands"><code id="join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma &amp;&amp;
 cd Enygma &amp;&amp;
 ./join-ceremony https://enygma-ceremony.rayls.com/</code></pre>
-      <p class="hint">Compare the commit printed by the client with the commit published by the ceremony organizers.</p>
-      <p id="join-auth"></p>
-      <p>Keep the terminal open until the coordinator accepts your contribution. Save the contribution SHA-256
-        and the signed acceptance JSON.</p>
+        <p class="hint">On macOS or Linux, use Git and Go 1.26 or later. Copy the commands from GitHub and compare the commit the client prints with the one the organizers published.</p>
+        <p class="hint" id="join-auth"></p>
+        <p class="hint">Leave the terminal open until the coordinator accepts your contribution. Save the contribution SHA-256 and signed acceptance JSON.</p>
+      </div>
+      <details id="release-options">
+        <summary>Release downloads and exact-commit builds</summary>
+        <ol>
+          <li id="release-step">Open the GitHub release published by the ceremony organizers.</li>
+          <li>Compare the SHA-256 of the release’s <code>COMMANDS.txt</code> with the organizers’ value. Follow the instructions for your operating system and verify the downloaded program’s SHA-256 before running it.</li>
+          <li>Save the contribution SHA-256 and, for a signed ceremony, the signed acceptance JSON.</li>
+        </ol>
+      </details>
     </div>
-    <details id="release-options">
-      <summary>Release downloads and builds from a specific commit</summary>
-      <ol class="how">
-        <li id="release-step">Open the ceremony's GitHub release from the independent announcement.</li>
-        <li>Download the release's <code>COMMANDS.txt</code> and compare its SHA-256 with the announcement.
-          Follow the commands for your operating system. Compare the downloaded program's SHA-256 with
-          the announcement before running it. The file also has instructions for building the announced commit.</li>
-        <li>Leave the client running until it says the coordinator accepted your contribution. Save the
-          contribution SHA-256 and, for a signed ceremony, the signed acceptance JSON.</li>
-      </ol>
+  </section>
+
+  <section class="activity" id="activity" aria-labelledby="activity-title">
+    <h2 id="activity-title">Live activity</h2>
+    <dl class="stats panel">
+      <div class="stat"><dt>Contributions</dt><dd id="count">—</dd></div>
+      <div class="stat"><dt>In queue</dt><dd id="queue">—</dd></div>
+      <div class="stat"><dt>Contributing now</dt><dd class="name" id="now">—</dd></div>
+      <div class="stat"><dt title="Of up to the last 10 contributions">Average turn</dt><dd id="turn">—</dd></div>
+      <div class="stat"><dt>Turns without contribution</dt><dd id="wasted">—</dd></div>
+    </dl>
+    <div class="transcript panel">
+      <h3 id="transcript-title">Contributors</h3>
+      <p class="transcript-message" id="transcript-message" role="status">Loading contributions…</p>
+      <div class="table-wrap">
+        <table aria-labelledby="transcript-title">
+          <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Receipt</th><th class="when" scope="col">When</th></tr></thead>
+          <tbody id="transcript"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div class="reference">
+    <details>
+      <summary>Ceremony parameters and signing key</summary>
+      <p id="protocols"></p>
+      <pre id="phase2-srs" hidden></pre>
+      <pre id="signing" hidden></pre>
+    </details>
+    <details id="verification">
+      <summary>Verify your contribution</summary>
+      <p>After the close, verify your receipt against the transcript archive and final head published by the ceremony organizers. Fill in the announced values for this run. For an unsigned run, omit <code>-key</code>, <code>-drand</code> and <code>-accepted</code>.</p>
+      <pre id="verify"></pre>
     </details>
   </div>
-
-  <h2>Ceremony progress</h2>
-  <div class="phases">
-    <div class="card phase" id="phase1">
-      <div class="head"><span class="num">1</span><span class="name">Phase 1: the shared foundation</span><span class="tag" id="phase1-tag"></span></div>
-      <p id="phase1-what">One ceremony that every Enygma protocol builds on.</p>
-    </div>
-    <div class="card phase" id="phase2">
-      <div class="head"><span class="num">2</span><span class="name" id="phase2-name">Phase 2: keys for each protocol</span><span class="tag" id="phase2-tag"></span></div>
-      <p id="phase2-what">One ceremony per protocol, built on Phase 1.</p>
-      <pre id="phase2-srs" hidden></pre>
-    </div>
-  </div>
-  <pre id="signing" hidden></pre>
-  <p class="why">Each contribution mixes fresh randomness from a participant's computer into the keys, and that
-    randomness is then thrown away. The keys are secure as long as one participant in each phase was honest and
-    ran a program this server did not give them. That can be you.</p>
-
-  <div class="notice" id="notice" role="status"></div>
-
-  <div class="stats">
-    <div class="stat"><div class="label">Contributions so far</div><div class="value" id="count">–</div></div>
-    <div class="stat"><div class="label">Waiting in line</div><div class="value" id="queue">–</div></div>
-    <div class="stat"><div class="label">Contributing now</div><div class="value" id="now">–</div></div>
-    <div class="stat"><div class="label">Average turn, of up to the last 10 contributions</div><div class="value" id="turn">–</div></div>
-    <div class="stat"><div class="label">Turns without a contribution</div><div class="value" id="wasted">–</div></div>
-  </div>
-
-  <h2>Contributors</h2>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>#</th><th>Name</th><th>Receipt</th><th class="when">When</th></tr></thead>
-      <tbody id="transcript"></tbody>
-    </table>
-  </div>
-
-  <details>
-    <summary>Check the ceremony yourself</summary>
-    <div class="card spaced">
-      <p>Every contribution is public. After the close, with the program from the release, this downloads them all
-        from a copy of this phase published apart from this server, checks that each one builds on the one before it
-        and that the chain ends at the head announced at the close, and finds your receipt in it. Your contribution
-        counts only in that chain. Asking this server would only tell you what it says, which it can say to you
-        alone. Fill in each value from the announcement; leave out <code>-key</code>, <code>-drand</code> and
-        <code>-accepted</code> only if it names no signing key.</p>
-      <pre id="verify"></pre>
-    </div>
-  </details>
-
   <footer id="footer"></footer>
 </main>
 <script>
@@ -210,19 +412,24 @@ const protocols = {
   enygma_dvp_auctions: "Enygma DvP Auctions",
 };
 const publicCoordinator = window.location.origin === "https://enygma-ceremony.rayls.com";
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
+const countdownUnits = [["days", 86400], ["hours", 3600], ["minutes", 60], ["seconds", 1]];
+let deadline = NaN;
+let countdownTitle = "";
 
 function el(id) { return document.getElementById(id); }
 el("release-options").open = !publicCoordinator;
-function text(id, value) { el(id).textContent = value; }
-function protocolName(name) { return protocols[name] || name; }
-// phaseName names a Phase 2 in a heading: its protocol, or, for several protocols' circuits, both, or how many.
-function phaseName(s) {
-  const n = (s.protocols || []).length;
-  return !n ? protocolName(s.ceremony) : n <= 2 ? protocolList(s) : `${["three", "four"][n - 3] || n} protocols`;
+function text(id, value) {
+  const target = el(id);
+  if (target.textContent !== value) target.textContent = value;
 }
+function protocolName(name) { return protocols[name] || name; }
 // protocolList names every protocol of a Phase 2 of several protocols' circuits.
 function protocolList(s) {
   const names = (s.protocols || []).map(protocolName);
+  if (!names.length) return protocolName(s.ceremony) || "Circuit-specific keys";
   return names.length < 3 ? names.join(" and ") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
 }
 function duration(seconds) {
@@ -232,31 +439,80 @@ function duration(seconds) {
 }
 function shortHash(h) { return h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-8)}` : h; }
 
-function phaseTitle(s) {
-  return s.phase === "phase 1" ? "Phase 1: the shared foundation" : `Phase 2: keys for ${phaseName(s)}`;
+function connection(state, label) {
+  el("connection").dataset.state = state;
+  text("connection-label", label);
 }
 
-function closes(s) {
-  if (!s.close_at) return "";
-  return " It closes " + new Date(s.close_at).toLocaleString(undefined,
-    { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }) + ".";
+// showDate pairs the reader's local time with the exact UTC timestamp.
+function showDate(id, timestamp) {
+  const target = el(id);
+  target.hidden = !Number.isFinite(timestamp);
+  if (target.hidden) return;
+  target.dateTime = new Date(timestamp).toISOString();
+  target.title = target.dateTime;
+  text(id, dateFormat.format(timestamp));
 }
 
-function renderPhases(s) {
+function milestone(id, state, label) {
+  const target = el(id);
+  target.dataset.state = state;
+  if (state === "current" || state === "paused") target.setAttribute("aria-current", "step");
+  else target.removeAttribute("aria-current");
+  text(id + "-status", label);
+}
+
+// The coordinator reports the phase and its scheduled close. Sealing has no published date in this status.
+function renderTimeline(s, state) {
+  const firstPhase = s.phase === "phase 1";
+  const activeState = state === "closed" ? "complete" : state === "paused" ? "paused" : "current";
+  const activeLabel = state === "closed" ? "Closed" : state === "paused" ? "Paused" : "Open";
+  milestone("phase1", firstPhase ? activeState : "complete", firstPhase ? activeLabel : "Completed");
+  text("phase1-detail", s.import?.hermez ? "Hermez powers of tau" : "Shared setup parameters");
+  milestone("phase2", firstPhase ? "pending" : activeState, firstPhase ? "Upcoming" : activeLabel);
+  const close = firstPhase ? NaN : deadline;
+  const scheduled = Number.isFinite(close);
+  const closed = !firstPhase && s.closed;
+  milestone("closing", closed ? "complete" : "pending", closed ? "Closed" : scheduled ? "Scheduled" : "TBD");
+  showDate("closing-date", close);
+  el("closing-note").hidden = scheduled;
+  text("closing-note", closed ? "Contributions ended" : "Date to be announced");
+}
+
+// Recompute from the absolute timestamp so a sleeping or backgrounded tab catches up on the next tick.
+function tickCountdown() {
+  if (el("countdown").hidden) return;
+  let seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  text("schedule-title", seconds ? countdownTitle : "Scheduled close reached");
+  for (const [unit, size] of countdownUnits) {
+    text("countdown-" + unit, String(Math.floor(seconds / size)).padStart(2, "0"));
+    seconds %= size;
+  }
+}
+
+function renderSchedule(s) {
+  const scheduled = Number.isFinite(deadline);
+  el("schedule-date").hidden = !scheduled;
+  showDate("close-date", deadline);
+  const ticking = scheduled && !s.closed;
+  el("countdown").hidden = !ticking;
+  el("schedule-note").hidden = ticking;
+  if (ticking) {
+    countdownTitle = s.paused ? "Scheduled close in" : s.phase === "phase 1" ? "Phase 1 closes in" : "Contributions close in";
+    tickCountdown();
+  } else {
+    text("schedule-title", s.closed ? "Contributions closed" : "Contribution window");
+    text("schedule-note", s.closed
+      ? (s.phase === "phase 1" ? "Phase 2 date to be announced." : "Sealing date to be announced.")
+      : "Closing date to be announced.");
+  }
+}
+
+// The server's public parameters are available for comparison with the organizers' published values.
+function renderParameters(s) {
   const one = s.phase === "phase 1";
-  el("phase1").className = "card phase " + (one ? "now" : "past");
-  text("phase1-tag", one ? (s.closed ? "Closed" : "Open now") : "Complete");
-  el("phase2").className = "card phase" + (one ? "" : " now");
-  text("phase2-tag", one ? "Comes next" : (s.closed ? "Closed" : "Open now"));
-  text("phase2-name", one ? "Phase 2: keys for each protocol" : `Phase 2: keys for ${phaseName(s)}`);
-  text("phase2-what", one ? "One ceremony per protocol, built on Phase 1."
-    : (s.protocols || []).length ? `One ceremony for several protocols, built on Phase 1: your one contribution makes the keys of ${protocolList(s)}.`
-    : `One ceremony per protocol, built on Phase 1. This one makes the keys of ${protocolName(s.ceremony)}.`);
-  // Which Phase 1 this Phase 2 builds on: its SRS, as the server says. Its keys are only as sound as that
-  // Phase 1, so the values are for comparing with the ceremony's announcement, not for taking on trust.
   const p1 = s.phase1, imported = s.import;
-  text("phase1-what", imported ? `A public powers of tau, imported: ${imported.contributions} contributions to a ceremony already run, which every Enygma protocol builds on.`
-    : "One ceremony that every Enygma protocol builds on.");
+  text("protocols", one ? "Phase 1 generates the shared setup parameters." : protocolList(s));
   const srs = !one && s.srs_sha256 ? `Built on the SRS of sha256 ${s.srs_sha256}` +
     (imported ? `,\nimported from ${imported.hermez ? "Hermez's powersOfTau28_hez_final_18.ptau" : "a powers of tau not Hermez's: a rehearsal's"}, ` +
       `of sha256 ${imported.ptau_sha256}\nand BLAKE2b ${imported.ptau_blake2b} (${imported.contributions} contributions)`
@@ -265,8 +521,7 @@ function renderPhases(s) {
   const shown = one ? "" : (srs + circuits(s)).replace(/^\n/, "");
   el("phase2-srs").hidden = !shown;
   text("phase2-srs", shown ? shown + "\nCompare them with the ceremony's announcement." : "");
-  // The key this phase's acceptances are signed with, and their round, as the server says: for comparing
-  // with the announcement. The program takes the key from the release, or from -sign-key, never from here.
+  // The client uses the key pinned by the participant. The page displays the coordinator's reported key and round.
   el("signing").hidden = !s.sign_key;
   text("signing", !s.sign_key ? "" : `This phase's acceptances are signed with the key ${s.sign_key}` +
     (s.drand_round ? `, for drand round ${s.drand_round}` : "") +
@@ -282,16 +537,30 @@ function circuits(s) {
     names.map((c, i) => `  ${c}  ${r1cs[i] || "(none given)"}`).join("\n");
 }
 
-function renderHow(s) {
-  el("source-quickstart").hidden = !publicCoordinator || s.closed || s.paused;
+function renderHow(s, state) {
+  const showSource = publicCoordinator && state === "open";
+  el("source-quickstart").hidden = !showSource;
+  el("quickstart-link").hidden = !showSource;
+  const closed = state === "closed";
+  const action = el("hero-action");
+  action.href = closed ? "#verification" : "#contribute";
+  text("hero-action", closed ? "Verify your contribution" : "How to contribute");
+  text("join-state", closed ? "Use the transcript and your receipt to verify your contribution."
+    : state === "paused" ? "The coordinator has paused new turns."
+    : publicCoordinator ? "Build the client from GitHub and contribute from your terminal."
+    : "Use the release for this coordinator and follow the prompts in your terminal.");
   text("join-auth", s.auth === "github"
     ? "Follow the GitHub sign-in prompt in the terminal."
     : "Enter a display name or press Enter to stay anonymous.");
   const step = el("release-step");
-  if (s.release_url && s.release_url.startsWith("https://")) {
+  if (s.release_url && s.release_url.startsWith("https://") && step.dataset.url !== s.release_url) {
+    step.dataset.url = s.release_url;
     const a = document.createElement("a");
     a.href = s.release_url; a.rel = "noopener noreferrer"; a.textContent = s.release_url;
     step.replaceChildren("Check the release link against the independent announcement, then open ", a, ".");
+  } else if (!s.release_url && step.dataset.url) {
+    delete step.dataset.url;
+    step.textContent = "Open the GitHub release published by the ceremony organizers.";
   }
   // The check that counts (audit H2): the chain that ends at the announced head, from a copy this server
   // does not serve, and the phase announced (I3).
@@ -305,7 +574,12 @@ function renderHow(s) {
 }
 
 function renderStatus(s) {
-  renderPhases(s);
+  const state = s.closed ? "closed" : s.paused ? "paused" : "open";
+  connection(state, state === "closed" ? "Contributions closed" : state === "paused" ? "New turns paused" : "Accepting contributions");
+  deadline = Date.parse(s.close_at);
+  renderSchedule(s);
+  renderTimeline(s, state);
+  renderParameters(s);
   let notice = s.notice || "";
   if (s.paused) notice = "Publication of the last contribution is unconfirmed. The coordinator has paused turns for recovery. " +
     "Organizers will report whether the phase can continue." + (notice ? " " + notice : "");
@@ -314,11 +588,10 @@ function renderStatus(s) {
   text("count", s.contributions.toLocaleString());
   text("queue", s.queue.toLocaleString());
   text("now", s.contributing || "Nobody");
+  el("now").title = s.contributing || "";
   text("turn", duration(s.average_turn));
   text("wasted", (s.turns_without_contribution || 0).toLocaleString());
-  const state = s.closed ? "closed" : s.paused ? "paused" : "open";
-  text("open-what", `${phaseTitle(s)} is ${state}.${state === "open" ? closes(s) : ""}`);
-  renderHow(s);
+  renderHow(s, state);
   text("footer", `Latest state fingerprint ${s.latest}` + (s.version ? ` · This server runs commit ${s.version}` : ""));
 }
 
@@ -333,6 +606,7 @@ let shown = "";
 // takes neither the keyboard's focus nor a tap under way; when it does
 // build them, the focus goes back to the name it was on.
 function renderTranscript(t) {
+  el("transcript-message").hidden = true;
   const now = JSON.stringify(t.contributions);
   if (now === shown) {
     return;
@@ -426,22 +700,23 @@ function markCut() {
 // A table made wider or narrower, by the window or by a scrollbar, cuts other names short; a browser without ResizeObserver hears the window.
 if (window.ResizeObserver) new ResizeObserver(() => markCut()).observe(el("transcript")); else addEventListener("resize", markCut);
 
-async function refresh() {
-  let s, t;
+// Poll each endpoint separately, so a slow transcript response never blocks the schedule.
+async function poll(path, render, onError) {
   try {
-    [s, t] = await Promise.all([
-      fetch("/v1/status").then(r => r.json()),
-      fetch("/v1/transcript").then(r => r.json()),
-    ]);
-  } catch (e) {
-    text("open-what", "The ceremony's server cannot be reached right now. Retrying…");
-    return;
+    const response = await fetch(path, { cache: "no-store" });
+    if (!response.ok) throw new Error(`Coordinator replied with HTTP ${response.status}`);
+    render(await response.json());
+  } catch {
+    onError();
   }
-  renderStatus(s);
-  renderTranscript(t);
+  setTimeout(() => poll(path, render, onError), 5000);
 }
-refresh();
-setInterval(refresh, 5000);
+poll("/v1/status", renderStatus, () => connection("offline", "Reconnecting"));
+poll("/v1/transcript", renderTranscript, () => {
+  text("transcript-message", "Unable to refresh the transcript. Retrying…");
+  el("transcript-message").hidden = false;
+});
+setInterval(tickCountdown, 1000);
 </script>
 </body>
 </html>
