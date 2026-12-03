@@ -1,5 +1,33 @@
 # Enygma setup ceremony
 
+## Join from source
+
+On macOS or Linux, with Git and Go installed, paste the three lines from the independent ceremony
+announcement. This quickstart uses `main`, which the organizers keep at the reviewed commit for the
+contribution window.
+
+```sh
+git clone --depth 1 https://github.com/raylsnetwork/Enygma &&
+cd Enygma &&
+./join-ceremony
+```
+
+A shallow clone downloads the current files and one commit of history. `join-ceremony` builds the
+participant locally using the public HTTPS address and signing key checked into the reviewed source.
+With open registration, type a name or press Return to stay anonymous. If the ceremony uses
+GitHub sign-in, the launcher uses the announced app and the client prompts you to approve a device
+code. The client waits for your turn and tells you when the coordinator accepts your contribution.
+
+To build from the exact commit in the announcement, use the verified release source commands.
+[Contributing](#contributing)
+
+**Keep your receipt outside the clone.** Save the line marked `your contribution sha256` and save the
+single line of signed acceptance JSON in a separate file, such as `$HOME/enygma-acceptance.json`.
+Publish your receipt through your own channel. After the ceremony closes, [verify your contribution
+and optionally delete the clone](#verify-your-contribution-and-remove-the-clone).
+
+## How the setup works
+
 A multi-party trusted setup for Enygma's Groth16 circuits, so that no single machine ever holds the
 secret randomness (the "toxic waste") behind the proving and verifying keys. `make retail-keygen` and
 the other keygen targets run gnark's single-party `groth16.Setup`: whoever runs it could forge
@@ -28,7 +56,7 @@ each program's sha256, which participants compare before running (below).
   contributes to a Phase 2 on no other SRS, with nothing for them to add; `phase2-new` starts one
   from no other but a rehearsal's; and `verify-keys` approves keys from no other.
 
-The ceremony is always open: anyone with its address can contribute, with no invitation. A
+Anyone with the ceremony's address can contribute during the announced window. A
 participant runs one program, `rayls-ceremony`, from a terminal: it waits for their turn, adds the
 machine's randomness to the latest state, uploads the result, and prints a receipt. The coordinator
 checks every upload before anyone builds on it, and anyone can download the transcript and check
@@ -38,10 +66,11 @@ every step. The same program runs the coordinator and every check.
 
 Open the ceremony's announcement: it gives the release's address, its commit, each program's
 sha256, the sha256 of the release's `COMMANDS.txt`, the coordinator's address, the signing key,
-for GitHub sign-in the app, and who reviewed and rebuilt the commit. Take the commands from that
-`COMMANDS.txt`, checked against the announcement: never from the release's notes, which anyone with
-write access to the repository can edit after it is published (its files and tag they cannot),
-nor from the coordinator.
+for GitHub sign-in the app, and who reviewed and rebuilt the commit. For the short source workflow, see
+[Join from source](#join-from-source). For the release binaries and the fully specified source commands
+on each platform, use the release's `COMMANDS.txt` after checking its sha256 against the independent announcement.
+Release notes can be edited after publication. Take executable commands only from the independent
+announcement or the checked `COMMANDS.txt`.
 
 1. **Get the commands, and check them.** In a terminal (PowerShell on Windows), download
    `COMMANDS.txt` from the release the announcement names, and print its sha256:
@@ -81,7 +110,7 @@ nor from the coordinator.
    you run them.) The program first prints
    the commit it was built from, and its own sha256: compare them with the announcement. Built
    from source, only the commit compares: your build has its own sha256. `go build` in a clone
-   stamps the commit; `go run` does not, and the program then says so.
+   stamps the commit. `join-ceremony` uses `go run -buildvcs=true` to stamp it too.
 2. **It joins.** Type a name to show in the transcript if you like, or leave it empty to stay
    anonymous. If the ceremony uses GitHub sign-in, it shows a code to enter at
    github.com/login/device.
@@ -113,24 +142,9 @@ nor from the coordinator.
    run of the phase: the run its drand round names, which the program prints to compare with the
    announcement (`join -drand <the round announced>` refuses, before anything is sent, a
    coordinator signing for another).
-6. **After the close, check it counts.** The program knows only what the coordinator told it, and
-   a coordinator can tell one participant alone that their contribution is in. Your contribution
-   counts only if it is in the chain that ends at the head announced at the close. Check that from
-   a copy of the phase published apart from the coordinator, or have someone you trust check it:
-
-   ```bash
-   rayls-ceremony verify -static <the phase's published copy> -dir <a new directory> \
-       -head <the announced head> -mine <your receipt> -key <the announced key> \
-       -drand <the announced round> -accepted <the file holding your acceptance> \
-       -ceremony enygma -srs <the SRS> -srs-sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9 \
-       -r1cs <the circuits' directory>
-   ```
-
-   The SRS is Hermez's powers of tau imported ([§ 3](#3-the-srs-once-for-every-protocol)), and
-   the circuits' directory the export `make ceremony-r1cs` writes at the circuits' commit
-   ([§ 4](#4-phase-2-once-for-the-protocols-shipping-together)). Without `-srs` and `-r1cs` it
-   ends NOT VERIFIED: the start is not checked. (A rehearsal's Phase 1 takes `-size <the
-   announced size>` in their place.)
+6. **After the close, check it counts.** Replay the public archive yourself or ask an independent
+   verifier you trust to check that your receipt is in the announced chain. [Verify your contribution
+   and remove the clone](#verify-your-contribution-and-remove-the-clone)
 
    If your contribution is not there, `-accepted` says what the coordinator did: it signed
    another record as yours (EQUIVOCATION: another contribution, or yours under another name or
@@ -174,6 +188,57 @@ characters that start escape sequences, and keeps such text inside a line of its
 cannot start a line that looks like a receipt. A certificate that does not verify stops the
 program at once, without showing what the certificate says.
 
+## Verify your contribution and remove the clone
+
+After the close, get the final head SHA-256 and the URL of an independent, static transcript archive
+from the public announcement. Check that the head was announced before the scheduled drand round.
+Use the signing key and round announced for the ceremony, and the receipt you saved from your terminal.
+
+From the `Enygma` directory, prepare the public inputs. The import checks the 302 MB Hermez download
+against both pinned hashes. The export uses the payment circuits in your checkout.
+If the announcement gives a separate commit for the circuits, use the export instructions for that
+commit. [Exporting the Phase 2 circuits](#4-phase-2-once-for-the-protocols-shipping-together)
+
+If you used a sparse checkout, first add the circuit sources from the `Enygma` directory.
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 git sparse-checkout add enygma_gnark_shared enygma_payments/gnark-server enygma_retail_payments/gnark_circuits
+```
+
+```sh
+cd enygma_ceremony &&
+curl -fLO https://circom.info/powersOfTau28_hez_final_18.ptau &&
+go run -buildvcs=true ./cmd/rayls-ceremony srs-import -ptau powersOfTau28_hez_final_18.ptau -out ceremony.srs &&
+make -C .. ceremony-r1cs CEREMONY_R1CS="$PWD/r1cs"
+```
+
+Run the full verifier with your independently saved receipt. It downloads the archive into a new
+`verified-transcript/` directory inside the clone.
+
+```sh
+go run -buildvcs=true ./cmd/rayls-ceremony verify \
+  -static 'ARCHIVE_HTTPS_URL' -dir ./verified-transcript -ceremony enygma \
+  -head 'FINAL_HEAD_SHA256' -mine 'YOUR_RECEIPT_SHA256' \
+  -key 'PUBLIC_SIGNING_KEY' -drand 'ANNOUNCED_ROUND' -accepted "$HOME/enygma-acceptance.json" \
+  -srs ./ceremony.srs -srs-sha256 982e90fd0f409044177224475beda58bccafc278232e0083f432e41830ffcef9 \
+  -r1cs ./r1cs
+```
+
+A successful run exits with status zero and prints `OK:` with the final head. It rebuilds the opening,
+replays each contribution, checks the signatures and finds your receipt under that head. If you kept
+only your contribution SHA-256, omit `-accepted` and its filename. The verifier still checks inclusion.
+The saved JSON also lets it compare the coordinator's signed promise to the published entry.
+
+**Optional cleanup (macOS or Linux).** After successful verification, keep your receipt, signed
+acceptance and any verification output you want outside the clone. If verification fails, keep the
+checkout and transcript to investigate. To reclaim the disk space used by your dedicated ceremony
+clone and the transcript inside it, run this from its `enygma_ceremony` directory. Review the path
+and size before confirming deletion.
+
+```sh
+clone=$(git rev-parse --show-toplevel) && du -sh "$clone" && cd "$(dirname "$clone")" && rm -rI -- "$clone"
+```
+
 ## Running a ceremony
 
 [RUNBOOK.md](RUNBOOK.md) is the organizers' checklist: the order of the steps below, from before
@@ -184,7 +249,8 @@ the release to the deployed keys, the announcements, and what each check does an
 1. On the Unix coordinator host, make the signing key with the program built from the commit to release
    (`go -C enygma_ceremony build -o /path/to/rayls-ceremony ./cmd/rayls-ceremony`):
    `/path/to/rayls-ceremony signing-key -out /srv/ceremony/sign.key` writes the key outside the checkout,
-   where step 4's coordinator reads it, and prints its public half. Set the repository variables
+   where step 4's coordinator reads it, and prints its public half. For the source quickstart, set
+   the public address and signing key in [join-ceremony](../join-ceremony). Set the matching repository variables
    `CEREMONY_URL=https://ceremony.example.org` and `CEREMONY_SIGN_KEY=<that public half>` (a
    ceremony's release is refused without it; a rehearsal's, tagged `ceremony-v1-rehearsal`, may
    have none), and push a tag `ceremony-v1`. The `ceremony-release` workflow builds the program, with the key built in,

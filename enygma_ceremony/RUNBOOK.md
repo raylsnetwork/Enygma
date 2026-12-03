@@ -48,6 +48,9 @@ its notice or its status: those come from the party the announcement is there to
      `https://host[:port]`), `CEREMONY_SIGN_KEY` against the public half `signing-key` printed (the
      workflow refuses a ceremony's release without one; only a tag ending in `-rehearsal` may have
      none), and `CEREMONY_GITHUB_APP` against the app; the workflow checks only their form.
+   - For the source quickstart, set the HTTPS URL, public signing key from `signing-key` and, if used,
+     public GitHub app client ID in [join-ceremony](../join-ceremony) before the commit is reviewed.
+     Reviewers compare these values with the release settings and the independent announcement.
 4. **Review the commit, before tagging.** Name at least two reviewers independent of the
    operator, and have them review the commit to be released; run `make ceremony-vulncheck` at it.
    Have them independently import the verified Hermez file, freshly export both protocols
@@ -70,17 +73,18 @@ its notice or its status: those come from the party the announcement is there to
    --clobber --repo <owner>/<repo>`, then `gh release verify-asset <tag> COMMANDS.txt --repo <owner>/<repo>`,
    then its sha256), the reviewers' statements and where they publish their results, the
    coordinator's address, the signing key's public half, and, for GitHub, the app's client ID,
-   name and owner: the program tells participants to compare the address and the app with the
-   announcement, and the README tells them to take their commands only from a `COMMANDS.txt` whose
-   sha256 matches it. The release's notes hold no command: anyone with write access can edit them;
-   its files and tag cannot change once it is published (immutable releases), which `gh release
-   verify <tag>` checks. Then check the organization's audit log (the organization's settings,
+   name and owner. For the [three-line participant quickstart](README.md#join-from-source), keep the default
+   branch `main` at the reviewed commit for the contribution window. Put the three commands in the independent
+   announcement. Participants using the
+   release's `COMMANDS.txt` compare its sha256 with the announcement. Keep commands out of release notes,
+   which anyone with write access can edit. Check the immutable release and its tag with
+   `gh release verify <tag>`. Then check the organization's audit log (the organization's settings,
    Logs, Audit log; a repository under a personal account has none, so keep the ceremony's in an
    organization), filtered to the repository, for changes to its Actions variables, the
    `CEREMONY_*` ones, since the release, and again at each phase's close: any is announced, with
    what it changed.
 6. **Trusted contributors.** Line up at least one contributor for the Phase 2 whom outsiders trust and who is independent of the operator. Each builds from the
-   announced commit (`go build`, not `go run`) or downloads and compares the sha256, contributes
+   announced commit (`go build` or `go run -buildvcs=true`) or downloads and compares the sha256, contributes
    from a machine, VM or account that runs nothing else, and publishes their receipt (and the
    sha256 it was built on) through their own channel at once.
 7. **Plan the rescue.** The coordinator draws turns among the least-served networks, so an

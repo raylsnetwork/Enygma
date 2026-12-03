@@ -229,7 +229,7 @@ func TestReceiptOnAcceptance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("transcript down %v: %v", down, err)
 		}
-		if want := fmt.Sprintf("accepted your contribution as number 1: sha256 %x", r.SHA256); !strings.Contains(out.String(), want) {
+		if want := fmt.Sprintf("accepted your contribution as number 1.\n  your contribution sha256 %x\n", r.SHA256); !strings.Contains(out.String(), want) {
 			t.Fatalf("transcript down %v: printed\n%s\nwant %q", down, out.String(), want)
 		}
 		if r.Confirmed == down || withToken.Load() {

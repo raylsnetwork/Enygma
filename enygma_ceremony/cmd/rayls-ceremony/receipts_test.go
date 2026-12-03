@@ -124,7 +124,7 @@ func TestContributePrev(t *testing.T) {
 		t.Fatal("a refused contribution was kept")
 	}
 	code, stdout, stderr := runCommand("contribute", "-in", p("p1-0"), "-out", p("p1-1"), "-prev", sha256Hex(t, p("p1-0")))
-	if code != 0 || !strings.Contains(stdout, "-head <the announced head>") {
+	if code != 0 || !strings.Contains(stdout, "-head 'ANNOUNCED_HEAD'") {
 		t.Fatalf("contribute -prev: exit %d\n%s%s", code, stdout, stderr)
 	}
 }
@@ -164,9 +164,11 @@ func TestCheckAdvice(t *testing.T) {
 		0:                   {false, true},
 	} {
 		got := checkAdvice(h, kind, nil)
-		command := got[strings.Index(got, "rayls-ceremony verify"):]
-		command = command[:strings.Index(command, "\n")]
-		if strings.Contains(command, "-srs-sha256") != want[0] || strings.Contains(got, "(for a Phase 2") != want[1] || !strings.Contains(command, "-head <the announced head>") {
+		_, args, found := strings.Cut(got, "rayls-ceremony verify ")
+		command, _, foundReceipt := strings.Cut(args, "\n    -mine ")
+		if !found || !foundReceipt || strings.Contains(command, "-srs-sha256") != want[0] ||
+			strings.Contains(got, "For Phase 2, add") != want[1] ||
+			!strings.Contains(command, "\n    -head 'ANNOUNCED_HEAD'") {
 			t.Errorf("kind %d: %q", kind, got)
 		}
 	}

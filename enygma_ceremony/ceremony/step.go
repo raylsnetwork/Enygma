@@ -197,13 +197,25 @@ func Describe(r io.Reader, size int64) (Info, error) {
 // a few, and a state a coordinator hands over could claim tens of
 // thousands). Nothing for anything else.
 func Circuits(i Info, most int) string {
+	return formatCircuits(i, most, "  circuit %s: constraint system sha256 %x\n")
+}
+
+// CircuitDigests lists the same circuit hashes with a shared heading for participants.
+func CircuitDigests(i Info, most int) string {
+	if len(i.Circuits) == 0 {
+		return ""
+	}
+	return "  Circuit constraint system SHA-256\n" + formatCircuits(i, most, "    %s  %x\n")
+}
+
+func formatCircuits(i Info, most int, row string) string {
 	var b strings.Builder
 	for j, name := range i.Circuits {
 		if j == most && most > 0 {
 			fmt.Fprintf(&b, "  and %d more circuits\n", len(i.Circuits)-j)
 			break
 		}
-		fmt.Fprintf(&b, "  circuit %s: constraint system sha256 %x\n", name, i.R1CS[j])
+		fmt.Fprintf(&b, row, name, i.R1CS[j])
 	}
 	return b.String()
 }

@@ -106,10 +106,10 @@ func TestJoin(t *testing.T) {
 		if want := fmt.Sprintf("your contribution sha256 %x", sha256.Sum256(readFile(t, state))); !strings.Contains(stdout, want) {
 			t.Fatalf("%s's join printed\n%s\nwant a line with %q", name, stdout, want)
 		}
-		if want := "-head <the announced head>"; !strings.Contains(stdout, want) { // audit H2: the check that counts
+		if want := "-head 'ANNOUNCED_HEAD'"; !strings.Contains(stdout, want) { // audit H2: the check that counts
 			t.Fatalf("%s's join printed\n%s\nwant a line with %q", name, stdout, want)
 		}
-		if want := "to Phase 1 for circuits of up to 8 constraints"; !strings.Contains(stdout, want) { // audit H1
+		if want := "\n  Phase 1 for circuits of up to 8 constraints\n"; !strings.Contains(stdout, want) { // audit H1
 			t.Fatalf("%s's join printed\n%s\nwant a line with %q", name, stdout, want)
 		}
 	}

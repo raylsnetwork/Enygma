@@ -38,7 +38,7 @@ func (c *Client) prefetchPhase2(ctx context.Context) error {
 		if s.Closed || pin == nil || s.SRS != hex.EncodeToString(pin[:]) || s.Contributions == 0 || c.prefix.NextIndex() > s.Contributions {
 			return nil
 		}
-		fmt.Fprintf(c.Out, "Checking the Phase 2 history through state %d before contributing.\n", s.Contributions)
+		fmt.Fprintf(c.Out, "Checking Phase 2 history through state %d.\n", s.Contributions)
 		if err := c.readPhase2History(ctx, s.Contributions); err != nil {
 			return err
 		}

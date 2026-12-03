@@ -811,7 +811,7 @@ func (c *Client) retrying(what string, err error, next string) {
 // contribute takes a turn: downloads the state, contributes, uploads, all
 // in memory, telling the coordinator throughout that it is still at it.
 func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result, error) {
-	fmt.Fprintf(c.Out, "Your turn: contributing on top of state %d.\n", turn.Index)
+	fmt.Fprintf(c.Out, "\nYour turn. Downloading state %d.\n", turn.Index)
 	c.event(Event{Stage: StageTurn, Index: turn.Index, Deadline: turn.Deadline, Session: c.session})
 	want, err := parseHash(turn.SHA256)
 	if err != nil {
@@ -819,7 +819,6 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	}
 	defer c.keepTurn(ctx)()
 
-	fmt.Fprintln(c.Out, "Downloading the latest state.")
 	c.event(Event{Stage: StageDownloading})
 	state, err := c.download(ctx, want)
 	if err != nil {
@@ -854,8 +853,8 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 			return Result{}, fmt.Errorf("stopping before drawing contribution randomness: %w", err)
 		}
 	}
-	fmt.Fprintf(c.Out, "It is %s; compare with the announcement.\n%s", phaseOf(info), ceremony.Circuits(info, circuitLines))
-	fmt.Fprintln(c.Out, "Contributing. Your randomness comes from this machine's operating system and is gone when this exits.")
+	fmt.Fprintf(c.Out, "\nCompare the phase and hashes with the announcement.\n  %s\n%s", phaseOf(info), ceremony.CircuitDigests(info, circuitLines))
+	fmt.Fprintln(c.Out, "\nContributing. The randomness comes from this machine.")
 	c.event(Event{Stage: StageContributing})
 	var next bytes.Buffer
 	contributeTo := c.Contribute
@@ -864,7 +863,7 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	}
 	receipt, err := contributeTo(bytes.NewReader(state), int64(len(state)), &next, func(p ceremony.Progress) {
 		if p.Part == ceremony.PartRandomizing {
-			fmt.Fprintf(c.Out, "Adding your randomness: about %s on this machine.\n", p.Estimate.Round(time.Second))
+			fmt.Fprintf(c.Out, "  Estimated time %s\n", p.Estimate.Round(time.Second))
 		}
 		c.event(Event{
 			Stage: StageContributing, Part: p.Part, Done: p.Done, Total: p.Total,
@@ -885,7 +884,7 @@ func (c *Client) contribute(ctx context.Context, turn coordinator.Reply) (Result
 	// "done" is checked against this, not taken on its word.
 	c.made = append(c.made, made{Receipt: receipt, phase: phase, registered: c.registered})
 	state = nil // the next state is all an upload needs
-	fmt.Fprintln(c.Out, "Uploading; the coordinator checks your contribution before answering.")
+	fmt.Fprintln(c.Out, "\nUploading for the coordinator to check.")
 	r, err := c.upload(ctx, next.Bytes())
 	if h := (*httpError)(nil); errors.Is(err, errTurnLost) || errors.Is(err, ErrUnauthorized) || errors.As(err, &h) && h.code >= 400 && h.code < 500 {
 		// Refused, not lost: unheard does not show it as one that may be in
@@ -935,13 +934,9 @@ func phaseOf(i ceremony.Info) string {
 	return i.Kind.String()
 }
 
-// accepted reports a contribution of this participant's that the
-// coordinator says it holds, as number index with sha256 hash. The receipt
-// is printed first, before anything else can fail (audit L5): a coordinator
-// stopping at the close right after its reply used to leave the head's
-// contributor with none. Then the transcript is read back: one that cannot
-// be read leaves the receipt standing, unconfirmed; one read that does not
-// hold it, or is no chain, is the coordinator contradicting itself.
+// accepted checks the coordinator's acceptance and prints the receipt before
+// reading back its transcript (audit L5). If the coordinator stops responding,
+// the participant still has the receipt to verify after the close.
 func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, of ceremony.Info, phase string, want attribution, already bool) (Result, error) {
 	description := "your contribution"
 	if already {
@@ -952,23 +947,31 @@ func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32
 			fmt.Fprintln(c.Out, "This run can check the contribution's GitHub account ID. Your saved hash does not identify its earlier display name.")
 		}
 	}
+	var acceptance string
 	if c.SignKey == nil {
 		if e := r.Entry; e == nil || e.Index != index || e.SHA256 != hex.EncodeToString(hash[:]) ||
 			prev != nil && e.Prev != hex.EncodeToString(prev[:]) || !want.matches(e.Participant, e.Identity) {
 			return Result{}, fmt.Errorf("the coordinator supplied no matching entry with the expected participant name and identity. Keep contribution sha256 %x", hash)
 		}
-		fmt.Fprintf(c.Out, "The coordinator accepted %s as number %d: sha256 %x\n", description, index, hash)
 	} else {
-		// Its word, until its signature checks: someone between the
-		// program and the coordinator, without its key, can say as much.
-		fmt.Fprintf(c.Out, "The coordinator says it accepted %s as number %d: sha256 %x. Checking its signature.\n", description, index, hash)
-		if err := c.signed(r, index, hash, prev, phase, want); err != nil {
+		var err error
+		acceptance, err = c.signed(r, index, hash, prev, phase, want)
+		if err != nil {
 			return Result{}, err
 		}
 	}
+	fmt.Fprintf(c.Out, "\nThe coordinator accepted %s as number %d.\n  your contribution sha256 %x\n", description, index, hash)
 	res := Result{Index: index, SHA256: hash, Of: of, Already: already}
 	if prev != nil {
 		res.Prev = *prev
+		fmt.Fprintf(c.Out, "  on top of sha256 %x\n", *prev)
+	}
+	if acceptance != "" {
+		fmt.Fprintf(c.Out, "  Signature verified for drand round %d (compare with the announcement).\n", r.Entry.Round)
+	}
+	fmt.Fprintln(c.Out, "\nPublish your contribution SHA-256 through your own channel.")
+	if acceptance != "" {
+		fmt.Fprintf(c.Out, "\nSave this signed acceptance as one line of JSON.\n%s\n", acceptance)
 	}
 	switch err := c.confirm(ctx, index, hash, prev, r); {
 	case err != nil && unreachable(ctx, err):
@@ -985,10 +988,9 @@ func (c *Client) accepted(ctx context.Context, r coordinator.Reply, index uint32
 // signed checks that r, the coordinator's acceptance of contribution index
 // with sha256 hash, built on prev when prev is not nil, of phase (as this run
 // read it from the state it contributed to; empty when this run made none),
-// is signed with the key announced (Client.SignKey; ADR 0009), and prints it
-// for the participant to keep: should the chain announced at the close not
-// hold their contribution, it shows the coordinator accepted it.
-func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, phase string, want attribution) error {
+// is signed with the key announced (Client.SignKey; ADR 0009). It returns
+// the JSON to print before reading back the public transcript.
+func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *[32]byte, phase string, want attribution) (string, error) {
 	var err error
 	switch e := r.Entry; {
 	case e == nil:
@@ -1007,27 +1009,24 @@ func (c *Client) signed(r coordinator.Reply, index uint32, hash [32]byte, prev *
 		err = e.CheckSig(c.SignKey, r.Phase)
 	}
 	if err != nil {
-		return fmt.Errorf("the coordinator's acceptance does not stand (%v): take your contribution as not accepted, "+
+		return "", fmt.Errorf("the coordinator's acceptance does not stand (%v): take your contribution as not accepted, "+
 			"publish its sha256 %x all the same, and tell the organizers", err, hash)
 	}
 	line, err := transcript.Acceptance{Phase: r.Phase, Entry: *r.Entry}.Line()
 	if err != nil {
-		return fmt.Errorf("the coordinator's acceptance cannot be written out (%v): take your contribution as not accepted, "+
+		return "", fmt.Errorf("the coordinator's acceptance cannot be written out (%v): take your contribution as not accepted, "+
 			"publish its sha256 %x all the same, and tell the organizers", err, hash)
 	}
 	if !want.matches(r.Entry.Participant, r.Entry.Identity) {
 		fmt.Fprintf(c.Out, "The coordinator signed a different attribution. Keep this signed record as evidence:\n%s\n", line)
-		return fmt.Errorf("the signed entry names a different participant or identity. Keep contribution sha256 %x and tell the organizers", hash)
+		return "", fmt.Errorf("the signed entry names a different participant or identity. Keep contribution sha256 %x and tell the organizers", hash)
 	}
 	if phase == "" {
 		// An earlier run's contribution: this run downloaded no state of
 		// the phase to check the one it names against.
-		fmt.Fprintln(c.Out, "This run made no contribution, so it could not check the phase the acceptance names against one it contributed to: compare it with the announcement yourself.")
+		fmt.Fprintln(c.Out, "For your earlier contribution, compare the phase in the signed receipt with the announcement.")
 	}
-	fmt.Fprintf(c.Out, "The coordinator signed its acceptance with the key announced, for drand round %d of %s: check they are the round "+
-		"and the phase announced. Keep this line, in a file: should the chain announced at the close not hold this contribution, it shows the "+
-		"coordinator accepted it (rayls-ceremony verify ... -accepted <the file>):\n%s\n", r.Entry.Round, printable(r.Phase), line)
-	return nil
+	return line, nil
 }
 
 // unheard prints the receipts of contributions this run made whose

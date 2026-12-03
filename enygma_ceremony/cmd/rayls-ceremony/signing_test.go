@@ -107,7 +107,8 @@ func TestSignedAcceptances(t *testing.T) {
 		t.Fatalf("join -sign-key <another key>: exit %d\n%s%s", code, stdout, stderr)
 	}
 	code, stdout, stderr := runCommand("join", "-url", url, "-name", "alice", "-sign-key", pub)
-	if code != 0 || !strings.Contains(stdout, "signed its acceptance with the key announced") || !strings.Contains(stdout, "-key "+pub+" -drand <the round announced for the phase> -accepted <a file holding the signed acceptance above>") {
+	if code != 0 || !strings.Contains(stdout, "Signature verified for drand round") ||
+		!strings.Contains(stdout, "-key "+pub) || !strings.Contains(stdout, "-drand 'ANNOUNCED_ROUND' -accepted 'ACCEPTANCE_FILE'") {
 		t.Fatalf("join -sign-key: exit %d\n%s%s", code, stdout, stderr)
 	}
 	line := acceptanceLine(t, stdout)
@@ -659,8 +660,9 @@ func TestSignedPhase2Join(t *testing.T) {
 	}
 
 	code, stdout, stderr = runCommand("join", "-url", srv.URL, "-name", "alice", "-sign-key", pub, "-srs-sha256", srs)
-	if code != 0 || !strings.Contains(stdout, "It is test's Phase 2, on the SRS of sha256 "+srs) ||
-		!strings.Contains(stdout, "circuit Committed: constraint system sha256 ") || !strings.Contains(stdout, "signed its acceptance with the key announced") {
+	if code != 0 || !strings.Contains(stdout, "test's Phase 2, on the SRS of sha256 "+srs) ||
+		!strings.Contains(stdout, "    Committed  "+sha256Hex(t, filepath.Join(r1cs, "Committed.r1cs"))) ||
+		!strings.Contains(stdout, "Signature verified for drand round") {
 		t.Fatalf("a signed Phase 2 join, pinned to the SRS: exit %d\n%s%s", code, stdout, stderr)
 	}
 	accepted := filepath.Join(t.TempDir(), "alice")
@@ -668,8 +670,10 @@ func TestSignedPhase2Join(t *testing.T) {
 		t.Fatal(err)
 	}
 	mine := sha256Hex(t, filepath.Join(dir, "state-1"))
-	if !strings.Contains(stdout, "to test's Phase 2 on the SRS of sha256 "+srs) {
-		t.Errorf("join's report does not name the protocol and the SRS:\n%s", stdout)
+	if strings.Count(stdout, "accepted your contribution") != 1 ||
+		!strings.Contains(stdout, "your contribution sha256 "+mine+"\n") ||
+		strings.Count(stdout, "\n{\"phase\":") != 1 || !strings.Contains(stdout, "\nAfter the close\n") {
+		t.Errorf("join should print one acceptance, a copyable receipt and the follow-up check:\n%s", stdout)
 	}
 	if code, _, _ := runCommand("join", "-url", srv.URL, "-srs-sha256", "zz"); code != 2 {
 		t.Errorf("join -srs-sha256 zz: exit %d, want 2", code)
