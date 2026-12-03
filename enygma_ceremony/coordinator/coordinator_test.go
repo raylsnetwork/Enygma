@@ -1110,20 +1110,26 @@ func TestPage(t *testing.T) {
 	}
 }
 
-// TestPageQuickstartMatchesGuide checks both platform commands against both READMEs.
+// TestPageQuickstartMatchesGuide checks the three steps against both READMEs.
 func TestPageQuickstartMatchesGuide(t *testing.T) {
 	for _, platform := range []struct {
-		id, lang string
+		id, lang, runPrefix string
 	}{
-		{"join-command", "sh"},
-		{"windows-join-command", "powershell"},
+		{"join-command", "sh", "./join-ceremony "},
+		{"windows-join-command", "powershell", "go run "},
 	} {
 		_, command, found := bytes.Cut(page, []byte(`<code id="`+platform.id+`">`))
 		command, _, ended := bytes.Cut(command, []byte("</code>"))
 		if !found || !ended || len(command) == 0 {
 			t.Fatalf("the coordinator page is missing %s", platform.id)
 		}
-		want := "\n```" + platform.lang + "\n" + html.UnescapeString(string(command)) + "\n```\n"
+		snippet := html.UnescapeString(string(command))
+		lines := strings.Split(snippet, "\n")
+		if len(lines) != 3 || !strings.HasPrefix(lines[0], "git clone ") ||
+			!strings.HasPrefix(lines[1], "cd ") || !strings.HasPrefix(lines[2], platform.runPrefix) {
+			t.Fatalf("the coordinator's %s must show clone, cd, and run on three lines", platform.id)
+		}
+		want := "\n```" + platform.lang + "\n" + snippet + "\n```\n"
 		for _, path := range []string{"../README.md", "../../README.md"} {
 			readme, err := os.ReadFile(path)
 			if err != nil {

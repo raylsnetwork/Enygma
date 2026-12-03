@@ -29,13 +29,12 @@ cd Enygma &&
 ./join-ceremony https://enygma-ceremony.rayls.com/
 ```
 
-### Windows PowerShell
+### Windows Terminal (PowerShell)
 
 ```powershell
 git clone --depth 1 https://github.com/raylsnetwork/Enygma
-if ($?) {
-    go -C .\Enygma\enygma_ceremony run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/
-}
+cd .\Enygma\enygma_ceremony
+go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/
 ```
 
 Compare the commit printed by the client with the commit published by the ceremony organizers.
