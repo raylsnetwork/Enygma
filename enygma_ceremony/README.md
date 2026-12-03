@@ -12,8 +12,8 @@ cd Enygma &&
 ```
 
 The launcher builds the client on your computer and uses the public signing key checked into the
-reviewed source for this URL. Compare the commit it prints with the independent ceremony
-announcement. During the contribution window, `main` points to that commit.
+reviewed source for this URL. Compare the commit it prints with the reviewed commit published by the
+ceremony organizers. During the contribution window, `main` points to that commit.
 
 With open registration, enter a display name or press Return to stay anonymous. If asked to sign in
 with GitHub, follow the device-code prompt in the terminal. Keep the terminal open while the client

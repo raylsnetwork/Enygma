@@ -17,7 +17,8 @@ as the operator.
 
 ## Join the setup ceremony
 
-With Git and Go 1.26 or later installed on macOS or Linux, run these commands in a terminal.
+When contributions are open, run these commands in a terminal on macOS or Linux with Git and
+Go 1.26 or later installed. [Check ceremony status](https://enygma-ceremony.rayls.com/)
 
 ```sh
 git clone --depth 1 https://github.com/raylsnetwork/Enygma &&
@@ -25,9 +26,9 @@ cd Enygma &&
 ./join-ceremony https://enygma-ceremony.rayls.com/
 ```
 
-Compare the commit printed by the client with the ceremony announcement. Keep the terminal open
-until the coordinator accepts your contribution. Save the contribution SHA-256 and signed
-acceptance JSON. [Participant guide](./enygma_ceremony/README.md#join-from-source)
+Compare the commit printed by the client with the commit published by the ceremony organizers.
+Keep the terminal open until the coordinator accepts your contribution. Save the contribution
+SHA-256 and signed acceptance JSON. [Participant guide](./enygma_ceremony/README.md#join-from-source)
 
 ## Repository layout
 
