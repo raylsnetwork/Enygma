@@ -107,7 +107,7 @@ func TestWindowsSealPublication(t *testing.T) {
 	})
 	args := append([]string{"phase2-seal", "-head", sha256Hex(t, p2next), "-unverified-beacon", beacon, "-keys", keys}, src...)
 	var stderr bytes.Buffer
-	if code := run(append(args, p2next), w, &stderr); code != 0 || !inspected {
+	if code := runFixtureCLI(append(args, p2next), w, &stderr); code != 0 || !inspected {
 		t.Fatalf("phase2-seal: exit %d, inspected staging=%v\n%s", code, inspected, &stderr)
 	}
 	recordPath := filepath.Join(keys, phase2SealFile)

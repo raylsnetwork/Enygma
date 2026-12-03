@@ -185,16 +185,13 @@ func TestVerify(t *testing.T) {
 	}
 }
 
-// TestBeacon: beacon -close-at names the first drand round out at least -turn
-// after the close, once the last turn is over (audit R-031), and a seal takes
-// its beacon one way, never both.
+// TestBeacon checks the round published after the submission deadline and
+// verification margin, and the round/time lookup commands.
 func TestBeacon(t *testing.T) {
 	needsCoordinator(t)
-	// Strictly after the close, the last turn and the margins to check its
-	// upload and to announce the head (audit L12; the remediation review,
-	// §3): 15:10:00 is a round's time, so the next.
-	code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "60m")
-	if want := "drand quicknet round 34444813, out at 2026-12-01T15:10:03Z"; code != 0 || !strings.Contains(stdout, want) {
+	// 14:10:00 is a round's time. Choose the next one.
+	code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z")
+	if want := "drand quicknet round 34443613, out at 2026-12-01T14:10:03Z"; code != 0 || !strings.Contains(stdout, want) {
 		t.Fatalf("beacon -close-at: exit %d\n%s%s\nwant %q", code, stdout, stderr, want)
 	}
 	// -when says when a round comes out, or came out, as a verifier checks a
@@ -213,21 +210,17 @@ func TestBeacon(t *testing.T) {
 	if code, stdout, stderr := runCommand("beacon", "-when", "34444813", "-turn", "5m"); code != 2 {
 		t.Fatalf("beacon -when -turn: exit %d, want 2\n%s%s", code, stdout, stderr)
 	}
-	// A zero -turn is no turn to beacon, but 60 minutes to coordinate (audit I13).
-	if code, stdout, stderr := runCommand("beacon", "-close-at", "2026-12-01T14:00:00Z", "-turn", "0"); code != 2 {
-		t.Fatalf("beacon -turn 0: exit %d, want 2\n%s%s", code, stdout, stderr)
-	}
 	// No round is out in 2400: quicknet's last is in 2315.
-	if code, stdout, stderr := runCommand("beacon", "-close-at", "2400-01-01T00:00:00Z", "-turn", "60m"); code != 1 || !strings.Contains(stderr, "no such round") {
+	if code, stdout, stderr := runCommand("beacon", "-close-at", "2400-01-01T00:00:00Z"); code != 1 || !strings.Contains(stderr, "no such round") {
 		t.Fatalf("beacon for a close in 2400: exit %d\n%s%s", code, stdout, stderr)
 	}
-	// coordinate refuses a round out before the last turn, and its check, can end.
+	// coordinate refuses a round at the boundary of its verification margin.
 	dir := t.TempDir()
 	if code, stdout, stderr := runCommand("phase1-new", "-size", "8", "-out", filepath.Join(dir, "state-0")); code != 0 {
 		t.Fatalf("phase1-new: %d\n%s%s", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand("coordinate", "-dir", dir, "-insecure-http", "-close-at", "2026-12-01T14:00:00Z", "-drand", "34444612"); code != 1 || !strings.Contains(stderr, "announce a later round") {
-		t.Fatalf("coordinate -drand out at the end of the last turn: exit %d\n%s%s", code, stdout, stderr)
+	if code, stdout, stderr := runCommand("coordinate", "-dir", dir, "-insecure-http", "-close-at", "2026-12-01T14:00:00Z", "-drand", "34443612"); code != 1 || !strings.Contains(stderr, "announce a later round") {
+		t.Fatalf("coordinate -drand out at the end of the margin: exit %d\n%s%s", code, stdout, stderr)
 	}
 	code, stdout, stderr = runCommand("phase1-seal", "-rehearsal", "-unverified-beacon", strings.Repeat("a5", 32), "-drand", "1000",
 		"-head", strings.Repeat("0", 64), "-out", "srs", "p1-1")
@@ -408,9 +401,52 @@ func readFile(t *testing.T, path string) []byte {
 	return data
 }
 
-// runCommand runs the command line args and returns its exit code and output.
+// runCommand runs the CLI with fixture commands available.
 func runCommand(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
-	code := run(args, &stdout, &stderr)
+	code := runFixtureCLI(args, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
+}
+
+func TestPublicCLIRequiresSignedPhase2(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"phase1-new"}, `unknown command "phase1-new"`},
+		{[]string{"phase1-seal"}, `unknown command "phase1-seal"`},
+		{[]string{"srs-import", "-rehearsal"}, "flag provided but not defined: -rehearsal"},
+		{[]string{"coordinate", "-rehearsal"}, "flag provided but not defined: -rehearsal"},
+		{[]string{"phase2-seal", "-unverified-beacon", strings.Repeat("11", 32)}, "flag provided but not defined: -unverified-beacon"},
+		{[]string{"phase2-seal", "-unsigned"}, "flag provided but not defined: -unsigned"},
+		{[]string{"join", "-url", "ftp://127.0.0.1", "-sign-key", ""}, "give the coordinator's announced public -sign-key"},
+		{[]string{"join", "-url", "ftp://127.0.0.1", "-sign-key", strings.Repeat("ab", 32), "-srs-sha256", strings.Repeat("cd", 32)}, "must be the pinned Hermez import"},
+	} {
+		t.Run(strings.Join(tt.args[:min(2, len(tt.args))], " ")+"/"+tt.want, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(tt.args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), tt.want) {
+				t.Fatalf("exit %d, want 2 and %q\n%s%s", code, tt.want, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestJoinDiscoversSigningKey(t *testing.T) {
+	_, addr, server, _, key := signedPhase(t)
+	defer server.Release()
+	server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"join", "-url", addr, "-name", "alice"}, &stdout, &stderr)
+	want := fmt.Sprintf("Public signing key %s and drand round %d from the coordinator.", key, server.SignRound())
+	if code != 1 || !strings.Contains(stderr.String(), "the phase is closed") || !strings.Contains(stdout.String(), want) {
+		t.Fatalf("join exit %d, want the published identity and a closed phase\n%s%s", code, &stdout, &stderr)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"join", "-url", addr, "-sign-key", strings.Repeat("ab", 32)}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "the key announced") || strings.Contains(stdout.String(), want) {
+		t.Fatalf("join exit %d, want the key mismatch\n%s%s", code, &stdout, &stderr)
+	}
 }

@@ -54,9 +54,12 @@ func keyFlag(fs *flag.FlagSet, name, usage string) func() (ed25519.PublicKey, er
 
 // verificationKey reads the operator's choice before reading the transcript.
 // Removing signatures from an archive must never select unsigned verification.
-func verificationKey(fs *flag.FlagSet, rehearsal *bool) (func() (ed25519.PublicKey, error), *bool) {
+func verificationKey(fs *flag.FlagSet, rehearsal *bool, allowUnsigned bool) (func() (ed25519.PublicKey, error), *bool) {
 	read := keyFlag(fs, "key", "the announced public key: every contribution must be signed with it")
-	unsigned := fs.Bool("unsigned", false, "the phase was explicitly announced as unsigned: refuse entries bearing a signature or signing round")
+	unsigned := new(bool)
+	if allowUnsigned {
+		fs.BoolVar(unsigned, "unsigned", false, "verify an archived unsigned transcript")
+	}
 	return func() (ed25519.PublicKey, error) {
 		if *unsigned {
 			if flagGiven(fs, "key") {
@@ -66,7 +69,10 @@ func verificationKey(fs *flag.FlagSet, rehearsal *bool) (func() (ed25519.PublicK
 		}
 		key, err := read()
 		if err == nil && key == nil && !*rehearsal {
-			return nil, fmt.Errorf("%w: give -key <the announced public key>, or -unsigned for a phase announced as unsigned", errUsage)
+			if allowUnsigned {
+				return nil, fmt.Errorf("%w: give -key <the announced public key>, or -unsigned for a phase announced as unsigned", errUsage)
+			}
+			return nil, fmt.Errorf("%w: give -key <the announced public key>", errUsage)
 		}
 		return key, err
 	}, unsigned
@@ -157,9 +163,8 @@ func readSigningKey(path string) (ed25519.PrivateKey, error) {
 // signingKeyFlag declares -sign-key FILE, for coordinate and append, and
 // returns its reader: nil when not given. The key must be the one the
 // program was built with, when it was built with one.
-func signingKeyFlag(fs *flag.FlagSet) func(w io.Writer) (ed25519.PrivateKey, error) {
-	path := fs.String("sign-key", "", "a file holding the key to sign each accepted contribution with (rayls-ceremony signing-key), whose public half is announced; "+
-		"a phase is signed from its first contribution or not at all")
+func signingKeyFlag(fs *flag.FlagSet, required bool) func(w io.Writer) (ed25519.PrivateKey, error) {
+	path := fs.String("sign-key", "", "the coordinator's private signing key file (see signing-key)")
 	return func(w io.Writer) (ed25519.PrivateKey, error) {
 		built, err := builtKey()
 		if err != nil {
@@ -168,6 +173,9 @@ func signingKeyFlag(fs *flag.FlagSet) func(w io.Writer) (ed25519.PrivateKey, err
 		if *path == "" {
 			if built != nil {
 				return nil, fmt.Errorf("%w: this program was built for the signing key %x: give -sign-key, the file holding it", errUsage, []byte(built))
+			}
+			if required {
+				return nil, fmt.Errorf("%w: give -sign-key with the coordinator's private key file", errUsage)
 			}
 			return nil, nil
 		}

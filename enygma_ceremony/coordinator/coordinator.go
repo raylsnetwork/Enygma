@@ -112,7 +112,7 @@ type Config struct {
 	FairPrefix4, FairPrefix6 int
 	// DrandRound is the drand quicknet round announced as the phase's
 	// beacon (audit L12), with CloseAt: New refuses one out sooner than
-	// CloseAt plus Turn plus BeaconMargin, so every turn, its upload
+	// CloseAt plus BeaconMargin, so every turn, its upload
 	// checked, ends before it, the head announced too; and the closed
 	// marker records it, for the seal to hold to. Zero, with CloseAt zero
 	// too, takes the phase's schedule (ScheduleFile), if it has one.
@@ -190,9 +190,11 @@ type Config struct {
 	Away time.Duration
 	// Poll is how often queued participants are told to ask (5 seconds).
 	Poll time.Duration
-	// CloseAt, when set, is when the phase stops handing out turns; zero,
-	// with DrandRound zero too, takes the phase's schedule, if it has one.
+	// CloseAt is the submission deadline, taken from the saved schedule if omitted.
 	CloseAt time.Time
+	// RequireSchedule requires a deadline and derives its quicknet round
+	// when the operator has not supplied one.
+	RequireSchedule bool
 	// Notice is a message for participants, shown on the page and by their program.
 	Notice string
 	// ReleaseURL is the ceremony's GitHub release, where participants get
@@ -515,6 +517,18 @@ func New(cfg Config) (_ *Server, err error) {
 		}
 		cfg.CloseAt, cfg.DrandRound = sched.closes, sched.round
 	}
+	if cfg.RequireSchedule && cfg.DrandRound == 0 {
+		switch {
+		case cfg.CloseAt.IsZero():
+			return nil, errors.New("coordinator: give -close-at for a new run")
+		case cfg.CloseAt.Equal(sched.closes):
+			cfg.DrandRound = sched.round
+		default:
+			if cfg.DrandRound, err = BeaconRound(cfg.CloseAt); err != nil {
+				return nil, fmt.Errorf("coordinator: %w", err)
+			}
+		}
+	}
 	// Its turn goes with it: taken only when the schedule is (as given, or
 	// kept), not by a run that replaces it.
 	if sched.round != 0 && cfg.Turn == 0 && cfg.DrandRound == sched.round && cfg.CloseAt.Equal(sched.closes) {
@@ -628,14 +642,9 @@ func New(cfg Config) (_ *Server, err error) {
 		if err != nil {
 			return nil, fmt.Errorf("coordinator: DrandRound: %w", err)
 		}
-		// No turn is handed out after the close, so the last ends by
-		// CloseAt plus Turn; its upload is checked within CheckBudget, and
-		// the head announced within AnnounceMargin (audit L12; the
-		// remediation review, §3): every contribution is settled, and the
-		// head announced, before the round is out.
-		if earliest := cfg.CloseAt.Add(cfg.Turn + BeaconMargin); !beaconAt.After(earliest) {
-			return nil, fmt.Errorf("coordinator: drand round %d is out at %s, not after the close plus a turn plus %s (%s): "+
-				"the last turn could end as the beacon is known; announce a later round (rayls-ceremony beacon -close-at -turn)",
+		if earliest := cfg.CloseAt.Add(BeaconMargin); !beaconAt.After(earliest) {
+			return nil, fmt.Errorf("coordinator: drand round %d is out at %s, before or at the submission deadline plus %s (%s); "+
+				"announce a later round (rayls-ceremony beacon -close-at)",
 				cfg.DrandRound, beaconAt.UTC().Format(time.RFC3339), BeaconMargin, earliest.UTC().Format(time.RFC3339))
 		}
 	}
@@ -757,6 +766,8 @@ func New(cfg Config) (_ *Server, err error) {
 		if err := writeSchedule(cfg.Dir, cfg.CloseAt, cfg.DrandRound, cfg.Turn); err != nil {
 			return nil, err
 		}
+		cfg.Log.Printf("submission deadline %s. Beacon uses drand quicknet round %d",
+			cfg.CloseAt.UTC().Format(time.RFC3339), cfg.DrandRound)
 	case sched.round != 0 && !bound && cfg.DrandRound == 0:
 		// Replaced, before it binds, by a schedule with no round: none kept.
 		cfg.Log.Printf("WARNING: phase in %s: its schedule (%s), to close at %s with drand round %d, is removed, as the phase has no "+
@@ -861,11 +872,16 @@ const (
 	AnnounceMargin = 5 * time.Minute
 )
 
-// BeaconMargin is how long, past the close and the last turn, the
+// BeaconMargin is how long, past the submission deadline, the
 // announced drand round (Config.DrandRound) must come out: CheckBudget to
 // check the last upload, and AnnounceMargin to announce the head. New
 // refuses a round sooner; beacon names the first round after.
 const BeaconMargin = CheckBudget + AnnounceMargin
+
+// BeaconRound returns the first quicknet round after the deadline and margin.
+func BeaconRound(deadline time.Time) (uint64, error) {
+	return drand.RoundAt(deadline.Add(BeaconMargin).Add(time.Nanosecond))
+}
 
 // ClosedWith is when the phase in dir closed, and the drand round it closed
 // with, as its closed marker records them (ClosedFile, Config.DrandRound):
@@ -972,7 +988,7 @@ const ClosedFile = "closed"
 // is held.
 func (s *Server) advance(now time.Time) {
 	if !s.closed && !s.cfg.CloseAt.IsZero() && !now.Before(s.cfg.CloseAt) {
-		s.cfg.Log.Printf("closed, as scheduled: no new turns")
+		s.cfg.Log.Printf("closed, as scheduled: submission deadline reached")
 		s.closed = true
 		mark := []byte(s.cfg.CloseAt.UTC().Format(time.RFC3339) + "\n")
 		if s.cfg.DrandRound != 0 {
@@ -988,7 +1004,7 @@ func (s *Server) advance(now time.Time) {
 	if t := s.turn; t != nil && !t.uploading {
 		why := ""
 		switch {
-		case now.After(t.deadline):
+		case now.After(t.deadline), now.Equal(s.cfg.CloseAt):
 			why = "turn ran out"
 		case now.Sub(t.seen) > s.cfg.TurnPresence:
 			why = "program stopped answering during their turn"
@@ -1027,7 +1043,11 @@ func (s *Server) advance(now time.Time) {
 		if i := s.draw(now); i >= 0 {
 			w := s.queue[i]
 			s.queue = slices.Delete(s.queue, i, i+1)
-			s.turn = &turn{p: w.p, started: now, seen: now, deadline: now.Add(s.cfg.Turn)}
+			deadline := now.Add(s.cfg.Turn)
+			if closes := s.cfg.CloseAt; !closes.IsZero() && closes.Before(deadline) {
+				deadline = closes
+			}
+			s.turn = &turn{p: w.p, started: now, seen: now, deadline: deadline}
 			s.cfg.Log.Printf("%s's turn (from %s, network %s, given %d turns), on top of state %d, until %s",
 				w.p.name, w.p.addr, w.p.network, s.served(w.p), s.latest.index, s.turn.deadline.Format(time.TimeOnly))
 			// Charged as drawn, used or not (audit H3, R-019): a turn whose
@@ -2396,15 +2416,15 @@ func (s *Server) handleContribution(w http.ResponseWriter, r *http.Request) {
 // contribution, and returns the file and its sha256.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, deadline time.Time, prevSize int64) (string, [32]byte, error) {
 	rc := http.NewResponseController(w)
-	deadline = s.wall(deadline)
-	if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	wallDeadline := s.wall(deadline)
+	if err := rc.SetReadDeadline(wallDeadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return "", [32]byte{}, err
 	}
 	// Over HTTP/2, the server's WriteTimeout runs on a stream that is only
 	// reading, and reset every upload slower than it (audit L8). The write
 	// deadline comes replyTime after the read one, so an upload cut short
 	// is answered, and one that came in whole goes on to its check.
-	if err := rc.SetWriteDeadline(deadline.Add(replyTime)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := rc.SetWriteDeadline(wallDeadline.Add(replyTime)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return "", [32]byte{}, err
 	}
 	// A contribution is the size of the state it builds on, but for the
@@ -2416,6 +2436,9 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, deadline time.T
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(f, h), body)
+	if closes := s.cfg.CloseAt; err == nil && !closes.IsZero() && !s.cfg.now().Before(closes) {
+		err = os.ErrDeadlineExceeded
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -2463,6 +2486,9 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 		s.late++
 		return transcript.Entry{}, fmt.Errorf("%w: %v: add nothing more to this phase", errLate, err)
 	}
+	if closes := s.cfg.CloseAt; !closes.IsZero() && (s.closed || !s.cfg.now().Before(closes)) {
+		return transcript.Entry{}, errors.New("the submission deadline has passed")
+	}
 	prev := s.latest
 	tmp, hash, err := copyIn(in, filepath.Join(s.cfg.Dir, "incoming"))
 	if err != nil {
@@ -2474,6 +2500,9 @@ func (s *Server) Append(in, name string) (transcript.Entry, error) {
 			s.cfg.Log.Printf("removing %s: %v", tmp, err)
 		}
 	}()
+	if closes := s.cfg.CloseAt; !closes.IsZero() && !s.cfg.now().Before(closes) {
+		return transcript.Entry{}, errors.New("the submission deadline passed while reading the contribution")
+	}
 	if err := s.cfg.check(s.path(prev.index), tmp); err != nil {
 		return transcript.Entry{}, fmt.Errorf("%s is no contribution on top of state %d, the latest: %w", in, prev.index, err)
 	}

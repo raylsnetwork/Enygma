@@ -191,6 +191,82 @@ func TestSignedAcceptanceRound(t *testing.T) {
 	}
 }
 
+func TestDiscoverSigningIdentity(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey := hex.EncodeToString(pub)
+	start, mine := strings.Repeat("00", 32), strings.Repeat("11", 32)
+	phase := transcript.Phase(ceremony.Info{Kind: ceremony.KindPhase1, N: 8})
+	signed := func(key ed25519.PrivateKey, round uint64) transcript.Entry {
+		return transcript.Sign(key, phase, transcript.Entry{
+			Index: 1, Participant: "alice", Identity: "open:a", Prev: start, SHA256: mine,
+			At: time.Unix(1, 0).UTC(), Round: round,
+		})
+	}
+	entry := signed(key, 7)
+	for _, tc := range []struct {
+		name           string
+		publishedKey   string
+		publishedRound uint64
+		pinnedRound    uint64
+		entry          transcript.Entry
+		wantError      string
+		wantRegister   bool
+	}{
+		{"uses the advertised identity", publicKey, 7, 0, entry, "", true},
+		{"rejects a missing key", "", 7, 0, entry, "valid Ed25519 public signing key", false},
+		{"rejects a malformed key", "invalid", 7, 0, entry, "valid Ed25519 public signing key", false},
+		{"rejects a missing round", publicKey, 0, 0, entry, "did not publish a drand round", false},
+		{"checks the receipt's signing key", publicKey, 7, 0, signed(otherKey, 7), "is not signed with the key", true},
+		{"checks the receipt's round", publicKey, 7, 0, signed(key, 8), "signed for drand round 8, not 7", true},
+		{"honors an explicit round pin", publicKey, 7, 8, entry, "signs for drand round 7, not 8", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered atomic.Bool
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/config":
+					_ = json.NewEncoder(w).Encode(coordinator.ClientConfig{
+						Auth: coordinator.AuthOpen, SignKey: tc.publishedKey, DrandRound: tc.publishedRound,
+					})
+				case "/v1/register":
+					registered.Store(true)
+					_, _ = w.Write([]byte(`{"token":"t","participant":"alice","identity":"open:a"}`))
+				case "/v1/turn":
+					_ = json.NewEncoder(w).Encode(coordinator.Reply{Status: coordinator.Done, Index: 1, SHA256: mine, Phase: phase, Entry: &tc.entry})
+				case "/v1/transcript":
+					_ = json.NewEncoder(w).Encode(transcript.Transcript{Start: start, Contributions: []transcript.Entry{tc.entry}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			var out bytes.Buffer
+			c := &Client{
+				URL: srv.URL, HTTP: srv.Client(), Name: "alice", Mine: mine, Out: &out,
+				DiscoverSigningKey: true, Round: tc.pinnedRound,
+			}
+			res, err := c.Run(context.Background())
+			if tc.wantError == "" {
+				if err != nil || !res.Confirmed || !strings.Contains(out.String(), "Signature verified for drand round 7") {
+					t.Fatalf("verified receipt: %v, confirmed %v\n%s", err, res.Confirmed, &out)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("error = %v, want %q\n%s", err, tc.wantError, &out)
+			}
+			if got := registered.Load(); got != tc.wantRegister {
+				t.Fatalf("registered = %v, want %v", got, tc.wantRegister)
+			}
+		})
+	}
+}
+
 // The public copy must contain the same signed statement even when an entry
 // with the same state hash occupies the expected slot.
 func TestPublicAcceptanceMatches(t *testing.T) {

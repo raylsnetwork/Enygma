@@ -112,7 +112,7 @@ func TestDenyFile(t *testing.T) {
 	var out lockedBuffer
 	exited := make(chan int, 1)
 	go func() {
-		exited <- run([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr, "-deny-file", deny}, &out, &out)
+		exited <- runFixtureCLI([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr, "-deny-file", deny}, &out, &out)
 	}()
 	var interrupt, reload chan<- os.Signal
 	for interrupt == nil || reload == nil {
@@ -183,7 +183,7 @@ func runBriefly(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var out lockedBuffer
 	exited := make(chan int, 1)
-	go func() { exited <- run(args, &out, &out) }()
+	go func() { exited <- runFixtureCLI(args, &out, &out) }()
 	select {
 	case code := <-exited:
 		return code, out.String()
@@ -285,7 +285,7 @@ func TestSIGHUP(t *testing.T) {
 		}
 		var out lockedBuffer
 		exited := make(chan int, 1)
-		go func() { exited <- run(args, &out, &out) }()
+		go func() { exited <- runFixtureCLI(args, &out, &out) }()
 		var interrupt, reload chan<- os.Signal
 		for interrupt == nil || reload == nil {
 			select {

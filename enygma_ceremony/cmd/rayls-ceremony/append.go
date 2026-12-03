@@ -41,11 +41,12 @@ func sealKeyFlag(key ed25519.PrivateKey) string {
 // state as its next state, with its entry: the rescue for a contributor
 // lined up who got no turn (ADR 0008). It takes the phase directory's
 // lock, as a coordinator does, so it refuses a directory one is serving.
-func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
+func (cli ceremonyCLI) appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 	dir := fs.String("dir", "", "the phase's directory, which no coordinator is serving")
 	in := fs.String("in", "", "the contribution, made with rayls-ceremony contribute on the phase's latest state")
 	name := fs.String("name", "", "the contributor's name, as the transcript shows it")
-	signKeyIn := signingKeyFlag(fs)
+	production := cli.fixtureFlags == nil
+	signKeyIn := signingKeyFlag(fs, production)
 	return func(args []string, w io.Writer) error {
 		if err := supported(); err != nil {
 			return err
@@ -67,7 +68,7 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		// Its warnings (a state set aside, an entry synced past the
 		// cut-off) are the operator's to read.
-		c, err := coordinator.New(coordinator.Config{Dir: *dir, SignKey: signKey, Log: log.New(w, "", 0)})
+		c, err := coordinator.New(coordinator.Config{Dir: *dir, RequireSchedule: production, SignKey: signKey, Log: log.New(w, "", 0)})
 		if err != nil {
 			return err
 		}
@@ -75,6 +76,9 @@ func appendCmd(fs *flag.FlagSet) func([]string, io.Writer) error {
 		start, err := ceremony.Inspect(transcript.Path(*dir, 0)) // before the state is added, which then stands
 		if err != nil {
 			return err
+		}
+		if production && (start.Kind != ceremony.KindPhase2 || start.SRS != pinnedSRS) {
+			return fmt.Errorf("append requires a Phase 2 transcript on the pinned Hermez SRS")
 		}
 		e, err := c.Append(*in, *name)
 		if err != nil {

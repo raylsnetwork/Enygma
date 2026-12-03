@@ -221,7 +221,7 @@ func statusOf(t *testing.T, args ...string) coordinator.Status {
 	t.Cleanup(func() { stopSignals = notify })
 	var out lockedBuffer
 	exited := make(chan int, 1)
-	go func() { exited <- run(append(args, "-listen", addr), &out, &out) }()
+	go func() { exited <- runFixtureCLI(append(args, "-listen", addr), &out, &out) }()
 	var interrupt chan<- os.Signal
 	select {
 	case interrupt = <-stops:

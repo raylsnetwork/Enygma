@@ -195,7 +195,7 @@ pre {
   overflow-wrap: anywhere;
 }
 pre code { font: inherit; }
-.join-command { margin-top: 0; white-space: pre; overflow-x: auto; }
+.join-command { white-space: pre; overflow-x: auto; }
 summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; }
 summary:hover { color: var(--fg); }
 .contribute details { margin-top: 13px; }
@@ -351,14 +351,25 @@ footer { padding: 24px 0 36px; color: var(--subtle); font: 12px/1.6 var(--mono);
     <div>
       <h2 id="contribute-title">Join the ceremony</h2>
       <p class="hint" id="join-state">Waiting for the coordinator’s status.</p>
+      <p class="hint">To build from source, install <a href="https://git-scm.com/install/">Git</a> and <a href="https://go.dev/doc/install">Go 1.26 or later</a>. Check <code>git --version</code> and <code>go version</code> in a new terminal.</p>
       <a class="quickstart-link" id="quickstart-link" href="https://github.com/raylsnetwork/Enygma#join-the-setup-ceremony" hidden>Open GitHub quickstart ↗</a>
     </div>
     <div>
       <div id="source-quickstart" hidden>
-        <pre class="join-command" tabindex="0" aria-label="Terminal commands"><code id="join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma &amp;&amp;
+        <details open>
+          <summary>macOS or Linux</summary>
+          <pre class="join-command" tabindex="0" aria-label="macOS or Linux terminal commands"><code id="join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma &amp;&amp;
 cd Enygma &amp;&amp;
 ./join-ceremony https://enygma-ceremony.rayls.com/</code></pre>
-        <p class="hint">On macOS or Linux, use Git and Go 1.26 or later. Copy the commands from GitHub and compare the commit the client prints with the one the organizers published.</p>
+        </details>
+        <details>
+          <summary>Windows PowerShell</summary>
+          <pre class="join-command" tabindex="0" aria-label="Windows PowerShell commands"><code id="windows-join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma
+if ($?) {
+    go -C .\Enygma\enygma_ceremony run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/
+}</code></pre>
+        </details>
+        <p class="hint">Copy the commands for your platform from GitHub and compare the client’s commit with the ceremony announcement.</p>
         <p class="hint" id="join-auth"></p>
         <p class="hint">Leave the terminal open until the coordinator accepts your contribution. Save the contribution SHA-256 and signed acceptance JSON.</p>
       </div>
@@ -527,11 +538,11 @@ function renderParameters(s) {
   const shown = one ? "" : (srs + circuits(s)).replace(/^\n/, "");
   el("phase2-srs").hidden = !shown;
   text("phase2-srs", shown ? shown + "\nCompare them with the ceremony's announcement." : "");
-  // The client uses the key pinned by the participant. The page displays the coordinator's reported key and round.
+  // Show the coordinator's reported signing key and round for comparison with the announcement.
   el("signing").hidden = !s.sign_key;
   text("signing", !s.sign_key ? "" : `This phase's acceptances are signed with the key ${s.sign_key}` +
     (s.drand_round ? `, for drand round ${s.drand_round}` : "") +
-    ".\nCompare them with the ceremony's announcement: your program takes the key from the release, or from you.");
+    ".\nCompare them with the ceremony's announcement.");
 }
 
 // circuits lists a Phase 2's circuits, each with its constraint system's sha256, as the server says.

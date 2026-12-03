@@ -98,7 +98,7 @@ func TestSealHoldsToTheSchedule(t *testing.T) {
 func TestCloseInWholeSeconds(t *testing.T) {
 	const fine = "2030-12-08T15:00:00.5Z"
 	for _, args := range [][]string{
-		{"beacon", "-close-at", fine, "-turn", "60m"},
+		{"beacon", "-close-at", fine},
 		{"phase1-seal", "-transcript", t.TempDir(), "-head", strings.Repeat("ab", 32), "-include", strings.Repeat("ab", 32),
 			"-drand", "1000", "-close-at", fine, "-out", filepath.Join(t.TempDir(), "srs")},
 	} {

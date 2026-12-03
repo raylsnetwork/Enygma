@@ -46,7 +46,7 @@ func TestCoordinateStops(t *testing.T) {
 	var out lockedBuffer
 	exited := make(chan int, 1)
 	go func() {
-		exited <- run([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, &out, &out)
+		exited <- runFixtureCLI([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, &out, &out)
 	}()
 	var interrupt chan<- os.Signal
 	select {
@@ -121,7 +121,7 @@ func TestCoordinateAfterTheRound(t *testing.T) {
 	var out lockedBuffer
 	exited := make(chan int, 1)
 	go func() {
-		exited <- run([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, &out, &out)
+		exited <- runFixtureCLI([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, &out, &out)
 	}()
 	select {
 	case interrupt := <-signals:
@@ -270,7 +270,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		var out lockedBuffer
 		exited := make(chan int, 1)
 		go func() {
-			exited <- run(append(coordinate, "-listen", addr), &out, &out)
+			exited <- runFixtureCLI(append(coordinate, "-listen", addr), &out, &out)
 		}()
 		var interrupt chan<- os.Signal
 		select {
@@ -286,7 +286,7 @@ func TestCoordinateAnswersAfterItStops(t *testing.T) {
 		}
 		if c.contributed {
 			var joined lockedBuffer
-			if code := run(append([]string{"join", "-url", url, "-name", "bob"}, joinArgs...), &joined, &joined); code != 0 {
+			if code := runFixtureCLI(append([]string{"join", "-url", url, "-name", "bob"}, joinArgs...), &joined, &joined); code != 0 {
 				t.Fatalf("bob's join: %d\n%s", code, joined.String())
 			}
 		}

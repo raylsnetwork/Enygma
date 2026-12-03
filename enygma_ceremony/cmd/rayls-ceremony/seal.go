@@ -117,13 +117,12 @@ func (c chain) included() []string {
 // and it names the receipts of the contributors lined up (-include). Only a
 // rehearsal (-rehearsal) seals files given alone, which carry none of that,
 // or a chain no receipt is required in (the remediation review, §2).
-func chainFlags(fs *flag.FlagSet, rehearsal *bool) *chainChoice {
-	keyIn, unsigned := verificationKey(fs, rehearsal)
+func chainFlags(fs *flag.FlagSet, rehearsal *bool, fixtures bool) *chainChoice {
+	keyIn, unsigned := verificationKey(fs, rehearsal, fixtures)
 	return &chainChoice{
-		dir:  fs.String("transcript", "", "the phase's transcript directory (as verify downloads it): its contributions, in order"),
-		head: fs.String("head", "", "the sha256 of the phase's last contribution, as announced at the close: what is sealed must end there"),
-		include: fs.String("include", "", "the receipts (sha256s, comma-separated) of contributors lined up for the phase, as they published them: each must be in the chain sealed; "+
-			"at least one, but in a rehearsal"),
+		dir:       fs.String("transcript", "", "the phase's transcript directory (as verify downloads it): its contributions, in order"),
+		head:      fs.String("head", "", "the sha256 of the phase's last contribution, as announced at the close: what is sealed must end there"),
+		include:   fs.String("include", "", "comma-separated SHA-256 receipts from trusted contributors; at least one required"),
 		keyIn:     keyIn,
 		unsigned:  unsigned,
 		rehearsal: rehearsal,
@@ -146,7 +145,7 @@ func (cc *chainChoice) usage(args []string) (head string, receipts [][32]byte, k
 		return "", nil, nil, fmt.Errorf("%w: -head is the sha256 of the last contribution, as announced at the close", errUsage)
 	}
 	if (*cc.dir == "") == (len(args) == 0) {
-		return "", nil, nil, fmt.Errorf("%w: give -transcript (or, for a rehearsal, the contributions in order), not both", errUsage)
+		return "", nil, nil, fmt.Errorf("%w: give the transcript directory with -transcript", errUsage)
 	}
 	if receipts, err = sha256List(*cc.include); err != nil {
 		return "", nil, nil, fmt.Errorf("%w: -include: %v", errUsage, err)
@@ -156,11 +155,11 @@ func (cc *chainChoice) usage(args []string) (head string, receipts [][32]byte, k
 	}
 	switch {
 	case len(args) > 0 && !*cc.rehearsal:
-		return "", nil, nil, fmt.Errorf("%w: contributions given as files carry no round, close or signature: seal the phase's -transcript (or, for a rehearsal, -rehearsal)", errUsage)
+		return "", nil, nil, fmt.Errorf("%w: contributions given as files carry no round, close or signature: seal the phase's -transcript", errUsage)
 	case len(args) > 0 && key != nil:
 		return "", nil, nil, fmt.Errorf("%w: contributions given as files carry no signature to check with -key: seal the phase's -transcript (or give -key '')", errUsage)
 	case len(receipts) == 0 && !*cc.rehearsal:
-		return "", nil, nil, fmt.Errorf("%w: -include: give the published receipts of the contributors lined up for this phase: a chain without them is one nobody you trust contributed to (or, for a rehearsal, -rehearsal)", errUsage)
+		return "", nil, nil, fmt.Errorf("%w: -include: give the published receipts of the trusted contributors", errUsage)
 	}
 	return head, receipts, key, nil
 }
@@ -355,25 +354,22 @@ type beaconChoice struct {
 	rehearsal  *bool // a beacon nothing checks is a rehearsal's
 }
 
-// beaconFlags declares a seal's beacon flags (audit R-005): -drand, a drand
-// round announced before the close, which must come out after both -close-at
-// and the last contribution, and is fetched and checked against drand's key;
-// or, for tests and rehearsals only, -unverified-beacon, which nothing checks,
-// said loudly and recorded as such. A beacon whoever seals could choose, or
-// one known before the last contribution, would let them pick the keys.
-func beaconFlags(fs *flag.FlagSet, rehearsal *bool) *beaconChoice {
+// beaconFlags declares the announced round and submission deadline.
+func beaconFlags(fs *flag.FlagSet, opts *fixtureOptions) *beaconChoice {
 	return &beaconChoice{
-		rehearsal:  rehearsal,
+		rehearsal:  &opts.rehearsal,
 		round:      fs.Uint64("drand", 0, "the drand quicknet round announced as the beacon: it must come out after -close-at and after the last contribution"),
 		closeAt:    fs.String("close-at", "", "-drand: when the phase closed, as announced, RFC 3339"),
-		unverified: fs.String("unverified-beacon", "", "a beacon in hex that nothing checks, for tests and rehearsals only (with -rehearsal): the seal's record says so"),
+		unverified: &opts.beacon,
 	}
 }
 
 // usage checks that the beacon is given one way, as a call's own error.
 func (b *beaconChoice) usage() error {
 	switch {
-	case (*b.unverified == "") == (*b.round == 0):
+	case *b.unverified == "" && *b.round == 0:
+		return fmt.Errorf("%w: give the announced -drand round and -close-at", errUsage)
+	case *b.unverified != "" && *b.round != 0:
 		return fmt.Errorf("%w: give the beacon as -drand (with -close-at) or -unverified-beacon, not both", errUsage)
 	case *b.round != 0 && *b.closeAt == "":
 		return fmt.Errorf("%w: -drand takes -close-at, the close as announced", errUsage)
@@ -518,20 +514,15 @@ type srsChoice struct {
 // have: any file decodes as an SRS, including one made from a τ, α and β
 // someone kept, and a Phase 2 is only as sound as the powers its SRS holds.
 // With reimport, -ptau may stand in for -srs-sha256: the powers of tau the
-// SRS was imported from, imported again, which must give the same file (ADR
-// 0010). -rehearsal takes a rehearsal's SRS, sealed with a beacon not from
-// drand or imported from a file not Hermez's, and is the command's own: what
-// else it takes in a rehearsal, it says.
-func srsFlags(fs *flag.FlagSet, reimport bool) *srsChoice {
+// SRS was imported from, imported again, which must give the same file.
+func srsFlags(fs *flag.FlagSet, opts *fixtureOptions, reimport bool) *srsChoice {
 	c := &srsChoice{
-		path:   fs.String("srs", "", "the SRS Phase 2 starts from, as srs-import wrote it"),
-		sha256: fs.String("srs-sha256", "", "the SRS's sha256, as announced: the SRS must be that file"),
-		rehearsal: fs.Bool("rehearsal", false, "a rehearsal, fit for nothing else: take an SRS sealed with a beacon not from drand, or imported from a powers of tau not Hermez's; "+
-			"a seal also takes contributions as files, no -include and -unverified-beacon, and coordinate serves a Phase 2 whose start it cannot check (no -srs or -r1cs), "+
-			"or closes with no drand round (-close-at with no -drand)"),
+		path:      fs.String("srs", "", "the SRS Phase 2 starts from, as srs-import wrote it"),
+		sha256:    fs.String("srs-sha256", "", "the SRS's announced SHA-256"),
+		rehearsal: &opts.rehearsal,
 	}
 	if reimport {
-		c.ptau = fs.String("ptau", "", "in place of -srs-sha256: the powers of tau the SRS was imported from (Hermez's, but in a rehearsal), imported again: the SRS must be that import, byte for byte")
+		c.ptau = fs.String("ptau", "", "in place of -srs-sha256, re-import the pinned powers of tau and compare the SRS")
 	}
 	return c
 }

@@ -122,7 +122,7 @@ func TestHSTSBehindAProxy(t *testing.T) {
 	var out lockedBuffer
 	exited := make(chan int, 1)
 	go func() {
-		exited <- run([]string{"coordinate", "-dir", dir, "-trusted-proxy", "127.0.0.1", "-listen", addr}, &out, &out)
+		exited <- runFixtureCLI([]string{"coordinate", "-dir", dir, "-trusted-proxy", "127.0.0.1", "-listen", addr}, &out, &out)
 	}()
 	var interrupt chan<- os.Signal
 	select {

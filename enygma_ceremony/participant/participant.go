@@ -149,12 +149,12 @@ type Client struct {
 	// phase is refused before anything is asked of GitHub (audit M4). Empty
 	// checks nothing, and the sign-in says to check the app's name.
 	GitHubApp string
-	// SignKey is the public half of the key the coordinator signs its
-	// acceptances with, as announced and as the release was built with it
-	// (ADR 0009): a coordinator naming another is refused before anything is
-	// uploaded, and an acceptance not signed with it is not taken. Nil checks
-	// nothing.
+	// SignKey pins the coordinator's public key for registration and receipt
+	// verification (ADR 0009).
 	SignKey ed25519.PublicKey
+	// DiscoverSigningKey uses the coordinator's initial config when SignKey
+	// is nil. It pins the published key and, when Round is zero, its round.
+	DiscoverSigningKey bool
 	// SRS, when not nil, is the sha256 of the SRS announced for the Phase 2
 	// this participant joins: a state handed over that is not a Phase 2 on
 	// it is refused before any randomness is drawn (audit H1). Nil checks
@@ -257,13 +257,22 @@ func (c *Client) Run(ctx context.Context) (Result, error) {
 			"is it the coordinator announced? Stopping, with nothing sent (ADR 0009)", signs, want)
 	}
 	if c.Round != 0 && c.cfg.DrandRound == 0 {
-		return Result{}, fmt.Errorf("the coordinator does not say which drand round it signs for (a build from before it said so), so this "+
-			"program cannot hold it to %d, the round announced: run it without -drand, and compare the round it prints with the announcement. "+
-			"Stopping, with nothing sent", c.Round)
+		return Result{}, fmt.Errorf("the coordinator does not say which drand round it signs for, so the announced round %d cannot be checked", c.Round)
 	}
 	if c.Round != 0 && c.cfg.DrandRound != c.Round {
 		return Result{}, fmt.Errorf("the coordinator signs for drand round %d, not %d, the round announced: it runs another run of the phase "+
 			"than the one announced. Stopping, with nothing sent (ADR 0009)", c.cfg.DrandRound, c.Round)
+	}
+	if c.DiscoverSigningKey && c.SignKey == nil {
+		key, err := transcript.ParseKey(c.cfg.SignKey)
+		if err != nil {
+			return Result{}, errors.New("the coordinator did not publish a valid Ed25519 public signing key")
+		}
+		if c.cfg.DrandRound == 0 {
+			return Result{}, errors.New("the coordinator did not publish a drand round for its signing key")
+		}
+		c.SignKey, c.Round = key, c.cfg.DrandRound
+		fmt.Fprintf(c.Out, "Public signing key %x and drand round %d from the coordinator. Compare them with the announcement.\n\n", c.SignKey, c.Round)
 	}
 	// A GitHub phase's notice comes after the sign-in, never beside its
 	// code, where a second code would look like the program's own (audit

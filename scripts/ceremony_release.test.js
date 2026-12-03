@@ -132,7 +132,7 @@ test('COMMANDS.txt gives two steps for each system, one run line, quoted, and th
   for (const command of ['```', 'curl ', 'Invoke-WebRequest', 'Get-FileHash', 'git clone', 'go build &&', 'gh attestation', 'gh release']) {
     assert.ok(!notes.includes(command), `the notes hold a command: ${command}`);
   }
-  assert.match(notes, /check its sha256 against the one the announcement gives, never against these notes/);
+  assert.match(notes, /Check the SHA-256 of `COMMANDS.txt` against the independent announcement/);
   const sum = crypto.createHash('sha256').update(commands).digest('hex');
   assert.match(r.stdout, new RegExp(`COMMANDS\\.txt has sha256 ${sum}: announce it`), 'the run does not say COMMANDS.txt\'s sha256, to announce');
   for (const [i, f] of FILES.entries()) {
@@ -316,21 +316,18 @@ test('notes name the signing key, when the release has one', () => {
   assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 2, 'the from-source commands do not pass -sign-key');
 });
 
-test('a ceremony\'s release is built for its signing key; a rehearsal\'s, tagged so, may be built for none, and says so', () => {
+test('a ceremony release requires a signing key and a version tag', () => {
   const none = { ...GOOD, CEREMONY_SIGN_KEY: '' };
   const r = run(['check'], none);
-  assert.notStrictEqual(r.status, 0, 'a ceremony\'s release with no signing key was taken');
-  assert.match(r.stderr, /a ceremony's release is built for its signing key/);
-  assert.strictEqual(run(['check'], { ...none, TAG: 'ceremony-v1.2-rehearsal' }).status, 0);
-  for (const tag of ['ceremony-v1.2-rehearsalx', 'ceremony-v1.2-other', 'ceremony-v-rehearsal']) {
-    assert.notStrictEqual(run(['check'], { ...none, TAG: tag }).status, 0, `the tag ${tag} was taken`);
+  assert.notStrictEqual(r.status, 0, 'an unsigned release was accepted');
+  assert.match(r.stderr, /set CEREMONY_SIGN_KEY/);
+  for (const tag of ['ceremony-v1.2-rehearsal', 'ceremony-v1.2-other', 'ceremony-v']) {
+    const checked = run(['check'], { ...GOOD, TAG: tag });
+    assert.notStrictEqual(checked.status, 0, `the tag ${tag} was accepted`);
+    assert.match(checked.stderr, /use a ceremony-v/);
   }
-  const dir = dist();
-  assert.strictEqual(run(['notes', dir], { ...none, TAG: 'ceremony-v1.2-rehearsal' }).status, 0);
-  assert.ok(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8').startsWith("**A REHEARSAL'S RELEASE, fit for a rehearsal only.**"));
   const ceremony = dist();
   assert.strictEqual(run(['notes', ceremony], GOOD).status, 0);
-  assert.doesNotMatch(fs.readFileSync(path.join(ceremony, 'notes.md'), 'utf8'), /REHEARSAL/);
 });
 
 // fakeTools puts a git and a go on PATH that log what they are asked to the
