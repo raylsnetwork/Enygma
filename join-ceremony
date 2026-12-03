@@ -14,7 +14,7 @@ if [ "$#" -le 1 ]; then
         exit 2
     fi
     if [ -z "$CEREMONY_SIGN_KEY" ]; then
-        printf '%s\n' 'This checkout lacks the public ceremony signing key. Use the commit in the ceremony announcement.' >&2
+        printf '%s\n' 'This checkout lacks the public ceremony signing key. Use the commit published by the ceremony organizers.' >&2
         exit 2
     fi
     case "$CEREMONY_URL" in
