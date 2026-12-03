@@ -363,11 +363,10 @@ cd Enygma &amp;&amp;
 ./join-ceremony https://enygma-ceremony.rayls.com/</code></pre>
         </details>
         <details>
-          <summary>Windows PowerShell</summary>
-          <pre class="join-command" tabindex="0" aria-label="Windows PowerShell commands"><code id="windows-join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma
-if ($?) {
-    go -C .\Enygma\enygma_ceremony run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/
-}</code></pre>
+          <summary>Windows Terminal (PowerShell)</summary>
+          <pre class="join-command" tabindex="0" aria-label="Windows Terminal PowerShell commands"><code id="windows-join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma
+cd .\Enygma\enygma_ceremony
+go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/</code></pre>
         </details>
         <p class="hint">Copy the commands for your platform from GitHub and compare the client’s commit with the ceremony announcement.</p>
         <p class="hint" id="join-auth"></p>
