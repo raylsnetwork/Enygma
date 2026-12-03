@@ -7,25 +7,30 @@
 <style>
 :root {
   color-scheme: dark;
-  --canvas: #101412;
-  --header: #111613;
-  --surface: #171e1a;
-  --raised: #1c2520;
-  --terminal: #111813;
-  --line: #303d35;
-  --rail: #3d4e44;
-  --fg: #f0f5f0;
-  --muted: #a6b5aa;
-  --subtle: #8fa096;
-  --accent: #b5eca8;
-  --accent-strong: #c8f7be;
-  --accent-ink: #162819;
-  --accent-surface: #25392a;
-  --track-done: #597d5e;
-  --warn: #f2c58d;
-  --warn-surface: #2e251b;
-  --warn-line: #5c4630;
-  --hero-light: #1c2b21;
+  /* Brand colors from rayls.com, paired with dark surfaces for the dashboard. */
+  --canvas: #111;
+  --header: #111;
+  --surface: #191919;
+  --raised: #222;
+  --terminal: #111;
+  --line: #393939;
+  --rail: #444;
+  --fg: #eff1f5;
+  --muted: #aaa;
+  --subtle: #999;
+  --accent: #ecfb3e;
+  --accent-strong: #f1f6a6;
+  --accent-ink: #111;
+  --accent-surface: #303318;
+  --link: #b49aff;
+  --link-hover: #cab8ff;
+  --success: #84ef83;
+  --success-surface: #243524;
+  --track-done: #507950;
+  --warn: #d6c8ff;
+  --warn-surface: #26213a;
+  --warn-line: #5e5873;
+  --hero-light: #26213a;
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
@@ -37,8 +42,8 @@ body {
   font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 [hidden] { display: none !important; }
-a { color: var(--accent); text-underline-offset: 3px; }
-a:hover { color: var(--accent-strong); }
+a { color: var(--link); text-underline-offset: 3px; }
+a:hover { color: var(--link-hover); }
 :focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 4px; }
 h1, h2, h3, p { margin: 0; }
 h2 { font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 650; }
@@ -51,7 +56,7 @@ h2 { font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 6
   place-items: center;
   width: 25px;
   aspect-ratio: 1;
-  border: 1px solid var(--track-done);
+  border: 1px solid var(--rail);
   border-radius: 7px;
   background: var(--accent-surface);
 }
@@ -69,7 +74,7 @@ h2 { font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 6
   white-space: nowrap;
 }
 .connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.connection[data-state="open"] { color: var(--accent); }
+.connection[data-state="open"] { color: var(--success); }
 .connection:is([data-state="paused"], [data-state="offline"]) { color: var(--warn); }
 
 .hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: center; gap: 48px; padding: 57px 0 36px; }
@@ -139,14 +144,14 @@ h2 { font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 6
   border-radius: 50%;
   background: var(--surface);
 }
-.milestone[data-state="complete"] .marker { background: var(--accent-surface); border-color: var(--track-done); }
+.milestone[data-state="complete"] .marker { background: var(--success-surface); border-color: var(--track-done); }
 .milestone[data-state="complete"] .marker::before {
   content: "";
   width: 8px;
   height: 4px;
   margin-top: -2px;
-  border-bottom: 1.5px solid var(--accent);
-  border-left: 1.5px solid var(--accent);
+  border-bottom: 1.5px solid var(--success);
+  border-left: 1.5px solid var(--success);
   transform: rotate(-45deg);
 }
 .milestone:is([data-state="current"], [data-state="paused"]) .marker { border-color: currentColor; }
@@ -157,7 +162,8 @@ h2 { font-size: 23px; line-height: 1.25; letter-spacing: -.025em; font-weight: 6
   border-radius: 50%;
   background: currentColor;
 }
-.milestone[data-state="current"] .marker, .milestone:is([data-state="current"], [data-state="complete"]) .milestone-state { color: var(--accent); }
+.milestone[data-state="current"] :is(.marker, .milestone-state) { color: var(--accent); }
+.milestone[data-state="complete"] .milestone-state { color: var(--success); }
 .milestone[data-state="paused"] :is(.marker, .milestone-state) { color: var(--warn); }
 .milestone h3 { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
 .milestone-state { color: var(--subtle); font-size: 13px; font-weight: 650; }
@@ -237,7 +243,7 @@ td.who { width: 100%; max-width: 0; overflow: hidden; }
 .who-tag { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--muted); }
 .who-id { min-width: 0; overflow-wrap: anywhere; }
 .who-name.whole { white-space: normal; overflow-wrap: anywhere; }
-.badge { border: 1px solid var(--track-done); border-radius: 5px; padding: 0 5px; color: var(--accent); font-size: 11px; font-weight: 650; }
+.badge { border: 1px solid var(--track-done); border-radius: 5px; padding: 0 5px; color: var(--success); font-size: 11px; font-weight: 650; }
 .empty, .transcript-message { padding: 15px 18px; color: var(--muted); }
 
 .reference { margin-top: 24px; }
