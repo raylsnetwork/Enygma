@@ -5,10 +5,16 @@ set -eu
 CEREMONY_URL='https://enygma-ceremony.rayls.com'
 CEREMONY_SIGN_KEY=''
 CEREMONY_GITHUB_APP=''
+CEREMONY_DRAND_ROUND=''
+CEREMONY_SRS_SHA256=''
 
-if [ "$#" -eq 0 ]; then
+if [ "$#" -le 1 ]; then
+    if [ "$#" -eq 1 ] && [ "${1%/}" != "${CEREMONY_URL%/}" ]; then
+        printf 'This checkout is configured for %s. For another coordinator, also supply its public signing key.\n' "$CEREMONY_URL" >&2
+        exit 2
+    fi
     if [ -z "$CEREMONY_SIGN_KEY" ]; then
-        printf '%s\n' 'This checkout lacks the public ceremony signing key.' >&2
+        printf '%s\n' 'This checkout lacks the public ceremony signing key. Use the commit in the ceremony announcement.' >&2
         exit 2
     fi
     case "$CEREMONY_URL" in
@@ -22,10 +28,16 @@ if [ "$#" -eq 0 ]; then
     if [ -n "$CEREMONY_GITHUB_APP" ]; then
         set -- "$@" -github-app "$CEREMONY_GITHUB_APP"
     fi
+    if [ -n "$CEREMONY_DRAND_ROUND" ]; then
+        set -- "$@" -drand "$CEREMONY_DRAND_ROUND"
+    fi
+    if [ -n "$CEREMONY_SRS_SHA256" ]; then
+        set -- "$@" -srs-sha256 "$CEREMONY_SRS_SHA256"
+    fi
 fi
 
 if [ "$#" -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
-    printf 'Usage: %s [COORDINATOR_URL PUBLIC_SIGNING_KEY [join options]]\n' "$0" >&2
+    printf 'Usage: %s [COORDINATOR_URL [PUBLIC_SIGNING_KEY [join options]]]\n' "$0" >&2
     exit 2
 fi
 

@@ -6,8 +6,6 @@ At Rayls, we have created a new suite of privacy protocols, which we call Enygma
 * [Enygma Delivery-vs-Payment (DvP)](./enygma_dvp) (UTXO-based)
 * [Enygma Delivery-vs-Payment (DvP) Auctions](./enygma_dvp_auctions) (UTXO-based)
 
-**Participate in the setup ceremony.** Anyone can contribute to the Groth16 keys for retail and institutional payments from a terminal with Git and Go. [Three commands to join, then verify your receipt and remove the clone](./enygma_ceremony/README.md#join-from-source).
-
 There is also an [interactive demo](./enygma_demo) — one self-contained HTML file, no build step.
 You generate a keypair, choose which of the four protocols to run it through, and watch the
 cryptography happen: real commitments, real AEAD payloads, real trial decryption. Institutional
@@ -16,6 +14,20 @@ as the operator.
 
 > **Usage policy:** every Enygma deployment must use $RLS as its fee token, unless agreed with
 > the Rayls Foundation. See [`USAGE-POLICY.md`](./USAGE-POLICY.md).
+
+## Join the setup ceremony
+
+With Git and Go 1.26 or later installed on macOS or Linux, run these commands in a terminal.
+
+```sh
+git clone --depth 1 https://github.com/raylsnetwork/Enygma &&
+cd Enygma &&
+./join-ceremony https://enygma-ceremony.rayls.com/
+```
+
+Compare the commit printed by the client with the ceremony announcement. Keep the terminal open
+until the coordinator accepts your contribution. Save the contribution SHA-256 and signed
+acceptance JSON. [Participant guide](./enygma_ceremony/README.md#join-from-source)
 
 ## Repository layout
 

@@ -48,9 +48,10 @@ its notice or its status: those come from the party the announcement is there to
      `https://host[:port]`), `CEREMONY_SIGN_KEY` against the public half `signing-key` printed (the
      workflow refuses a ceremony's release without one; only a tag ending in `-rehearsal` may have
      none), and `CEREMONY_GITHUB_APP` against the app; the workflow checks only their form.
-   - For the source quickstart, set the HTTPS URL, public signing key from `signing-key` and, if used,
-     public GitHub app client ID in [join-ceremony](../join-ceremony) before the commit is reviewed.
-     Reviewers compare these values with the release settings and the independent announcement.
+   - For the source quickstart, set the HTTPS URL, public signing key, drand round and, if used,
+     GitHub app client ID in [join-ceremony](../join-ceremony) before review. For a Phase 2 rehearsal
+     using a separate SRS, also set its announced SRS SHA-256. Reviewers compare the source pins with
+     the independent announcement and check that the URL, key and app match the release settings.
 4. **Review the commit, before tagging.** Name at least two reviewers independent of the
    operator, and have them review the commit to be released; run `make ceremony-vulncheck` at it.
    Have them independently import the verified Hermez file, freshly export both protocols
