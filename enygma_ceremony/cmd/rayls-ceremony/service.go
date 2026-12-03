@@ -35,11 +35,11 @@ import (
 
 // join takes a participant through a coordinated phase: the one command a
 // participant runs, when their program was not built for the ceremony.
-func join(fs *flag.FlagSet) func([]string, io.Writer) error {
+func (cli ceremonyCLI) join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
-	signKey := keyFlag(fs, "sign-key", "the key the coordinator signs its acceptances with, as announced: a coordinator naming another, or an acceptance not signed with it, is refused")
-	srsPin := fs.String("srs-sha256", "", "a rehearsal's Phase 2: the sha256 of the SRS announced for it, in place of Hermez's import, which the program takes otherwise; a state handed over that is not a Phase 2 on that SRS is refused before any randomness is drawn")
+	signKey := keyFlag(fs, "sign-key", "pin the coordinator's public signing key; when no key is set, join reads it from the coordinator")
+	srsPin := fs.String("srs-sha256", "", "the announced SRS SHA-256, which must match the pinned Hermez import")
 	round := fs.Uint64("drand", 0, "the drand round announced for the phase: a coordinator signing for another round, or an acceptance of another, is refused")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
@@ -64,23 +64,34 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(receipts) > 1 {
 			return fmt.Errorf("%w: -mine is one sha256", errUsage)
 		}
-		if *round != 0 && key == nil {
+		discoverKey := cli.fixtureFlags == nil && key == nil && !flagGiven(fs, "sign-key")
+		if *round != 0 && key == nil && !discoverKey {
 			return fmt.Errorf("%w: -drand takes the key announced (-sign-key, or the one this program was built for)", errUsage)
 		}
-		c := &participant.Client{URL: *url, Name: *name, MaxState: *maxState, MaxBytes: *maxBytes, GitHubApp: *githubApp, SignKey: key, Round: *round}
+		if cli.fixtureFlags == nil && key == nil && !discoverKey {
+			return fmt.Errorf("%w: give the coordinator's announced public -sign-key", errUsage)
+		}
+		c := &participant.Client{
+			URL: *url, Name: *name, MaxState: *maxState, MaxBytes: *maxBytes, GitHubApp: *githubApp,
+			SignKey: key, DiscoverSigningKey: discoverKey, Round: *round,
+		}
 		if len(receipts) == 1 {
 			c.Mine = hex.EncodeToString(receipts[0][:])
 		}
-		if len(pin) == 1 {
+		switch {
+		case cli.fixtureFlags == nil:
+			if len(pin) == 1 && pin[0] != pinnedSRS {
+				return fmt.Errorf("%w: the announced SRS must be the pinned Hermez import, SHA-256 %x", errUsage, pinnedSRS)
+			}
+			c.SRS = &pinnedSRS
+		case len(pin) == 1:
 			c.SRS = &pin[0]
 			fmt.Fprint(w, rehearsalSRS(pin[0]))
-		} else {
-			hermez := pinnedSRS
-			c.Phase2SRS = &hermez
+		default:
+			c.Phase2SRS = &pinnedSRS
 		}
 		if len(pin) == 0 || pin[0] == pinnedSRS {
-			start := pinnedPhase2Start
-			c.Phase2Start = &start
+			c.Phase2Start = &pinnedPhase2Start
 		}
 		if isTerminal(os.Stdin) {
 			c.AskName = askName(bufio.NewReader(os.Stdin), w)
@@ -94,17 +105,23 @@ func join(fs *flag.FlagSet) func([]string, io.Writer) error {
 // coordinator it was built for. Started from a desktop rather than a shell,
 // it asks for a name and keeps its window open until Enter, so the
 // participant can read the sha256 to publish.
-func joinDefault(stdout, stderr io.Writer) int {
+func (cli ceremonyCLI) joinDefault(stdout, stderr io.Writer) int {
 	interactive := isTerminal(os.Stdin)
 	in := bufio.NewReader(os.Stdin)
-	hermez := pinnedSRS
-	start := pinnedPhase2Start
-	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp, Phase2SRS: &hermez, Phase2Start: &start}
+	c := &participant.Client{URL: defaultURL, GitHubApp: defaultGitHubApp, Phase2Start: &pinnedPhase2Start}
+	if cli.fixtureFlags == nil {
+		c.SRS = &pinnedSRS
+	} else {
+		c.Phase2SRS = &pinnedSRS
+	}
 	if interactive {
 		c.AskName = askName(in, stdout)
 	}
 	code := 0
 	key, err := builtKey()
+	if err == nil && key == nil && cli.fixtureFlags == nil {
+		err = errors.New("this build has no coordinator signing key; use join with the announced -sign-key")
+	}
 	if err == nil {
 		c.SignKey = key
 		err = joinAndReport(c, stdout)
@@ -203,7 +220,7 @@ func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 // coordinator into DIR (checking each step as it arrives), or DIR as it is.
 // With -entries it replays nothing: it checks DIR's entries and the states'
 // sha256s only, the check at the close of the coordinator's own directory.
-func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
+func (cli ceremonyCLI) verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", "", "the coordinator to download the transcript from; without it (or -static), DIR is checked as it is")
 	static := fs.String("static", "", "in place of -url: a copy of the phase's directory published at this address, which the coordinator does not serve")
 	dir := fs.String("dir", "", "the directory to download the transcript into, or holding it")
@@ -227,9 +244,9 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "-url, -static: the most to download as one state, in bytes")
 	size := fs.Uint64("size", 0, "a Phase 1: the domain size announced; anything else is refused")
 	name := fs.String("ceremony", "", "a Phase 2: its name as announced, enygma for retail and institutional payments' circuits (ADR 0011); anything else is refused")
-	srsIn := srsFlags(fs, true)
+	srsIn := srsFlags(fs, cli.options(fs), true)
 	r1cs, circuitsIn := circuitsFlags(fs)
-	keyIn, unsigned := verificationKey(fs, srsIn.rehearsal)
+	keyIn, unsigned := verificationKey(fs, srsIn.rehearsal, true)
 	announcedRound := fs.Uint64("drand", 0, "with -key: the drand round announced for the phase, which every contribution must be signed for")
 	var accepted []string
 	fs.Func("accepted", "with -key: an acceptance as the participant's program printed it (the line, or a file holding it), to find in the chain checked; "+
@@ -276,7 +293,7 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 				}
 			})
 			if len(other) > 0 {
-				return fmt.Errorf("%w: verify -entries checks DIR as it is, replaying nothing: it takes -dir, -head, -mine, -key or -unsigned, -accepted, -drand, -rehearsal, and -size or -ceremony, not %s",
+				return fmt.Errorf("%w: verify -entries cannot use %s",
 					errUsage, strings.Join(other, ", "))
 			}
 		}
@@ -346,8 +363,6 @@ func verify(fs *flag.FlagSet) func([]string, io.Writer) error {
 		switch {
 		case ierr != nil:
 			return ierr
-		case start.Kind == ceremony.KindPhase1 && p2 != nil:
-			return fmt.Errorf("this is a Phase 1, which starts from no SRS: -srs and -r1cs are for a Phase 2")
 		case *size != 0 && (start.Kind != ceremony.KindPhase1 || start.N != *size):
 			return fmt.Errorf("this is %s, not Phase 1 for circuits of up to %d constraints", phaseOf(start), *size)
 		case *name != "" && (start.Kind != ceremony.KindPhase2 || start.Ceremony != *name):
@@ -814,7 +829,7 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 		if defaultSignKey != "" {
 			fmt.Fprintf(w, "built for the signing key %s\n", defaultSignKey)
 		}
-		fmt.Fprintf(w, "takes a Phase 2 only on the SRS of sha256 %x, Hermez's powers of tau imported (but in a rehearsal)\n", pinnedSRS)
+		fmt.Fprintf(w, "takes a Phase 2 only on the SRS of sha256 %x, Hermez's powers of tau imported\n", pinnedSRS)
 		fmt.Fprintf(w, "checks the enygma Phase 2 from the pinned start of sha256 %x before contributing\n", pinnedPhase2Start)
 		return nil
 	}
@@ -823,7 +838,8 @@ func versionCmd(*flag.FlagSet) func([]string, io.Writer) error {
 // coordinate runs a phase as a service until interrupted. On the first
 // interrupt it hands out no more turns and waits for the one under way; on
 // the second it stops at once.
-func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
+func (cli ceremonyCLI) coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
+	production := cli.fixtureFlags == nil
 	dir := fs.String("dir", "", "the phase's directory, holding state-0 from phase1-new or phase2-new")
 	auth := fs.String("auth", string(coordinator.AuthOpen), "how anyone joins: open (with the link alone) or github (signed in with GitHub)")
 	githubClientID := fs.String("github-client-id", "", "-auth github: the client ID of a GitHub OAuth app with the device flow enabled")
@@ -852,21 +868,17 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 	trustedProxy := fs.String("trusted-proxy", "", "behind a TLS proxy of your own: its addresses or CIDRs, comma-separated. "+
 		"Serves it plain HTTP, and takes the address of a request from it as the last it put in X-Forwarded-For; "+
 		"from anywhere else, the connection's address")
-	insecureHTTP := fs.Bool("insecure-http", false, "serve plain HTTP with no TLS in front: for tests and rehearsals on this machine only, since participants' tokens, and the page, travel in clear")
+	insecureHTTP := fs.Bool("insecure-http", false, "serve plain HTTP for local testing")
 	turn := fs.Duration("turn", 60*time.Minute, "a participant's time to download, contribute and upload: about 2 minutes at 2^18 on a laptop, room for a slow one "+
 		"(not given, a phase started again takes the turn it was run with)")
 	turnPresence := fs.Duration("turn-presence", 2*time.Minute, "how long the turn holder's program may go silent before the turn passes on: at least twice -poll, so a program still asking hears of its turn")
 	presence := fs.Duration("presence", 30*time.Second, "how recently a queued participant must have asked to be given the turn")
 	away := fs.Duration("away", 10*time.Minute, "how long a queued participant may go quiet and keep their place")
 	poll := fs.Duration("poll", 5*time.Second, "how often queued participants ask")
-	closeAt := fs.String("close-at", "", "when to stop handing out turns, RFC 3339 (2026-12-01T15:00:00Z); a phase closed at its time stays closed. "+
-		"The last turn may run -turn past it: announce the drand round rayls-ceremony beacon -close-at … -turn … names, and give it as -drand")
-	drandRound := fs.Uint64("drand", 0, "with -close-at, the drand quicknet round announced as the beacon: refused unless out after the close, a -turn, "+
-		coordinator.CheckBudget.String()+" to check the last upload and "+coordinator.AnnounceMargin.String()+" to announce the head; no contribution is "+
-		"committed less than "+coordinator.AnnounceMargin.String()+" before it. The phase's directory keeps the close and the round "+
-		"(a coordinator started on it again with neither takes them), and its closed marker the round, which the seal takes and no other")
-	signKeyIn := signingKeyFlag(fs)
-	srsIn := srsFlags(fs, false) // Phase 2: the SRS it started from, to check state-0 before serving (with -r1cs)
+	closeAt := fs.String("close-at", "", "submission deadline in RFC 3339; required for a new run and saved for restarts")
+	drandRound := fs.Uint64("drand", 0, "announced drand quicknet round; defaults to the saved round or the output of beacon -close-at")
+	signKeyIn := signingKeyFlag(fs, production)
+	srsIn := srsFlags(fs, cli.options(fs), false)
 	r1cs, circuitsIn := circuitsFlags(fs)
 	notice := fs.String("notice", "", "a message for participants, shown on the page and by their program")
 	releaseURL := fs.String("release-url", "", "the ceremony's GitHub release (https://github.com/<owner>/<repo>/releases/tag/<tag>), where participants get the program; the page links to it")
@@ -899,12 +911,8 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			return fmt.Errorf("%w: -turn is more than zero", errUsage)
 		case *drandRound != 0 && *closeAt == "":
 			return fmt.Errorf("%w: -drand takes -close-at, the close it is announced for", errUsage)
-		case *closeAt != "" && *drandRound == 0 && !*srsIn.rehearsal:
-			// A close with no round announced cuts no contribution off before
-			// a round, so a late check could settle the head after the one
-			// chosen (audit L12, rerun against the remediation).
-			return fmt.Errorf("%w: -close-at takes -drand, the beacon round announced for it, which rayls-ceremony beacon names "+
-				"(a rehearsal with no round: -rehearsal)", errUsage)
+		case !production && *closeAt != "" && *drandRound == 0 && !*srsIn.rehearsal:
+			return fmt.Errorf("%w: -close-at takes -drand", errUsage)
 		case *githubMinAge <= 0, *maxQueue < 1, *maxTurns < 1, *ipv6Prefix < 1, *ipv6Prefix > 128:
 			return fmt.Errorf("%w: -github-min-age, -max-queue and -max-turns are positive, and -ipv6-prefix from 1 to 128", errUsage)
 		case *maxContributions < 1, *maxContributionsPerAddress < 1, *maxContributionsPerNetwork < 1, *minFreeMiB < 1, *maxSessions < 1:
@@ -982,6 +990,13 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if srsIn.given() != (*r1cs != "") {
 			return fmt.Errorf("%w: -srs goes with -r1cs", errUsage)
 		}
+		if production && !srsIn.given() {
+			return fmt.Errorf("%w: give -srs, -srs-sha256 and -r1cs to verify the Phase 2 opening", errUsage)
+		}
+		signKey, err := signKeyIn(w)
+		if err != nil {
+			return err
+		}
 		var (
 			p2        *transcript.Phase2Start
 			origin    ceremony.Origin
@@ -1000,8 +1015,7 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		}
 		switch err := transcript.CheckStart(*dir, p2, w); {
 		case errors.Is(err, transcript.ErrStartNotChecked) && !*srsIn.rehearsal:
-			return fmt.Errorf("this Phase 2's start is not checked: give the SRS announced (-srs, -srs-sha256) and the circuits (-r1cs) "+
-				"to check it before serving it (or, for a rehearsal, -rehearsal): %w", err)
+			return fmt.Errorf("give the announced SRS (-srs, -srs-sha256) and circuits (-r1cs) to check the Phase 2 opening: %w", err)
 		case errors.Is(err, transcript.ErrStartNotChecked):
 			fmt.Fprintln(w, "REHEARSAL: this Phase 2's start is not checked against the SRS announced and the circuits: fit for a rehearsal only.")
 		case err != nil:
@@ -1013,10 +1027,6 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if srsIn.given() {
 			announcedSRS = strings.ToLower(*srsIn.sha256)
 		}
-		signKey, err := signKeyIn(w)
-		if err != nil {
-			return err
-		}
 		logger := log.New(w, "", log.LstdFlags)
 		c, err := coordinator.New(coordinator.Config{
 			Dir: *dir, Auth: coordinator.Auth(*auth),
@@ -1027,13 +1037,14 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
 			Turn: turnGiven(fs, *turn), TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
-			CloseAt: closes, DrandRound: *drandRound, Notice: *notice, ReleaseURL: *releaseURL, Origin: origin, Protocols: protocols, Log: logger,
+			CloseAt: closes, DrandRound: *drandRound, RequireSchedule: production,
+			Notice: *notice, ReleaseURL: *releaseURL, Origin: origin, Protocols: protocols, Log: logger,
 			SignKey: signKey,
 		})
 		if err != nil {
 			return err
 		}
-		if *closeAt != "" && *drandRound == 0 {
+		if !production && *closeAt != "" && *drandRound == 0 {
 			fmt.Fprintln(w, "REHEARSAL: this phase closes with no drand round announced, so no contribution is cut off before one: fit for a rehearsal only.")
 		}
 		handler := c.Handler()
@@ -1215,8 +1226,8 @@ func coordinate(fs *flag.FlagSet) func([]string, io.Writer) error {
 				"%s: find every contributor you lined up for this phase in this chain (audit H2, H3);\n"+
 				"this replays nothing, each contribution checked as it came in, and reads every state once:\n"+
 				"  rayls-ceremony verify -dir %s -entries -head %s %s%s -mine <their published receipts, comma-separated>\n"+
-				"If one is missing, announce nothing and seal nothing: see the README, on running a ceremony.\n"+
-				"Then, before sealing, check the whole chain (about 45 s a contribution at 2^18):\n"+
+				"Check all required receipts before announcing the head. See RUNBOOK.md.\n"+
+				"Then, before sealing, check the whole chain:\n"+
 				"  rayls-ceremony verify -dir %s -head %s %s%s -mine <their published receipts, comma-separated>\n"+
 				"and seal, with the round you announced and their receipts:\n"+
 				"  rayls-ceremony %s%s -transcript %s -head %s -include <their receipts> -drand <round> -close-at <the close>\n",
@@ -1389,35 +1400,24 @@ func toHTTPS(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusMovedPermanently)
 }
 
-// beacon prints the drand round to announce for a phase's close, or a
-// round's beacon. The last turn handed out before the close may run -turn
-// past it (audit R-031), and its upload is checked after that, so the round
-// to announce is the first out strictly after the close plus -turn plus
-// coordinator.BeaconMargin, the time to check the last upload and to
-// announce the head (audit L12; the remediation review, §3): no
-// contribution can follow it, nor be accepted after it. coordinate -drand
-// takes it.
+// beacon prints the round for a submission deadline, a round's time, or
+// its signature-verified randomness.
 func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
-	closeAt := fs.String("close-at", "", "when the phase closes, RFC 3339 (2026-12-01T15:00:00Z): print the drand round to announce for it")
-	turn := fs.Duration("turn", 60*time.Minute, "the phase's -turn, more than zero: the last turn handed out may run this long past the close")
+	closeAt := fs.String("close-at", "", "print the round to announce for this RFC 3339 submission deadline")
 	round := fs.Uint64("round", 0, "a drand round: fetch it, check its signature, and print its randomness as the beacon")
 	when := fs.Uint64("when", 0, "a drand round: print when it comes out (or came out), fetching nothing; a head announced after it binds nothing")
 	return func(args []string, w io.Writer) error {
 		if err := emptyGiven(fs, "close-at"); err != nil {
 			return err
 		}
-		// A zero -turn is coordinate's default of 60 minutes, not none: a
-		// round for no turn at all would come out during the last (audit I13).
 		given := 0
 		for _, g := range []bool{*closeAt != "", *round != 0, *when != 0} {
 			if g {
 				given++
 			}
 		}
-		turnGiven := false
-		fs.Visit(func(f *flag.Flag) { turnGiven = turnGiven || f.Name == "turn" })
-		if given != 1 || len(args) != 0 || *closeAt != "" && (*turn <= 0 || *turn > coordinator.MaxTurn) || *closeAt == "" && turnGiven {
-			return fmt.Errorf("%w: beacon takes -close-at (and a -turn of more than zero, at most %s), -round or -when (with no -turn)", errUsage, coordinator.MaxTurn)
+		if given != 1 || len(args) != 0 {
+			return fmt.Errorf("%w: beacon takes one of -close-at, -round or -when", errUsage)
 		}
 		if *when != 0 {
 			out, err := drand.Time(*when)
@@ -1436,7 +1436,7 @@ func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if err != nil {
 				return fmt.Errorf("%w: -close-at: %v", errUsage, err)
 			}
-			r, err := drand.RoundAt(t.Add(*turn + coordinator.BeaconMargin).Add(time.Nanosecond)) // strictly after
+			r, err := coordinator.BeaconRound(t)
 			if err != nil {
 				return err
 			}
@@ -1444,9 +1444,7 @@ func beacon(fs *flag.FlagSet) func([]string, io.Writer) error {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(w, "drand quicknet round %d, out at %s: the first out after the close, the last turn (%s), %s to check its upload "+
-				"and %s to announce the head. Announce it, and pass it to coordinate as -drand.\n", r, out.UTC().Format(time.RFC3339), *turn,
-				coordinator.CheckBudget, coordinator.AnnounceMargin)
+			fmt.Fprintf(w, "drand quicknet round %d, out at %s\n", r, out.UTC().Format(time.RFC3339))
 			return nil
 		}
 		b, err := drand.Fetch(context.Background(), &http.Client{Timeout: 30 * time.Second}, drand.Relays(), *round)

@@ -84,7 +84,7 @@
 
 **Beacon**: the public randomness, a drand quicknet round announced before the phase closes, that seals a setup ceremony phase as a last contribution nobody could know in advance. Sealing replays the phase from its start, so anyone with the transcript and the beacon gets the same keys.
 
-**SRS**: the powers of τ, α and β every protocol's Phase 2 starts from (`srs-import`'s output), with where they come from: imported from Hermez's powers of tau, the file's sha256, BLAKE2b and count of contributions; or, in a rehearsal, sealed from a Phase 1 of the ceremony's own (`phase1-seal`), its head, count and beacon. A Phase 2 starts only from the SRS whose sha256 was announced, after parties independent of the operator imported the file again and got that SRS. _Avoid_: CRS, powers-of-tau file (for the SRS).
+**SRS**: the powers of τ, α and β used to start Phase 2. The `srs-import` output records the SHA-256, BLAKE2b and contribution count of Hermez's Powers of Tau. Independent reviewers repeat the import and compare the SRS digest with the announcement. _Avoid_: CRS, powers-of-tau file (for the SRS).
 
 **Powers of tau**: a Phase 1 run by another ceremony, as snarkjs writes it (a `.ptau` file). The setup ceremony imports Hermez's, `powersOfTau28_hez_final_18.ptau` (54 contributions and a beacon, for 2^18 constraints), pinned by its sha256 and BLAKE2b; independent parties check its contributions with `snarkjs powersoftau verify`. _Avoid_: SRS (for the file imported), ptau.
 

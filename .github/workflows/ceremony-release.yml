@@ -32,8 +32,7 @@
 #   restricts creation, its only bypass a non-secret team containing the release organizer
 #   alone or a designated release GitHub App (GitHub lets only a bypass actor create a tag a creation rule
 #   covers; the workflow runs on the push, and creates none); and one
-#   that blocks updates and deletions, with no bypass. A CEREMONY_SIGN_KEY is
-#   required, but for a tag ending in -rehearsal.
+#   that blocks updates and deletions, with no bypass.
 name: ceremony-release
 
 on:

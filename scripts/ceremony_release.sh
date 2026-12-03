@@ -17,8 +17,7 @@
 # check, notes and publish read TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
 # ceremony's GitHub OAuth app, for a GitHub phase; may be empty),
 # CEREMONY_SIGN_KEY (the public half of the key the coordinator signs its
-# acceptances with; empty only for a rehearsal's release, tagged
-# ceremony-v<n>-rehearsal), GITHUB_REPOSITORY and GITHUB_SHA from
+# acceptances with), GITHUB_REPOSITORY and GITHUB_SHA from
 # the environment. Each reaches participants' shells in the commands
 # COMMANDS.txt gives, so each is checked to be plain before any is used
 # (audit L14, M8), and quoted where it is used all the same.
@@ -29,19 +28,14 @@ set -euo pipefail
 die() { echo "ceremony_release: $*" >&2; exit 1; }
 
 check() {
-  [[ "${TAG:-}" =~ ^ceremony-v[0-9]+(\.[0-9]+)*(-rehearsal)?$ ]] ||
-    die "the tag is ceremony-v<number>[.<number>...], or that and -rehearsal for a rehearsal's release, nothing else"
+  [[ "${TAG:-}" =~ ^ceremony-v[0-9]+(\.[0-9]+)*$ ]] ||
+    die "use a ceremony-v<number>[.<number>...] tag"
   [[ "${CEREMONY_URL:-}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] ||
     die "set the repository variable CEREMONY_URL to the coordinator's address, a plain https://host[:port]"
   [[ -z "${CEREMONY_GITHUB_APP:-}" || "$CEREMONY_GITHUB_APP" =~ ^[A-Za-z0-9._-]{1,64}$ ]] ||
     die "the repository variable CEREMONY_GITHUB_APP is the ceremony's GitHub OAuth app's client ID, or nothing"
-  [[ -z "${CEREMONY_SIGN_KEY:-}" || "$CEREMONY_SIGN_KEY" =~ ^[0-9a-f]{64}$ ]] ||
-    die "the repository variable CEREMONY_SIGN_KEY is the public half of the coordinator's signing key, 64 lower-case hex digits, or nothing"
-  # A ceremony's programs take only acceptances signed with the key built
-  # in: one with none takes an unsigned coordinator's, and a rebuild from
-  # the same variables reproduces it (the second review, 18).
-  [[ -n "${CEREMONY_SIGN_KEY:-}" || "$TAG" == *-rehearsal ]] ||
-    die "a ceremony's release is built for its signing key: set the repository variable CEREMONY_SIGN_KEY to the public half rayls-ceremony signing-key printed (a rehearsal's release, which checks no signature, is tagged ceremony-v<number>-rehearsal)"
+  [[ "${CEREMONY_SIGN_KEY:-}" =~ ^[0-9a-f]{64}$ ]] ||
+    die "set CEREMONY_SIGN_KEY to the public half of the coordinator's signing key (64 lower-case hex digits)"
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     die "GITHUB_REPOSITORY is no owner/repository"
   [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -183,10 +177,6 @@ notes() {
   # where COMMANDS.txt, attested, cannot, and the announcement gives its
   # sha256 (the remediation review, section 5).
   {
-    if [[ "$TAG" == *-rehearsal ]]; then
-      echo "**A REHEARSAL'S RELEASE, fit for a rehearsal only.** Its programs are built for no signing key unless the release says so below; never use it to take part in a ceremony."
-      echo
-    fi
     echo "**Before you run anything, compare with the ceremony's announcement.** This release's commit, \`$GITHUB_SHA\`, each program's sha256 below, and the sha256 of \`COMMANDS.txt\` must be the ones the organizers announced. These notes can be edited after the release is published; its files and its tag cannot."
     echo
     echo "The Enygma setup ceremony's participant program, built by this repository's \`ceremony-release\` workflow from tag \`$TAG\`. Run with no command, it joins the coordinator at $CEREMONY_URL and contributes. Leave it running until it says you are done, then publish the receipt it prints."
@@ -203,7 +193,7 @@ notes() {
     echo "| --- | --- |"
     for f in "${FILES[@]}"; do echo "| \`$f\` | \`$(sum "$f")\` |"; done
     echo
-    echo "**How to run it.** The commands, for each system and to build from source, are in \`COMMANDS.txt\`, a file of this release, attested as the programs are; these notes hold none. Download it, check its sha256 against the one the announcement gives, never against these notes, and follow it, as the repository's \`enygma_ceremony/README.md\` says under Contributing. Never take a command from the coordinator."
+    echo "**How to run it.** Check the SHA-256 of \`COMMANDS.txt\` against the independent announcement. Follow the commands for your platform. See the participant guide in \`enygma_ceremony/README.md\`."
     echo
     echo "**Where a program came from:** GitHub's attestation shows its runner built each program, and \`COMMANDS.txt\`, with this repository's \`ceremony-release\` workflow, from tag \`$TAG\` at commit \`$GITHUB_SHA\`; \`COMMANDS.txt\` gives the command that checks it. It does not cover the repository variables the coordinator's address, the GitHub app and the signing key came from (CEREMONY_URL, CEREMONY_GITHUB_APP, CEREMONY_SIGN_KEY), nor what the commit's code does: people independent of the organizers review the commit and rebuild it as \`BUILD\` says, and the announcement names them."
     echo

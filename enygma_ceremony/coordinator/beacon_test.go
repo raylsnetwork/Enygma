@@ -1,9 +1,13 @@
 package coordinator
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +19,79 @@ import (
 	"enygma_ceremony/drand"
 )
 
+func TestSubmissionDeadline(t *testing.T) {
+	closes := time.Date(2026, 12, 1, 12, 0, 2, 0, time.UTC)
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	h := newHarness(t, Config{CloseAt: closes, RequireSchedule: true, SignKey: key})
+	status := h.status()
+	out, err := drand.Time(status.DrandRound)
+	earliest := closes.Add(BeaconMargin)
+	if err != nil || !out.After(earliest) || out.After(earliest.Add(drand.Period)) {
+		t.Fatalf("automatic round %d is out at %s (%v), want the first round after %s", status.DrandRound, out, err, earliest)
+	}
+	// Restart using only the saved schedule, then offer a turn longer than
+	// the remaining contribution window.
+	h.cfg.CloseAt = time.Time{}
+	h.restart()
+	if got := h.status(); got.DrandRound != status.DrandRound || !got.CloseAt.Equal(closes) {
+		t.Fatalf("restart served round %d and deadline %s, want %d and %s", got.DrandRound, got.CloseAt, status.DrandRound, closes)
+	}
+	h.addrs["alice"] = "192.0.2.1"
+	h.register("alice", Registration{Name: "alice"})
+	if got := h.ask("alice"); got.Status != Go || !got.Deadline.Equal(closes) {
+		t.Fatalf("uncapped turn: status %s, deadline %s, want a turn ending at %s", got.Status, got.Deadline, closes)
+	}
+
+	data := h.contribution(readState(t, h.dir, 0))
+	// The uploader starts in time and reaches the deadline while its
+	// request body is being read.
+	body := uploadAtDeadline{Reader: bytes.NewReader(data), finish: func() { h.clock.Store(closes.UnixNano()) }}
+	req := httptest.NewRequest(http.MethodPut, "/v1/contribution", body)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("X-Forwarded-For", h.addrs["alice"])
+	req.Header.Set("Authorization", "Bearer "+h.tokens["alice"])
+	res := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "did not arrive whole") {
+		t.Fatalf("late upload: %d %s", res.Code, res.Body)
+	}
+	if len(h.transcript().Contributions) != 0 {
+		t.Fatal("the late upload was committed")
+	}
+
+	h.srv.Release()
+	stopped, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopped.Release()
+	path := filepath.Join(t.TempDir(), "contribution")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{closes, closes.Add(-time.Second)} {
+		h.clock.Store(at.UnixNano())
+		if _, err := stopped.Append(path, "Alice"); err == nil || !strings.Contains(err.Error(), "submission deadline has passed") {
+			t.Fatalf("manual submission to the closed phase at %s: %v", at, err)
+		}
+	}
+}
+
+type uploadAtDeadline struct {
+	io.Reader
+	finish func()
+}
+
+func (r uploadAtDeadline) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err == io.EOF {
+		r.finish()
+	}
+	return n, err
+}
+
 // TestDrandRound (audit L12): the round announced as the beacon is refused
-// unless out after the close, a turn, and BeaconMargin to check the last
+// unless out after the submission deadline and BeaconMargin to check the last
 // upload; and the phase's closed marker records it, for the seal.
 func TestDrandRound(t *testing.T) {
 	closes := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
@@ -27,11 +102,11 @@ func TestDrandRound(t *testing.T) {
 		}
 		return r
 	}
-	early := round(closes.Add(turnTime + BeaconMargin - time.Minute))
+	early := round(closes.Add(BeaconMargin - time.Minute))
 	if _, err := New(Config{Dir: t.TempDir(), Turn: turnTime, CloseAt: closes, DrandRound: early}); err == nil || !strings.Contains(err.Error(), "announce a later round") {
-		t.Fatalf("a round out before the close, a turn and the margin: %v, want it refused", err)
+		t.Fatalf("a round out before the deadline and the margin: %v, want it refused", err)
 	}
-	exact := round(closes.Add(turnTime + BeaconMargin)) // 14:15:00 is a round's time
+	exact := round(closes.Add(BeaconMargin)) // 14:10:00 is a round's time
 	if _, err := New(Config{Dir: t.TempDir(), Turn: turnTime, CloseAt: closes, DrandRound: exact}); err == nil || !strings.Contains(err.Error(), "announce a later round") {
 		t.Fatalf("a round out just as the margin ends: %v, want it refused, as beacon names the next", err)
 	}
@@ -151,10 +226,13 @@ func TestLateCheckIsRefused(t *testing.T) {
 		t.Fatalf("CutOff: %v while the turn was under way past the cut-off, %v once it ended; want true, then false", cutOff.Load(), h.srv.CutOff())
 	}
 
-	// Append, its check ending past the cut-off.
+	// Append on a fresh phase, its check ending past the cut-off.
+	uploaded := h
+	uploaded.http.Close()
+	uploaded.srv.Release()
+	h = newHarness(t, cfg)
 	h.http.Close()
 	h.srv.Release()
-	h.clock.Store(start.UnixNano())
 	c, err := New(h.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +248,7 @@ func TestLateCheckIsRefused(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.dir, "state-1")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Append checked past the cut-off left state-1: %v", err)
 	}
+	h = uploaded
 
 	// Started again with no close, round or turn given, it keeps the
 	// schedule. (The clock moved past the close above, which marked the

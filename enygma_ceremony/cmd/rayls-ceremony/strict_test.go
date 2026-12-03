@@ -176,7 +176,7 @@ func TestCoordinateChecksAPhase2sStart(t *testing.T) {
 		var out lockedBuffer
 		exited := make(chan int, 1)
 		go func() {
-			exited <- run(append([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, extra...), &out, &out)
+			exited <- runFixtureCLI(append([]string{"coordinate", "-dir", dir, "-insecure-http", "-listen", addr}, extra...), &out, &out)
 		}()
 		select {
 		case interrupt := <-signals:
@@ -189,7 +189,7 @@ func TestCoordinateChecksAPhase2sStart(t *testing.T) {
 			return false, 0, ""
 		}
 	}
-	if served, code, out := serve(); served || code == 0 || !strings.Contains(out, "this Phase 2's start is not checked") {
+	if served, code, out := serve(); served || code == 0 || !strings.Contains(out, "to check the Phase 2 opening") {
 		t.Fatalf("coordinate of a Phase 2 with no -srs or -r1cs: served %v, exit %d\n%s", served, code, out)
 	}
 	if served, _, out := serve("-rehearsal"); !served || !strings.Contains(out, "REHEARSAL: this Phase 2's start is not checked") {

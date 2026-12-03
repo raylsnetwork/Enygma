@@ -472,6 +472,9 @@ func CheckStart(dir string, p2 *Phase2Start, out io.Writer) (err error) {
 	if info.Kind != ceremony.KindPhase1 && info.Kind != ceremony.KindPhase2 {
 		return fmt.Errorf("state-0 holds a %s, not the start of a phase", info.Kind)
 	}
+	if info.Kind == ceremony.KindPhase1 && p2 != nil {
+		return errors.New("this is a Phase 1; -srs and -r1cs are for a Phase 2 opening")
+	}
 	tmp, err := os.MkdirTemp("", "ceremony-check-")
 	if err != nil {
 		return err

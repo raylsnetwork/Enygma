@@ -1110,21 +1110,29 @@ func TestPage(t *testing.T) {
 	}
 }
 
-// TestPageQuickstartMatchesGuide keeps the terminal commands on the page in sync with the GitHub guide.
+// TestPageQuickstartMatchesGuide checks both platform commands against both READMEs.
 func TestPageQuickstartMatchesGuide(t *testing.T) {
-	_, command, found := bytes.Cut(page, []byte(`<code id="join-command">`))
-	command, _, ended := bytes.Cut(command, []byte("</code>"))
-	if !found || !ended || len(command) == 0 {
-		t.Fatal("the coordinator page is missing its join commands")
-	}
-
-	readme, err := os.ReadFile("../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "\n```sh\n" + html.UnescapeString(string(command)) + "\n```\n"
-	if !strings.Contains(string(readme), want) {
-		t.Fatal("the coordinator's join commands differ from the participant guide")
+	for _, platform := range []struct {
+		id, lang string
+	}{
+		{"join-command", "sh"},
+		{"windows-join-command", "powershell"},
+	} {
+		_, command, found := bytes.Cut(page, []byte(`<code id="`+platform.id+`">`))
+		command, _, ended := bytes.Cut(command, []byte("</code>"))
+		if !found || !ended || len(command) == 0 {
+			t.Fatalf("the coordinator page is missing %s", platform.id)
+		}
+		want := "\n```" + platform.lang + "\n" + html.UnescapeString(string(command)) + "\n```\n"
+		for _, path := range []string{"../README.md", "../../README.md"} {
+			readme, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.ReplaceAll(string(readme), "\r\n", "\n"), want) {
+				t.Errorf("the coordinator's %s differs from %s", platform.id, path)
+			}
+		}
 	}
 }
 

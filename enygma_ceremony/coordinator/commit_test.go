@@ -271,7 +271,8 @@ func TestSavedPastTheCutOff(t *testing.T) {
 		}
 	}
 
-	// Append, its state saved past the cut-off.
+	// Append on a fresh phase, its state saved past the cut-off.
+	h = newHarness(t, cfg)
 	h.http.Close()
 	h.srv.Release()
 	h.clock.Store(cut.Add(-time.Hour).UnixNano())
@@ -283,11 +284,6 @@ func TestSavedPastTheCutOff(t *testing.T) {
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, h.contribution(readState(t, h.dir, 0)), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	for _, f := range must(filepath.Glob(filepath.Join(h.dir, UncommittedDir, "*"))) {
-		if err := os.Remove(f); err != nil {
-			t.Fatal(err)
-		}
 	}
 	during.Store(cut.UnixNano())
 	if e, err := c.Append(in, "carol"); err == nil || !strings.Contains(err.Error(), "saved only then") {
