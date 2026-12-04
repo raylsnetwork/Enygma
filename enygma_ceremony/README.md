@@ -7,14 +7,15 @@ Hermez's published Powers of Tau and seals the transcript with a verified drand 
 
 Install [Git](https://git-scm.com/install/) and [Go 1.26 or later](https://go.dev/doc/install).
 Open a new terminal and check `git --version` and `go version`. Check that the repository's
-`main` points to the reviewed commit in the independent ceremony announcement.
+`main` points to the reviewed commit in the independent ceremony announcement. Set
+`PUBLIC_KEY` and `ROUND` to the signing key and drand round in that announcement.
 
 ### macOS or Linux
 
 ```sh
 git clone --depth 1 https://github.com/raylsnetwork/Enygma &&
 cd Enygma &&
-./join-ceremony https://enygma-ceremony.rayls.com/
+./join-ceremony https://enygma-ceremony.rayls.com/ "$PUBLIC_KEY" -drand "$ROUND"
 ```
 
 ### Windows Terminal (PowerShell)
@@ -22,11 +23,11 @@ cd Enygma &&
 ```powershell
 git clone --depth 1 https://github.com/raylsnetwork/Enygma
 cd .\Enygma\enygma_ceremony
-go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/
+go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/ -sign-key "$PUBLIC_KEY" -drand "$ROUND"
 ```
 
-The client reads the public signing key and drand round over HTTPS. To pin the values
-from the independent announcement, add `-sign-key` and `-drand` to either command.
+The source-built client requires both independent pins before it contacts the coordinator.
+It refuses a coordinator that publishes another signing key or drand round before registration.
 
 Enter a display name or press Return to stay anonymous. If prompted, sign in using the
 announced GitHub app. Keep the terminal open through acceptance. Save the contribution
