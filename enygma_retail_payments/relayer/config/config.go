@@ -64,6 +64,16 @@ type Config struct {
 	// the request, so without this file its fee notes cannot be spent.
 	// RELAYER_FEE_NOTES_PATH, default ./fee_notes.jsonl. Back it up.
 	FeeNotesPath string
+	// RegistrySpendLimitWei is the cumulative upper bound on gas spend for
+	// standalone /relay/tag and /relay/channel writes. Zero disables both
+	// sponsored routes. The limit is enforced against durable reservations.
+	RegistrySpendLimitWei *big.Int
+	// RegistryGasPriceWei is the fixed legacy gas price used only for standalone
+	// registry writes. Together with their gas limit, it bounds each reservation.
+	RegistryGasPriceWei *big.Int
+	// RegistrySpendPath stores durable registry-spend reservations. It must be
+	// preserved across relayer restarts so the cumulative limit cannot reset.
+	RegistrySpendPath string
 }
 
 func Load() (*Config, error) {
@@ -79,6 +89,7 @@ func Load() (*Config, error) {
 		ReceiptsPath:           getenv("RELAYER_RECEIPTS_PATH", "../build/receipts.json"),
 		Port:                   getenv("RELAYER_PORT", "8090"),
 		FeeNotesPath:           getenv("RELAYER_FEE_NOTES_PATH", "fee_notes.jsonl"),
+		RegistrySpendPath:      getenv("RELAYER_REGISTRY_SPEND_PATH", "registry_spend.jsonl"),
 	}
 
 	cfg.TrustedProxies = strings.FieldsFunc(os.Getenv("RELAYER_TRUSTED_PROXIES"), func(r rune) bool {
@@ -115,6 +126,20 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid RELAYER_MIN_FEE: %q", minFeeStr)
 	}
 	cfg.MinFee = minFee
+
+	registrySpendLimit, ok := new(big.Int).SetString(getenv("RELAYER_REGISTRY_SPEND_LIMIT_WEI", "0"), 10)
+	if !ok || registrySpendLimit.Sign() < 0 {
+		return nil, fmt.Errorf("invalid RELAYER_REGISTRY_SPEND_LIMIT_WEI: must be a non-negative decimal integer")
+	}
+	registryGasPrice, ok := new(big.Int).SetString(getenv("RELAYER_REGISTRY_GAS_PRICE_WEI", "0"), 10)
+	if !ok || registryGasPrice.Sign() < 0 {
+		return nil, fmt.Errorf("invalid RELAYER_REGISTRY_GAS_PRICE_WEI: must be a non-negative decimal integer")
+	}
+	if (registrySpendLimit.Sign() > 0) != (registryGasPrice.Sign() > 0) {
+		return nil, fmt.Errorf("RELAYER_REGISTRY_SPEND_LIMIT_WEI and RELAYER_REGISTRY_GAS_PRICE_WEI must both be positive to enable registry sponsorship")
+	}
+	cfg.RegistrySpendLimitWei = registrySpendLimit
+	cfg.RegistryGasPriceWei = registryGasPrice
 
 	return cfg, nil
 }

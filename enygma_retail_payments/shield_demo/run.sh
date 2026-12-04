@@ -71,8 +71,9 @@ require_free_ports 8545 8082 8090 9092
 
 say "logs: $LOG_DIR"
 FEE_NOTES="$ROOT/build/relayer_fee_notes.jsonl"
+REGISTRY_SPEND="$ROOT/build/relayer_registry_spend.jsonl"
 mkdir -p "$ROOT/build"
-rm -f "$FEE_NOTES"
+rm -f "$FEE_NOTES" "$REGISTRY_SPEND"
 
 # Compile before the node starts: the node reads the artifacts once, at
 # start, to name the contracts' custom errors in reverts. Started on a checkout
@@ -115,6 +116,9 @@ start relayer "$ROOT/relayer" env \
     RELAYER_FEE_SPEND_PRIVATE_KEY=123456789 \
     RELAYER_MIN_FEE=1 \
     RELAYER_FEE_NOTES_PATH="$FEE_NOTES" \
+    RELAYER_REGISTRY_SPEND_LIMIT_WEI=1000000000000000000 \
+    RELAYER_REGISTRY_GAS_PRICE_WEI=1000000000 \
+    RELAYER_REGISTRY_SPEND_PATH="$REGISTRY_SPEND" \
     RELAYER_TAG_REGISTRY_ADDR="$(receipt_addr TagRegistry)" \
     RELAYER_TAG_CHANNEL_REGISTRY_ADDR="$(receipt_addr TagChannelRegistry)" \
     "$BIN_DIR/relayer"
