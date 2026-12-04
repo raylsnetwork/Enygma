@@ -35,6 +35,7 @@ sequenceDiagram
     DVP->>DVP: require mintableVaults[0]
     DVP->>Verifier: verifyProof(proof, publicSignal)
     Verifier-->>DVP: ok (pairing check passes)
+    DVP->>DVP: require TokenId == 0 (else InvalidTokenId)
     DVP->>Vault: registerCoins([commitment])
     Vault->>Vault: insert commitment as Merkle leaf
     Vault-->>DVP: leafIndex
@@ -61,7 +62,7 @@ sequenceDiagram
 
 | Contract | Function | Purpose |
 |----------|----------|---------|
-| `EnygmaDvp` | `privateMint(vaultId, commitment, proof)` | Entry point; role-gated to DEFAULT_OWNER_ROLE; only into a vault flagged mintable |
+| `EnygmaDvp` | `privateMint(vaultId, commitment, proof)` | Entry point; role-gated to DEFAULT_OWNER_ROLE; only into a vault flagged mintable; the statement's TokenId must be 0, an Erc20CoinVault note's token id |
 | `EnygmaDvp` | `setVaultMintable(vaultId, mintable)` | Owner flags a vault open (or closed) to private mints; every vault starts closed. A minted note has no deposit behind it, so flag only a vault whose notes are not redeemed from other users' deposits (the test deployment's issuer is the only depositor of its own token) |
 | `PrivateMintVerifier` | `verifyProof(proof, publicSignal)` | Groth16 verifier with hardcoded VK |
 | `Erc20CoinVault` | `registerCoins([commitment])` | Inserts Merkle leaf |

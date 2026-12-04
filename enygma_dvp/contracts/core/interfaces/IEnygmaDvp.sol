@@ -16,6 +16,10 @@ import {PRIVATE_MINT_LEN} from "../contracts/DvpStatementLayout.sol";
 // that drops the change note. A DvP message is a hash, never 1.
 uint256 constant WITHDRAW_MESSAGE = 1;
 
+// The token id of every note in an Erc20CoinVault (its TOKEN_ID): a deposit
+// and a private mint are refused any other (#592).
+uint256 constant ERC20_TOKEN_ID = 0;
+
 
 interface IEnygmaDvp {
     ///////////////////////////////////////////////
@@ -177,6 +181,8 @@ interface IEnygmaDvp {
     error PublicSignalMismatch();
     // privateMint: the vault has not been flagged mintable (setVaultMintable).
     error VaultNotMintable();
+    // privateMint: the PrivateMint statement's TokenId is not ERC20_TOKEN_ID.
+    error InvalidTokenId(uint256 tokenId);
     // paymentWithRelayerFee: the proof's public StFee signal does not match
     // the contract-configured relayerFixedFeeAmount.
     error InvalidRelayerFee();

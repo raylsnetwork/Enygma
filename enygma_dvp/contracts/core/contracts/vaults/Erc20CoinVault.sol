@@ -8,7 +8,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 
-import {IEnygmaDvp, WITHDRAW_MESSAGE} from "../../interfaces/IEnygmaDvp.sol";
+import {IEnygmaDvp, WITHDRAW_MESSAGE, ERC20_TOKEN_ID} from "../../interfaces/IEnygmaDvp.sol";
 import {
     PaymentStatementLayout as Psl,
     PAYMENT_LEN,
@@ -84,7 +84,7 @@ contract Erc20CoinVault is AbstractCoinVault {
     // outputs its inputs' token id, so a deposit of another id would pass
     // that id on to every note paid from it, and each withdrawal of those
     // notes would publish it, linking the deposit to those exits.
-    uint256 public constant TOKEN_ID = 0;
+    uint256 public constant TOKEN_ID = ERC20_TOKEN_ID;
 
     // One row of the Payment-family table (see _paymentCircuit): a circuit's
     // verifying key, its numbers of inputs and outputs, and the offset of each
