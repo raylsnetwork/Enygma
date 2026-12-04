@@ -10,7 +10,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 
-import {IEnygmaDvp, WITHDRAW_MESSAGE} from "../interfaces/IEnygmaDvp.sol";
+import {IEnygmaDvp, WITHDRAW_MESSAGE, ERC20_TOKEN_ID} from "../interfaces/IEnygmaDvp.sol";
 import {
     PaymentStatementLayout as Psl,
     PAYMENT_LEN,
@@ -1639,6 +1639,15 @@ contract EnygmaDvp is IEnygmaDvp, AccessControl, ReentrancyGuard {
             proof.public_signal[Dsl.PRIVATE_MINT_CONTRACT_ADDRESS_OFFSET] == uint256(uint160(address(this))),
             "PrivateMint: proof bound to wrong contract"
         );
+
+        // The note's token id is fixed here: every spending circuit carries an
+        // input note's token id into its outputs and never checks it. A minted
+        // note is an ERC20 note, so it takes ERC20_TOKEN_ID, as a deposit's
+        // does (#592).
+        uint256 tokenId = proof.public_signal[Dsl.PRIVATE_MINT_TOKEN_ID_OFFSET];
+        if (tokenId != ERC20_TOKEN_ID) {
+            revert InvalidTokenId(tokenId);
+        }
 
         uint256 cipherText = proof.public_signal[Dsl.PRIVATE_MINT_CIPHER_TEXT_OFFSET];
 
