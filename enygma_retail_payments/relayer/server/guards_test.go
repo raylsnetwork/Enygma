@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
@@ -70,7 +71,16 @@ func TestInvalidTrustedProxyConfig(t *testing.T) {
 
 func TestPerIPRejectionPreservesGlobalToken(t *testing.T) {
 	const limitedPeer = "198.51.100.1"
-	ips := &ipLimiterStore{m: map[string]*rate.Limiter{limitedPeer: rate.NewLimiter(0, 0)}}
+	ips := newIPLimiterStore(10, time.Minute)
+	limitedKey, ok := clientIPLimiterKey(limitedPeer)
+	if !ok {
+		t.Fatal("test peer did not produce a limiter key")
+	}
+	limited := ips.get(limitedKey)
+	if !limited.AllowN(time.Now(), 10) {
+		t.Fatal("could not exhaust test peer's limiter")
+	}
+	limited.SetLimit(0)
 	router := gin.New()
 	router.GET("/relay", rateLimitMiddleware(rate.NewLimiter(0, 1), ips), func(c *gin.Context) {
 		c.Status(http.StatusNoContent)
@@ -91,6 +101,93 @@ func TestPerIPRejectionPreservesGlobalToken(t *testing.T) {
 		if w.Code != step.status || !strings.Contains(w.Body.String(), step.message) {
 			t.Fatalf("peer %s: got %d %s, want %d %s", step.peer, w.Code, w.Body, step.status, step.message)
 		}
+	}
+}
+
+func TestGlobalRejectionDoesNotAllocatePerIPLimiter(t *testing.T) {
+	ips := newIPLimiterStore(10, time.Minute)
+	router := gin.New()
+	router.GET("/relay", rateLimitMiddleware(rate.NewLimiter(0, 0), ips), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/relay", nil)
+	req.RemoteAddr = "198.51.100.1:1234"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "global") {
+		t.Fatalf("got %d %s, want global rate rejection", w.Code, w.Body)
+	}
+	if len(ips.m) != 0 {
+		t.Fatalf("global rate rejection created %d per-IP entries", len(ips.m))
+	}
+}
+
+func TestClientIPLimiterKeyCanonicalizesAddresses(t *testing.T) {
+	v4, ok := clientIPLimiterKey("192.0.2.1")
+	if !ok {
+		t.Fatal("IPv4 address was rejected")
+	}
+	mapped, ok := clientIPLimiterKey("::ffff:192.0.2.1")
+	if !ok || mapped != v4 {
+		t.Fatalf("IPv4-mapped key %q, want %q", mapped, v4)
+	}
+
+	v6, ok := clientIPLimiterKey("2001:db8:abcd:12::1")
+	if !ok {
+		t.Fatal("IPv6 address was rejected")
+	}
+	samePrefix, ok := clientIPLimiterKey("2001:0db8:abcd:0012:ffff::1")
+	if !ok || samePrefix != v6 {
+		t.Fatalf("same IPv6 /64 key %q, want %q", samePrefix, v6)
+	}
+	differentPrefix, ok := clientIPLimiterKey("2001:db8:abcd:13::1")
+	if !ok || differentPrefix == v6 {
+		t.Fatalf("different IPv6 /64 key %q unexpectedly matched %q", differentPrefix, v6)
+	}
+	if _, ok := clientIPLimiterKey("not-an-ip"); ok {
+		t.Fatal("invalid client IP produced a limiter key")
+	}
+}
+
+func TestIPLimiterStoreBoundsAndExpiresEntries(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	ips := newIPLimiterStore(2, time.Minute)
+	ips.now = func() time.Time { return now }
+	key := func(ip string) string {
+		t.Helper()
+		key, ok := clientIPLimiterKey(ip)
+		if !ok {
+			t.Fatalf("invalid test IP %q", ip)
+		}
+		return key
+	}
+
+	firstKey := key("192.0.2.1")
+	secondKey := key("192.0.2.2")
+	thirdKey := key("192.0.2.3")
+	firstLimiter := ips.get(firstKey)
+	now = now.Add(30 * time.Second)
+	ips.get(secondKey)
+	now = now.Add(10 * time.Second)
+	if got := ips.get(firstKey); got != firstLimiter {
+		t.Fatal("live limiter was replaced")
+	}
+	now = now.Add(10 * time.Second)
+	ips.get(thirdKey)
+	if len(ips.m) != 2 {
+		t.Fatalf("store size = %d, want hard cap 2", len(ips.m))
+	}
+	if _, ok := ips.m[secondKey]; ok {
+		t.Fatal("least-recently-used limiter was not evicted")
+	}
+
+	now = now.Add(time.Minute)
+	if got := ips.get(firstKey); got == firstLimiter {
+		t.Fatal("expired limiter was reused")
+	}
+	if len(ips.m) != 1 {
+		t.Fatalf("store retained %d entries after TTL expiry, want 1", len(ips.m))
 	}
 }
 

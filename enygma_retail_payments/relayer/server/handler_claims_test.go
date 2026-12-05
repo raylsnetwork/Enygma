@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,6 +245,7 @@ func tagHandler(t *testing.T, mined *atomic.Bool) (*Handler, *gin.Engine) {
 		t.Fatal(err)
 	}
 	auth.GasLimit = 1_000_000
+	auth.GasPrice = big.NewInt(1)
 	tagABI, err := loadABIFromFile("../../private_tags/contracts/TagRegistry.json")
 	if err != nil {
 		t.Fatal(err)
@@ -253,11 +255,13 @@ func tagHandler(t *testing.T, mined *atomic.Bool) (*Handler, *gin.Engine) {
 		t.Fatal(err)
 	}
 	h := &Handler{
-		client: client, auth: auth,
+		client: client, auth: auth, registryAuth: auth,
 		tagRegistryAddr:        common.HexToAddress("0x00000000000000000000000000000000000000c3"),
 		tagRegistryABI:         tagABI,
 		tagChannelRegistryAddr: common.HexToAddress("0x00000000000000000000000000000000000000c4"),
 		tagChannelRegistryABI:  chanABI,
+		registryBudget: newRegistrySpendBudget(filepath.Join(t.TempDir(), "registry_spend.jsonl"),
+			big.NewInt(100_000_000), big.NewInt(1_000_000)),
 	}
 	saved := txTimeout
 	txTimeout = 300 * time.Millisecond

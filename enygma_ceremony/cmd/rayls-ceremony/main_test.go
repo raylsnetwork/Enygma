@@ -420,7 +420,7 @@ func TestPublicCLIRequiresSignedPhase2(t *testing.T) {
 		{[]string{"phase2-seal", "-unverified-beacon", strings.Repeat("11", 32)}, "flag provided but not defined: -unverified-beacon"},
 		{[]string{"phase2-seal", "-unsigned"}, "flag provided but not defined: -unsigned"},
 		{[]string{"join", "-url", "ftp://127.0.0.1", "-sign-key", ""}, "give the coordinator's announced public -sign-key"},
-		{[]string{"join", "-url", "ftp://127.0.0.1", "-sign-key", strings.Repeat("ab", 32), "-srs-sha256", strings.Repeat("cd", 32)}, "must be the pinned Hermez import"},
+		{[]string{"join", "-url", "ftp://127.0.0.1", "-sign-key", strings.Repeat("ab", 32), "-drand", "1", "-srs-sha256", strings.Repeat("cd", 32)}, "must be the pinned Hermez import"},
 	} {
 		t.Run(strings.Join(tt.args[:min(2, len(tt.args))], " ")+"/"+tt.want, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -431,22 +431,36 @@ func TestPublicCLIRequiresSignedPhase2(t *testing.T) {
 	}
 }
 
-func TestJoinDiscoversSigningKey(t *testing.T) {
+func TestJoinRequiresIndependentSigningIdentity(t *testing.T) {
 	_, addr, server, _, key := signedPhase(t)
 	defer server.Release()
 	server.Close()
 
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"join", "-url", addr, "-name", "alice"}, &stdout, &stderr)
-	want := fmt.Sprintf("Public signing key %s and drand round %d from the coordinator.", key, server.SignRound())
-	if code != 1 || !strings.Contains(stderr.String(), "the phase is closed") || !strings.Contains(stdout.String(), want) {
-		t.Fatalf("join exit %d, want the published identity and a closed phase\n%s%s", code, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "give the coordinator's announced public -sign-key") {
+		t.Fatalf("join exit %d, want the independently announced signing key\n%s%s", code, &stdout, &stderr)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = run([]string{"join", "-url", addr, "-sign-key", strings.Repeat("ab", 32)}, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "the key announced") || strings.Contains(stdout.String(), want) {
+	code = run([]string{"join", "-url", addr, "-sign-key", key}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "round from the independent ceremony announcement") {
+		t.Fatalf("join exit %d, want the independently announced drand round\n%s%s", code, &stdout, &stderr)
+	}
+
+	round := fmt.Sprint(server.SignRound())
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"join", "-url", addr, "-name", "alice", "-sign-key", key, "-drand", round}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "the phase is closed") || strings.Contains(stdout.String(), "from the coordinator") {
+		t.Fatalf("join exit %d, want the pinned identity to reach the closed phase\n%s%s", code, &stdout, &stderr)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"join", "-url", addr, "-sign-key", strings.Repeat("ab", 32), "-drand", round}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "the key announced") {
 		t.Fatalf("join exit %d, want the key mismatch\n%s%s", code, &stdout, &stderr)
 	}
 }

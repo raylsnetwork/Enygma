@@ -14,7 +14,7 @@
 // Usage:
 //
 //	cd demo && bash run.sh
-//	open http://localhost:9091
+//	open http://127.0.0.1:9091
 //
 // Prerequisites (all must be running before clicking Run):
 //
@@ -163,16 +163,22 @@ func (b *Broker) publish(e Event) {
 // ── Server ────────────────────────────────────────────────────────────────────
 
 type Server struct {
-	broker  *Broker
-	runLock sync.Mutex
+	broker     *Broker
+	runLock    sync.Mutex
+	authority  string
+	capability string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	demohttp.SetCapabilityCookie(w, r, s.authority, s.capability)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, indexHTML)
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if !demohttp.CheckAuthorized(w, r, s.authority, s.capability) {
+		return
+	}
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", 500)
@@ -206,7 +212,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
-	if !demohttp.CheckPost(w, r, false) {
+	if !demohttp.CheckAuthorizedPost(w, r, s.authority, s.capability, false) {
 		return
 	}
 	if !s.runLock.TryLock() {
@@ -221,6 +227,14 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}()
 	w.Header().Set("Content-Type", "application/json")
 	fmt.Fprint(w, `{"status":"started"}`)
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/events", s.handleEvents)
+	mux.HandleFunc("/run", s.handleRun)
+	return demohttp.RequireAuthority(s.authority, mux)
 }
 
 // ── Relay API types ────────────────────────────────────────────────────────────
@@ -1075,17 +1089,21 @@ func runFlow(b *Broker, withTag bool) {
 func main() {
 	listenAddr := flag.String("addr", defaultListenAddr, "listen address")
 	flag.Parse()
+	authority, err := demohttp.LoopbackAuthority(*listenAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	capability, err := demohttp.NewCapability()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	broker := newBroker()
-	srv := &Server{broker: broker}
+	srv := &Server{broker: broker, authority: authority, capability: capability}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", srv.handleIndex)
-	mux.HandleFunc("/events", srv.handleEvents)
-	mux.HandleFunc("/run", srv.handleRun)
-
-	log.Printf("Enygma Retail Payments Demo listening on http://%s", *listenAddr)
-	if err := http.ListenAndServe(*listenAddr, mux); err != nil {
+	log.Printf("Enygma Retail Payments Demo listening on http://%s", authority)
+	log.Printf("CLI capability (%s): %s", demohttp.CapabilityHeader, capability)
+	if err := http.ListenAndServe(*listenAddr, srv.routes()); err != nil {
 		log.Fatal(err)
 	}
 }

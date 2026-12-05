@@ -17,7 +17,8 @@
 # check, notes and publish read TAG, CEREMONY_URL, CEREMONY_GITHUB_APP (the client ID of the
 # ceremony's GitHub OAuth app, for a GitHub phase; may be empty),
 # CEREMONY_SIGN_KEY (the public half of the key the coordinator signs its
-# acceptances with), GITHUB_REPOSITORY and GITHUB_SHA from
+# acceptances with), CEREMONY_DRAND_ROUND (the independently announced round),
+# GITHUB_REPOSITORY and GITHUB_SHA from
 # the environment. Each reaches participants' shells in the commands
 # COMMANDS.txt gives, so each is checked to be plain before any is used
 # (audit L14, M8), and quoted where it is used all the same.
@@ -36,6 +37,8 @@ check() {
     die "the repository variable CEREMONY_GITHUB_APP is the ceremony's GitHub OAuth app's client ID, or nothing"
   [[ "${CEREMONY_SIGN_KEY:-}" =~ ^[0-9a-f]{64}$ ]] ||
     die "set CEREMONY_SIGN_KEY to the public half of the coordinator's signing key (64 lower-case hex digits)"
+  [[ "${CEREMONY_DRAND_ROUND:-}" =~ ^[1-9][0-9]*$ ]] ||
+    die "set CEREMONY_DRAND_ROUND to the positive decimal drand round in the independent announcement"
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     die "GITHUB_REPOSITORY is no owner/repository"
   [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -124,21 +127,21 @@ notes() {
   # machine, nor a program built before, is used (the second review, 13).
   # A program built from source has the ceremony's app built into it from
   # join -github-app, so it too refuses a coordinator naming another.
-  # So too the signing key, from join -sign-key.
-  local app_flag=""
-  [[ -n "${CEREMONY_GITHUB_APP:-}" ]] && app_flag=" -github-app '$CEREMONY_GITHUB_APP'"
-  [[ -n "${CEREMONY_SIGN_KEY:-}" ]] && app_flag+=" -sign-key '$CEREMONY_SIGN_KEY'"
+  # So too the signing key and round, from join -sign-key and -drand.
+  local join_flags=""
+  [[ -n "${CEREMONY_GITHUB_APP:-}" ]] && join_flags=" -github-app '$CEREMONY_GITHUB_APP'"
+  join_flags+=" -sign-key '$CEREMONY_SIGN_KEY' -drand '$CEREMONY_DRAND_ROUND'"
   # Single-quoted pieces, and the values (plain, as check holds them)
   # quoted between them: the same in every bash.
-  local from_source_unix='d="$(mktemp -d)" && git clone --quiet --no-checkout '"'$repo.git'"' "$d/src" && git -C "$d/src" checkout --quiet --detach '"'$GITHUB_SHA'"' && [ "$(git -C "$d/src" rev-parse HEAD)" = '"'$GITHUB_SHA'"' ] && go -C "$d/src/enygma_ceremony" build -o "$d/rayls-ceremony" ./cmd/rayls-ceremony && "$d/rayls-ceremony" join -url '"'$CEREMONY_URL'$app_flag"
-  local from_source_windows='$d = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()); git clone --quiet --no-checkout '"'$repo.git'"' "$d\src"; if ($LASTEXITCODE -ne 0) { throw "the clone failed" }; git -C "$d\src" checkout --quiet --detach '"'$GITHUB_SHA'"'; if ($LASTEXITCODE -ne 0) { throw "the checkout failed" }; if ((git -C "$d\src" rev-parse HEAD) -ne '"'$GITHUB_SHA'"') { throw "this is not the commit announced" }; go -C "$d\src\enygma_ceremony" build -o "$d\rayls-ceremony.exe" ./cmd/rayls-ceremony; if ($LASTEXITCODE -ne 0) { throw "the build failed" }; & "$d\rayls-ceremony.exe" join -url '"'$CEREMONY_URL'$app_flag"
+  local from_source_unix='d="$(mktemp -d)" && git clone --quiet --no-checkout '"'$repo.git'"' "$d/src" && git -C "$d/src" checkout --quiet --detach '"'$GITHUB_SHA'"' && [ "$(git -C "$d/src" rev-parse HEAD)" = '"'$GITHUB_SHA'"' ] && go -C "$d/src/enygma_ceremony" build -o "$d/rayls-ceremony" ./cmd/rayls-ceremony && "$d/rayls-ceremony" join -url '"'$CEREMONY_URL'$join_flags"
+  local from_source_windows='$d = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()); git clone --quiet --no-checkout '"'$repo.git'"' "$d\src"; if ($LASTEXITCODE -ne 0) { throw "the clone failed" }; git -C "$d\src" checkout --quiet --detach '"'$GITHUB_SHA'"'; if ($LASTEXITCODE -ne 0) { throw "the checkout failed" }; if ((git -C "$d\src" rev-parse HEAD) -ne '"'$GITHUB_SHA'"') { throw "this is not the commit announced" }; go -C "$d\src\enygma_ceremony" build -o "$d\rayls-ceremony.exe" ./cmd/rayls-ceremony; if ($LASTEXITCODE -ne 0) { throw "the build failed" }; & "$d\rayls-ceremony.exe" join -url '"'$CEREMONY_URL'$join_flags"
   # Nothing to add: the program takes a Phase 2 only on the SRS it pins,
   # Hermez's powers of tau imported (ADR 0010), so one line runs it.
   local system label file checker
   # What COMMANDS.txt's commands from source pass to the program built.
   local passed="the coordinator's address"
   [[ -n "${CEREMONY_GITHUB_APP:-}" ]] && passed+=", the GitHub app"
-  [[ -n "${CEREMONY_SIGN_KEY:-}" ]] && passed+=", the signing key"
+  passed+=", the signing key, the drand round"
   {
     echo "Commands for the Enygma setup ceremony's participant program, release $TAG of $GITHUB_REPOSITORY, commit $GITHUB_SHA."
     echo "Before running one, compare the commit and the program's sha256 with the ceremony's announcement."
@@ -186,7 +189,7 @@ notes() {
     fi
     if [[ -n "${CEREMONY_SIGN_KEY:-}" ]]; then
       echo
-      echo "It takes the coordinator's acceptance of your contribution only signed with the key \`$CEREMONY_SIGN_KEY\`, which must be the one announced, and prints it: keep that line. Should the chain announced at the close not hold your contribution, it shows the coordinator accepted it."
+      echo "It takes the coordinator's acceptance of your contribution only signed with the key \`$CEREMONY_SIGN_KEY\` for drand round \`$CEREMONY_DRAND_ROUND\`, which must be the values announced, and prints it: keep that line. Should the chain announced at the close not hold your contribution, it shows the coordinator accepted it."
     fi
     echo
     echo "| Program | sha256 |"

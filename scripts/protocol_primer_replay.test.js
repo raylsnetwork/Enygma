@@ -31,7 +31,7 @@ const DATA = JSON.parse(PRIMER.match(BLOCK)?.[2] ?? 'null');
 
 // open loads page (the primer by default) at url. A request of any kind, an
 // exception the page throws or a console.error is recorded in errors.
-function open({ page = PRIMER, url = 'http://localhost:9092/protocol' } = {}) {
+function open({ page = PRIMER, url = 'http://127.0.0.1:9092/protocol' } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', err => errors.push(err));
@@ -681,13 +681,13 @@ test('the last step\'s ledger shows who spent, but holds no amount besides the s
 test('served by the demo, the primer steps through its run and links back to the demo', () => {
   const p = open();
   stepThrough(p);
-  assert.strictEqual(p.doc.getElementById('demoLink').href, 'http://localhost:9092/');
+  assert.strictEqual(p.doc.getElementById('demoLink').href, 'http://127.0.0.1:9092/');
 });
 
 test('opened from disk, the primer steps through its run, makes no requests, and links to the demo on its default port', () => {
   const p = open({ url: 'file://' + PRIMER_FILE });
   stepThrough(p);
-  assert.strictEqual(p.doc.getElementById('demoLink').href, 'http://localhost:9092/');
+  assert.strictEqual(p.doc.getElementById('demoLink').href, 'http://127.0.0.1:9092/');
   // Nothing to load: no external script, stylesheet, image or frame.
   const external = [...p.doc.querySelectorAll('[src], link[href]')].map(el => el.outerHTML.slice(0, 80));
   assert.deepStrictEqual(external, []);

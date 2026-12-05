@@ -6,7 +6,7 @@
 // Start the whole stack with run.sh; this binary alone expects the chain, the
 // gnark server and the relayer to be up already.
 //
-//	go run . -root ..                 # then open http://localhost:9092
+//	go run . -root ..                 # then open http://127.0.0.1:9092
 //	go run . -root .. -logs $LOG_DIR  # with run.sh's service logs
 //	go run . -root .. -dev            # serve the pages from disk: edit, refresh
 //
@@ -154,8 +154,10 @@ func (b *broker) Emit(e engine.Event) {
 func stamp() string { return time.Now().Format("15:04:05.000") }
 
 type server struct {
-	cfg    engine.Config
-	broker *broker
+	cfg        engine.Config
+	broker     *broker
+	authority  string
+	capability string
 	// running is held by a run or a manual transfer; engine is the last run
 	// that completed, which manual transfers continue.
 	running sync.Mutex
@@ -174,15 +176,15 @@ type server struct {
 
 // newServer serves runs with cfg. With a logDir, it tails the services' logs
 // in it into the event stream until ctx ends.
-func newServer(ctx context.Context, cfg engine.Config, logDir string) *server {
-	s := &server{cfg: cfg, broker: newBroker()}
+func newServer(ctx context.Context, cfg engine.Config, logDir, authority, capability string) *server {
+	s := &server{cfg: cfg, broker: newBroker(), authority: authority, capability: capability}
 	if logDir != "" {
 		s.broker.tailServiceLogs(ctx, logDir)
 	}
 	return s
 }
 
-func (s *server) routes() *http.ServeMux {
+func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/protocol", s.handlePrimer)
@@ -192,10 +194,11 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("/transfer", s.handleTransfer)
 	mux.HandleFunc("/release", s.handleRelease)
 	mux.HandleFunc("/status", s.handleStatus)
-	return mux
+	return demohttp.RequireAuthority(s.authority, mux)
 }
 
 func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	demohttp.SetCapabilityCookie(w, r, s.authority, s.capability)
 	servePage(w, indexHTML, s.pageFile)
 }
 
@@ -219,6 +222,9 @@ func servePage(w http.ResponseWriter, embedded, file string) {
 }
 
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if !demohttp.CheckAuthorized(w, r, s.authority, s.capability) {
+		return
+	}
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -260,6 +266,9 @@ type defaults struct {
 // handleDefaults returns the default run options and the deployment's
 // Verifier, if build/receipts.json names one.
 func (s *server) handleDefaults(w http.ResponseWriter, r *http.Request) {
+	if !demohttp.CheckAuthorized(w, r, s.authority, s.capability) {
+		return
+	}
 	d := defaults{Options: engine.DefaultOptions()}
 	if v, err := engine.DeployedVerifier(s.cfg); err == nil {
 		d.Chain = &v
@@ -269,7 +278,7 @@ func (s *server) handleDefaults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
-	if !demohttp.CheckPost(w, r, true) {
+	if !demohttp.CheckAuthorizedPost(w, r, s.authority, s.capability, true) {
 		return
 	}
 	opts := engine.DefaultOptions()
@@ -340,6 +349,9 @@ func (s *server) endWalkthrough() bool {
 // transfer is marked just after it takes the server and cleared just before
 // it lets go, so "idle" can show a moment early.
 func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if !demohttp.CheckAuthorized(w, r, s.authority, s.capability) {
+		return
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
@@ -361,7 +373,7 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 // handleRelease lets a waiting walkthrough perform its next action.
 func (s *server) handleRelease(w http.ResponseWriter, r *http.Request) {
-	if !demohttp.CheckPost(w, r, false) {
+	if !demohttp.CheckAuthorizedPost(w, r, s.authority, s.capability, false) {
 		return
 	}
 	s.mu.Lock()
@@ -378,7 +390,7 @@ func (s *server) handleRelease(w http.ResponseWriter, r *http.Request) {
 // handleTransfer makes a manual transfer on the last completed run and
 // answers once it has settled, or with why it was refused.
 func (s *server) handleTransfer(w http.ResponseWriter, r *http.Request) {
-	if !demohttp.CheckPost(w, r, true) {
+	if !demohttp.CheckAuthorizedPost(w, r, s.authority, s.capability, true) {
 		return
 	}
 	var t engine.Transfer
@@ -427,15 +439,24 @@ func main() {
 	logDir := flag.String("logs", "", "directory of the services' logs (hardhat.log, gnark.log, relayer.log) to show in the terminal; none if empty")
 	dev := flag.Bool("dev", false, "serve <root>/shield_demo/index.html and protocol.html from disk on every request instead of the embedded copies, so a page edit needs only a refresh")
 	flag.Parse()
+	authority, err := demohttp.LoopbackAuthority(*addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	capability, err := demohttp.NewCapability()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	cfg := engine.DefaultConfig(*root)
 	cfg.StepPause = 1200 * time.Millisecond
-	s := newServer(context.Background(), cfg, *logDir)
+	s := newServer(context.Background(), cfg, *logDir, authority, capability)
 	if *dev {
 		s.pageFile = filepath.Join(*root, "shield_demo", "index.html")
 		s.primerFile = filepath.Join(*root, "shield_demo", "protocol.html")
 	}
 
-	log.Printf("Enygma Retail Shield Demo listening on http://%s", *addr)
+	log.Printf("Enygma Retail Shield Demo listening on http://%s", authority)
+	log.Printf("CLI capability (%s): %s", demohttp.CapabilityHeader, capability)
 	log.Fatal(http.ListenAndServe(*addr, s.routes()))
 }

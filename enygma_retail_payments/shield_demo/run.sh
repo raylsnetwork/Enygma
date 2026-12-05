@@ -4,7 +4,7 @@
 # Compiles the contracts (and regenerates Poseidon), starts a fresh Hardhat
 # node, runs the retail setup (deploy, init, USDr fixed fee = 1), starts the
 # gnark server and the relayer, then builds and serves the demo on
-# http://localhost:9092.
+# http://127.0.0.1:9092.
 # Ctrl-C (or any failure) stops everything this script started.
 #
 # Usage:
@@ -19,7 +19,7 @@
 #
 # Checking a page change: the demo runs with -dev, so it serves index.html
 # from disk on every request — edit it and refresh the browser, no rebuild or
-# restart. Open http://localhost:9092/?fast to play every hop at the minimum
+# restart. Open http://127.0.0.1:9092/?fast to play every hop at the minimum
 # hold, so the hop queue keeps up with the run and its end (owner tints,
 # replaying a finished step) can be checked as soon as the engine finishes.
 # Hand-checking a page ticket in the browser: see HAND_CHECK.md.
@@ -71,8 +71,9 @@ require_free_ports 8545 8082 8090 9092
 
 say "logs: $LOG_DIR"
 FEE_NOTES="$ROOT/build/relayer_fee_notes.jsonl"
+REGISTRY_SPEND="$ROOT/build/relayer_registry_spend.jsonl"
 mkdir -p "$ROOT/build"
-rm -f "$FEE_NOTES"
+rm -f "$FEE_NOTES" "$REGISTRY_SPEND"
 
 # Compile before the node starts: the node reads the artifacts once, at
 # start, to name the contracts' custom errors in reverts. Started on a checkout
@@ -115,6 +116,9 @@ start relayer "$ROOT/relayer" env \
     RELAYER_FEE_SPEND_PRIVATE_KEY=123456789 \
     RELAYER_MIN_FEE=1 \
     RELAYER_FEE_NOTES_PATH="$FEE_NOTES" \
+    RELAYER_REGISTRY_SPEND_LIMIT_WEI=1000000000000000000 \
+    RELAYER_REGISTRY_GAS_PRICE_WEI=1000000000 \
+    RELAYER_REGISTRY_SPEND_PATH="$REGISTRY_SPEND" \
     RELAYER_TAG_REGISTRY_ADDR="$(receipt_addr TagRegistry)" \
     RELAYER_TAG_CHANNEL_REGISTRY_ADDR="$(receipt_addr TagChannelRegistry)" \
     "$BIN_DIR/relayer"
@@ -138,11 +142,13 @@ step build-demo "$DEMO_DIR" go build -o "$BIN_DIR/shield_demo" .
 start demo "$DEMO_DIR" "$BIN_DIR/shield_demo" -root "$ROOT" -logs "$LOG_DIR" -dev
 wait_port demo 9092
 mark_stack_ready
-say "demo: http://localhost:9092  (Ctrl-C to stop everything)"
+say "demo: http://127.0.0.1:9092  (Ctrl-C to stop everything)"
+DEMO_CAPABILITY=$(sed -n 's/.*CLI capability (X-Demo-Capability): //p' "$LOG_DIR/demo.log" | tail -n 1)
+say "CLI: add -H 'X-Demo-Capability: $DEMO_CAPABILITY' to protected demo requests"
 # macOS's open only: on Debian/Ubuntu, open is openvt. Only for a person at a
 # terminal: an agent's run is checking the stack, and a tab would open in the
 # user's browser. stdin tells them apart, not stdout: a person who pipes the
 # log (bash run.sh | tee run.log) still types at a terminal, while an agent's
 # shell has no terminal on stdin, stdout or stderr.
-[ "$(uname -s)" != Darwin ] || [ ! -t 0 ] || open http://localhost:9092 || true
+[ "$(uname -s)" != Darwin ] || [ ! -t 0 ] || open http://127.0.0.1:9092 || true
 wait
