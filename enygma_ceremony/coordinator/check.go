@@ -14,10 +14,11 @@ import (
 	"enygma_ceremony/ceremony"
 )
 
-// DefaultCheckMemory is the hard address-space limit of a contribution check
-// worker. It leaves room to decode two states at ceremony.DefaultMaxState,
-// including the decoder's measured worst-case amplification, and to verify
-// them. A larger announced state needs an explicitly larger Config.CheckMemory.
+// DefaultCheckMemory is the address-space budget for a contribution check
+// worker. On macOS the budget is measured after the startup mappings. It
+// leaves room to decode and verify two states at ceremony.DefaultMaxState,
+// including the decoder's measured worst-case amplification. A larger
+// announced state needs an explicitly larger Config.CheckMemory.
 const DefaultCheckMemory int64 = 4 << 30
 
 const (

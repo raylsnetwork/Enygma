@@ -160,11 +160,11 @@ type Config struct {
 	// MinFree is the disk space under Dir, besides room for one more state,
 	// below which no turn is given (1 GiB when zero) (audit R-012).
 	MinFree int64
-	// CheckMemory is the most address space a contribution check worker may
-	// use (DefaultCheckMemory when zero). The worker is killed after
-	// CheckTime too, so an upload cannot keep the coordinator's memory or
-	// its only contribution turn without end. Raise this for an announced
-	// state larger than ceremony.DefaultMaxState only after sizing the host.
+	// CheckMemory is the contribution check worker's address-space budget
+	// (DefaultCheckMemory when zero). On macOS this is measured after the
+	// startup mappings. The worker is killed after CheckTime. Raise this for
+	// an announced state larger than ceremony.DefaultMaxState only after
+	// sizing the host.
 	CheckMemory int64
 	// MaxSessions bounds the registrations kept at once, and the network
 	// addresses whose registrations are counted (10,000 when zero) (audit R-013).

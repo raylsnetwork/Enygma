@@ -860,7 +860,7 @@ func (cli ceremonyCLI) coordinate(fs *flag.FlagSet) func([]string, io.Writer) er
 	maxContributionsPerNetwork := fs.Int("max-contributions-per-network", 10, "contributions the phase takes from one network (-fair-prefix4, -fair-prefix6): spending -max-contributions takes "+
 		"-max-contributions divided by this many networks (-no-address-limit lifts the bound)")
 	minFreeMiB := fs.Int64("min-free-mib", 1024, "MiB of disk space under -dir to keep free, besides room for another state: below it, no turns are given")
-	checkMemory := fs.Int64("check-memory", coordinator.DefaultCheckMemory, "bytes of address space a contribution check worker may use: raise for an announced state larger than 64 MiB only after sizing the host")
+	checkMemory := fs.Int64("check-memory", coordinator.DefaultCheckMemory, "worker address-space budget in bytes (additional address space after startup on macOS). Size the host before raising this for an announced state larger than 64 MiB")
 	maxSessions := fs.Int("max-sessions", 10000, "registrations kept at once, and network addresses whose registrations are counted")
 	listen := fs.String("listen", "", "the address to serve on: with -tls-cert, :443 by default; behind a TLS proxy (-trusted-proxy) or with -insecure-http, 127.0.0.1:8080 by default; not with -acme-domain, which serves on :443 and :80")
 	acmeDomain := fs.String("acme-domain", "", "serve HTTPS on :443 for this host name, with a certificate from Let's Encrypt (port 80 must reach this machine too)")

@@ -45,7 +45,7 @@ func (cli ceremonyCLI) appendCmd(fs *flag.FlagSet) func([]string, io.Writer) err
 	dir := fs.String("dir", "", "the phase's directory, which no coordinator is serving")
 	in := fs.String("in", "", "the contribution, made with rayls-ceremony contribute on the phase's latest state")
 	name := fs.String("name", "", "the contributor's name, as the transcript shows it")
-	checkMemory := fs.Int64("check-memory", coordinator.DefaultCheckMemory, "bytes of address space the contribution check worker may use")
+	checkMemory := fs.Int64("check-memory", coordinator.DefaultCheckMemory, "worker address-space budget in bytes (additional address space after startup on macOS)")
 	production := cli.fixtureFlags == nil
 	signKeyIn := signingKeyFlag(fs, production)
 	return func(args []string, w io.Writer) error {
