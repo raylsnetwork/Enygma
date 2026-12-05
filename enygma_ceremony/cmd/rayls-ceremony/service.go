@@ -38,9 +38,9 @@ import (
 func (cli ceremonyCLI) join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
-	signKey := keyFlag(fs, "sign-key", "pin the coordinator's public signing key; when no key is set, join reads it from the coordinator")
+	signKey := keyFlag(fs, "sign-key", "the coordinator's public signing key from the independent ceremony announcement")
 	srsPin := fs.String("srs-sha256", "", "the announced SRS SHA-256, which must match the pinned Hermez import")
-	round := fs.Uint64("drand", 0, "the drand round announced for the phase: a coordinator signing for another round, or an acceptance of another, is refused")
+	round := fs.Uint64("drand", 0, "the drand round from the independent ceremony announcement: a coordinator signing for another round, or an acceptance of another, is refused")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
@@ -64,16 +64,18 @@ func (cli ceremonyCLI) join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(receipts) > 1 {
 			return fmt.Errorf("%w: -mine is one sha256", errUsage)
 		}
-		discoverKey := cli.fixtureFlags == nil && key == nil && !flagGiven(fs, "sign-key")
-		if *round != 0 && key == nil && !discoverKey {
+		if *round != 0 && key == nil {
 			return fmt.Errorf("%w: -drand takes the key announced (-sign-key, or the one this program was built for)", errUsage)
 		}
-		if cli.fixtureFlags == nil && key == nil && !discoverKey {
+		if cli.fixtureFlags == nil && key == nil {
 			return fmt.Errorf("%w: give the coordinator's announced public -sign-key", errUsage)
+		}
+		if cli.fixtureFlags == nil && *round == 0 {
+			return fmt.Errorf("%w: give -drand with the round from the independent ceremony announcement", errUsage)
 		}
 		c := &participant.Client{
 			URL: *url, Name: *name, MaxState: *maxState, MaxBytes: *maxBytes, GitHubApp: *githubApp,
-			SignKey: key, DiscoverSigningKey: discoverKey, Round: *round,
+			SignKey: key, Round: *round,
 		}
 		if len(receipts) == 1 {
 			c.Mine = hex.EncodeToString(receipts[0][:])

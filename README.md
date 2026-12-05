@@ -19,14 +19,15 @@ as the operator.
 
 Before joining from source, install [Git](https://git-scm.com/install/) and
 [Go 1.26 or later](https://go.dev/doc/install). Open a new terminal and check
-`git --version` and `go version`. [Check ceremony status](https://enygma-ceremony.rayls.com/)
+`git --version` and `go version`. Set `PUBLIC_KEY` and `ROUND` to the signing key
+and drand round from the independent ceremony announcement. [Check ceremony status](https://enygma-ceremony.rayls.com/)
 
 ### macOS or Linux
 
 ```sh
 git clone --depth 1 https://github.com/raylsnetwork/Enygma &&
 cd Enygma &&
-./join-ceremony https://enygma-ceremony.rayls.com/
+./join-ceremony https://enygma-ceremony.rayls.com/ "$PUBLIC_KEY" -drand "$ROUND"
 ```
 
 ### Windows Terminal (PowerShell)
@@ -34,7 +35,7 @@ cd Enygma &&
 ```powershell
 git clone --depth 1 https://github.com/raylsnetwork/Enygma
 cd .\Enygma\enygma_ceremony
-go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/
+go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/ -sign-key "$PUBLIC_KEY" -drand "$ROUND"
 ```
 
 Compare the commit printed by the client with the commit published by the ceremony organizers.

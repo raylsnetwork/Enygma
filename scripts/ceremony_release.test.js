@@ -25,6 +25,7 @@ const GOOD = {
   TAG: 'ceremony-v1.2',
   CEREMONY_URL: 'https://ceremony.example.org:8443',
   CEREMONY_SIGN_KEY: KEY,
+  CEREMONY_DRAND_ROUND: '34443613',
   GITHUB_REPOSITORY: 'owner/repo',
   GITHUB_SHA: SHA,
 };
@@ -65,6 +66,7 @@ test('check refuses a tag, an address, a repository or a commit that is not plai
       `https://a.example$(touch ${marker})`, "https://a.example'", 'https://a.example "-X main.x=y', 'https://a.example:123456'],
     CEREMONY_GITHUB_APP: [`Ov23$(touch ${marker})`, 'Ov23 x', "Ov23'", 'x'.repeat(65)],
     CEREMONY_SIGN_KEY: ['ab'.repeat(31), 'AB'.repeat(32), 'ab'.repeat(32) + '\n', `${'ab'.repeat(31)}$(touch ${marker})`, "ab'"],
+    CEREMONY_DRAND_ROUND: ['', '0', '-1', '1.5', `1$(touch ${marker})`, "1'"],
     GITHUB_REPOSITORY: ['owner', 'owner/repo;id', "o/r'x"],
     GITHUB_SHA: ['abc', 'F'.repeat(40), SHA + '\n'],
   };
@@ -103,7 +105,7 @@ test('COMMANDS.txt gives two steps for each system, one run line, quoted, and th
   const sources = commands.split('\n').filter((l) => l.includes('--no-checkout'));
   assert.strictEqual(sources.length, 2, 'not one line from source for each shell');
   assert.ok(sources[0].startsWith('d="$(mktemp -d)" && git clone --quiet --no-checkout \'https://github.com/owner/repo.git\' "$d/src" && '), sources[0]);
-  assert.ok(sources[0].endsWith(` && "$d/rayls-ceremony" join -url 'https://ceremony.example.org:8443' -sign-key '${KEY}'`), sources[0]);
+  assert.ok(sources[0].endsWith(` && "$d/rayls-ceremony" join -url 'https://ceremony.example.org:8443' -sign-key '${KEY}' -drand '34443613'`), sources[0]);
   // PowerShell: each git and go run is checked before the next step.
   for (const line of sources.slice(1)) {
     const steps = line.split('; ');
@@ -113,7 +115,7 @@ test('COMMANDS.txt gives two steps for each system, one run line, quoted, and th
       }
     }
     assert.match(line, /if \(\(git -C "\$d\\src" rev-parse HEAD\) -ne 'f{40}'\) \{ throw /);
-    assert.match(line, /& "\$d\\rayls-ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}'$/);
+    assert.match(line, /& "\$d\\rayls-ceremony\.exe" join -url 'https:\/\/ceremony\.example\.org:8443' -sign-key '[0-9a-f]{64}' -drand '34443613'$/);
     assert.ok(!/(^|; )cd /.test(line), 'a PowerShell line changes into a directory');
   }
   // No command is a comment, which interactive zsh would run as one.
@@ -124,7 +126,7 @@ test('COMMANDS.txt gives two steps for each system, one run line, quoted, and th
   // Each line pastes as it is: no placeholder the shell reads as a redirection.
   assert.doesNotMatch(commands, /<[a-z ]+>/, 'COMMANDS.txt holds a <placeholder>');
   // The notes say what the commands from source pass, and no more.
-  assert.match(notes, /which pass the coordinator's address, the signing key to the program built/);
+  assert.match(notes, /which pass the coordinator's address, the signing key, the drand round to the program built/);
   // The notes, editable after publishing, describe and run nothing: the
   // commands are in COMMANDS.txt, whose sha256 the announcement gives
   // (the remediation review, section 5).
@@ -314,6 +316,7 @@ test('notes name the signing key, when the release has one', () => {
   // A program built from source checks the key too.
   const commands = fs.readFileSync(path.join(dir, 'COMMANDS.txt'), 'utf8');
   assert.strictEqual(commands.split(`join -url 'https://ceremony.example.org:8443' -sign-key '${key}'`).length - 1, 2, 'the from-source commands do not pass -sign-key');
+  assert.strictEqual(commands.split("-drand '34443613'").length - 1, 2, 'the from-source commands do not pass -drand');
 });
 
 test('a ceremony release requires a signing key and a version tag', () => {
@@ -321,6 +324,9 @@ test('a ceremony release requires a signing key and a version tag', () => {
   const r = run(['check'], none);
   assert.notStrictEqual(r.status, 0, 'an unsigned release was accepted');
   assert.match(r.stderr, /set CEREMONY_SIGN_KEY/);
+  const noRound = run(['check'], { ...GOOD, CEREMONY_DRAND_ROUND: '' });
+  assert.notStrictEqual(noRound.status, 0, 'a release without a drand round was accepted');
+  assert.match(noRound.stderr, /set CEREMONY_DRAND_ROUND/);
   for (const tag of ['ceremony-v1.2-rehearsal', 'ceremony-v1.2-other', 'ceremony-v']) {
     const checked = run(['check'], { ...GOOD, TAG: tag });
     assert.notStrictEqual(checked.status, 0, `the tag ${tag} was accepted`);
@@ -375,7 +381,7 @@ test('the command from source runs only the program it built, at the commit anno
   };
   const ok = attempt(fromSource, {});
   assert.strictEqual(ok.status, 0, ok.log);
-  assert.match(ok.log, new RegExp(`^LAUNCHED join -url https://ceremony\\.example\\.org:8443 -sign-key ${KEY}$`, 'm'));
+  assert.match(ok.log, new RegExp(`^LAUNCHED join -url https://ceremony\\.example\\.org:8443 -sign-key ${KEY} -drand 34443613$`, 'm'));
   const clone = /^git clone --quiet --no-checkout https:\/\/github\.com\/owner\/repo\.git (\S+)$/m.exec(ok.log);
   assert.ok(clone && !fs.realpathSync(path.dirname(clone[1])).startsWith(fs.realpathSync(checkout)), `cloned into ${clone && clone[1]}, not a new directory`);
   for (const [what, env] of [['a clone that fails', { FAIL_CLONE: '1' }], ['a checkout that fails', { FAIL_CHECKOUT: '1' }],
@@ -430,7 +436,8 @@ test('the release workflow builds with read access alone, checking first, and pu
   assert.match(yml.slice(build.index + build[0].length), /needs: build[\s\S]*run: scripts\/ceremony_release\.sh publish dist/);
   // publish checks the tag, the address and the key again: each job is given them.
   for (const job of [build[1], yml.slice(build.index + build[0].length)]) {
-    for (const v of ['CEREMONY_URL: ${{ vars.CEREMONY_URL }}', 'CEREMONY_SIGN_KEY: ${{ vars.CEREMONY_SIGN_KEY }}', 'TAG: ${{ github.ref_name }}']) {
+    for (const v of ['CEREMONY_URL: ${{ vars.CEREMONY_URL }}', 'CEREMONY_SIGN_KEY: ${{ vars.CEREMONY_SIGN_KEY }}',
+      'CEREMONY_DRAND_ROUND: ${{ vars.CEREMONY_DRAND_ROUND }}', 'TAG: ${{ github.ref_name }}']) {
       assert.ok(job.includes(v), `a job is not given ${v}`);
     }
   }
