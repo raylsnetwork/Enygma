@@ -23,7 +23,7 @@
 #
 # Usage:
 #   cd demo && bash run.sh
-#   open http://localhost:9091
+#   open http://127.0.0.1:9091
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -60,7 +60,7 @@ if [ -f "$RECEIPTS" ]; then
     echo ""
 fi
 
-echo "[run.sh] starting demo server on http://localhost:9091"
+echo "[run.sh] starting demo server on http://127.0.0.1:9091"
 "$BIN_DIR/retail_payments_demo" "$@" &
 demo=$!
 trap 'kill "$demo" 2>/dev/null' INT TERM HUP
