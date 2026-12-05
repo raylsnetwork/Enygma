@@ -172,19 +172,13 @@ func TestFeeTransferFlow(t *testing.T) {
 		pk, _ := poseidon.Hash([]*big.Int{sk, sk})
 		pks[i] = pk.Mod(pk, curveP)
 	}
-	// Fix H-02 residual: bank 0 registers with senderRegR (not senderPrevR
-	// directly) since it mints below too — senderRegR + senderMintR ==
-	// senderPrevR, used directly further down.
+	// Every bank registers at the identity Com(0, 0); bank 0's mint below
+	// gives it the opening (mintAmt, senderMintR = senderPrevR).
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
 		// One account per address (#260): each bank gets its own, and the
 		// last keeps the owner's, as in freshSetup.
 		if r := waitTx(enygmaInstance.RegisterAccount(mkAuth(), freshBankAddr(i, ownerAddr),
-			big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); r.Status != 1 {
+			big.NewInt(int64(i+1)), pks[i], []byte{})); r.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
 	}

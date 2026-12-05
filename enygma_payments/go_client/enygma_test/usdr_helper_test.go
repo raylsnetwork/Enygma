@@ -49,18 +49,17 @@ import (
 // cryptographically real, only be distinct.
 var usdrHelperNullifierSeq int64
 
-// setupMockUsdr deploys and registers a MockUsdrVerifier, sets a fixed
-// USDr fee, and calls initializeUsdrBalance for every account id in
-// participantAccountIds — the one-time prerequisites transfer()'s USDr
-// leg needs before any USDr proof involving those accounts will pass
-// Enygma.sol's own checks. Safe to call once per fresh contract instance.
+// setupMockUsdr deploys and registers a MockUsdrVerifier and sets a fixed
+// USDr fee — the one-time prerequisites transfer()'s USDr leg needs before
+// any USDr proof will pass Enygma.sol's own checks. Every account's USDr
+// balance starts at the identity (registerAccount). Safe to call once per
+// fresh contract instance.
 func setupMockUsdr(
 	t *testing.T,
 	client *ethclient.Client,
 	mkAuth func() *bind.TransactOpts,
 	waitTx func(*ethtypes.Transaction, error) *ethtypes.Receipt,
 	instance *enygma.Enygma,
-	participantAccountIds []int64,
 ) {
 	t.Helper()
 
@@ -75,14 +74,7 @@ func setupMockUsdr(
 	if r := waitTx(instance.SetUsdrFixedFee(mkAuth(), big.NewInt(usdrFeeAmt))); r.Status != 1 {
 		t.Fatal("setUsdrFixedFee failed")
 	}
-	usdrCx, usdrCy := regCommit(big.NewInt(usdrPrevR))
-	for _, id := range participantAccountIds {
-		if r := waitTx(instance.InitializeUsdrBalance(mkAuth(), big.NewInt(id), usdrCx, usdrCy)); r.Status != 1 {
-			t.Fatalf("initializeUsdrBalance(accountId=%d) failed", id)
-		}
-	}
-	t.Logf("mock USDr leg configured: verifier=%s fee=%d, %d accounts initialized",
-		mockUsdrVerifierAddr.Hex(), usdrFeeAmt, len(participantAccountIds))
+	t.Logf("mock USDr leg configured: verifier=%s fee=%d", mockUsdrVerifierAddr.Hex(), usdrFeeAmt)
 }
 
 // buildMockUsdrLeg builds a structurally-valid (not cryptographically

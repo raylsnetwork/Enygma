@@ -96,6 +96,12 @@ contract Enygma is IEnygma {
     /// @notice Largest usdrFixedFeeAmount setUsdrFixedFee accepts (exclusive).
     uint256 public constant MAX_USDR_FIXED_FEE = 1 << 64;
 
+    /// @notice Bound on usdrTotalSupplyAmount (exclusive) that mintUsdrSupply
+    ///         keeps. Every circuit opens a balance as a 64-bit number and the
+    ///         USDr ledger has no burn, so a total below 2^64 keeps every USDr
+    ///         balance openable.
+    uint256 public constant MAX_USDR_SUPPLY = 1 << 64;
+
     /// @notice Most accounts registerAccount accepts. Every ledger write
     ///         copies each registered account's commitments forward on both
     ///         ledgers, about 100k gas per account on an epoch's first write.
@@ -161,13 +167,6 @@ contract Enygma is IEnygma {
     /// transfer() call. Same shape/semantics as balanceCommitments, just a
     /// different asset.
     mapping(uint256 => mapping(uint256 => Point)) public usdrBalanceCommitments;
-
-    /// @notice Tracks whether initializeUsdrBalance() has already run for an
-    /// account — usdrBalanceCommitments is keyed by epoch (lastBlockNum) and
-    /// lazily migrated forward, so a zero entry at the *current* epoch does
-    /// not by itself mean "never initialized"; this flag is the actual
-    /// source of truth, mirroring registerAccount()'s own idempotency guard.
-    mapping(uint256 => bool) public usdrInitialized;
 
     /// @notice Public spend keys for each account (Poseidon(sk,sk) mod P)
     mapping(uint256 => uint256) public publicKeys;
@@ -342,6 +341,9 @@ contract Enygma is IEnygma {
     /// of the account that submitted this transaction (msg.sender), so the
     /// fee would not be paid to the relayer.
     error InvalidFeeRecipient();
+    /// @notice mintUsdrSupply would take usdrTotalSupplyAmount to
+    /// MAX_USDR_SUPPLY (2^64) or more.
+    error UsdrSupplyTooLarge();
     error NoPendingVerifierChange();
     error VerifierChangeNotReady();
     error VerifierChangeDelayTooLong();
@@ -514,61 +516,33 @@ contract Enygma is IEnygma {
     // ============================================
 
     /**
-     * @notice Register new account with initial balance commitment
+     * @notice Register a new account. It starts at the identity Com(0, 0) on
+     *         both ledgers, so it holds nothing until mintSupply,
+     *         mintUsdrSupply or a transfer credits it.
+     * @dev The contract takes no starting commitment from the caller. A
+     *      Pedersen commitment hides its value, so nothing on chain can tell
+     *      Com(0, r) from Com(V, r): an accepted point that opened to V > 0
+     *      would be a balance nobody issued, and check() would still hold.
+     *      The account's first secret blinding factor comes from its first mint
+     *      (mintSupply's r_mint, which the issuer sends the holder) or from
+     *      the first transfer it takes part in.
      * @param addr Ethereum address to register
-     * @param accountId Unique account identifier
-     * @param publicKey Institution public spend key (Poseidon(sk,sk) mod P)
-     * @param randomness Randomness for initial balance commitment
-     * @param viewKey Institution public view key (ML-KEM-768 encapsulation key, 1184 bytes)
-     */
-
-    /**
-     * @dev Fix H-02 residual: `randomness` used to be a raw uint256
-     *      published in plaintext calldata, and Com(0, randomness) was
-     *      computed on chain from it — meaning any chain observer could
-     *      read the account's entire initial blinding factor directly off
-     *      the transaction, and (combined with mintSupply's r=0 issuance,
-     *      see below) recover every subsequent balance until the account's
-     *      first shielded transfer. initialCommit is now the account
-     *      holder's own Com(0, r) computed OFF chain with a secret r that
-     *      never appears in calldata; the contract only ever sees the
-     *      resulting curve point, which the hiding property of Pedersen
-     *      commitments protects regardless of what gets homomorphically
-     *      added to it later (which is what makes fixing this alone —
-     *      independent of mintSupply's r=0 — already sufficient to close
-     *      the audit's "balance is fully open" finding: a single secret
-     *      blinding contribution anywhere in a commitment's history is
-     *      enough for perfect hiding of the total).
+     * @param accountId Account id: the next one, _totalRegisteredParties + 1
+     * @param publicKey Public spend key Poseidon(sk, sk) mod P, which every
+     *        circuit's "knowledge of SecretKey" check computes: non-zero and
+     *        below CurveBabyJubJub.P, or no proof can ever name the account
+     * @param viewKey Public view key (ML-KEM-768 encapsulation key, 1184
+     *        bytes), or empty for an account that never takes part in a circuit
      */
     function registerAccount(
         address addr,
         uint256 accountId,
         uint256 publicKey,
-        uint256 initialCommitX,
-        uint256 initialCommitY,
         bytes calldata viewKey
     ) external onlyOwner whenInitialized whenNotPaused returns (bool) {
-        // Fix L-02: was missing whenInitialized (every other participant
-        // mutator has it; registerAccount and burn were the two
-        // exceptions). initialize() unconditionally resets
-        // totalSupplyX/Y to the neutral element (0,1) — if registerAccount
-        // ran first, its initialCommit would already have been added to
-        // totalSupply's (0,0) pre-initialize value, which is the
-        // *absorbing* element for pointAdd (H-03), silently discarding
-        // that contribution — and initialize() then overwrites
-        // totalSupply with (0,1) regardless, permanently losing it with
-        // no recovery function. Requiring initialize() first closes the
-        // gap outright rather than relying on every deploy script
-        // happening to call things in the right order.
-        // Fix M-06: registerAccount was validation-free. A repeat call for
-        // an already-live account reset its balance to the new
-        // initialCommit (destroying it), added a second copy of that
-        // point to totalSupply, and incremented _totalRegisteredParties a
-        // second time — which is exactly how H-07's in-range-but-
-        // unregistered ids got manufactured, since _verifyPublicInputsFP
-        // reads getPublicValues(_totalRegisteredParties + 1). The demo's
-        // own /run/register-bank handler logs a repeat call as "OK —
-        // idempotent", which it was not.
+        // Fix M-06: an id registers once. A repeat call would replace the
+        // account's key and count it twice in _totalRegisteredParties, which
+        // puts an unregistered id inside the range getPublicValues reads.
         if (publicKeys[accountId] != 0) revert AlreadyRegistered();
         // One account per address: a second registration of the same address
         // would silently repoint addressToAccountId at the new account.
@@ -578,13 +552,15 @@ contract Enygma is IEnygma {
         // Account ids must be assigned 1, 2, 3, ... with no gaps. Every
         // per-account loop in this contract (check(), checkUsdr(),
         // getPublicValues, balance propagation) iterates 1.._totalRegisteredParties,
-        // so an id above that range sits outside all of them: its
-        // commitment is added to totalSupply but never summed, breaking
-        // check() (and reverting mintSupply/burn) until every skipped id is
-        // registered, and its balance is never propagated across epochs.
+        // so an id above that range sits outside all of them and its
+        // balance is never summed or propagated across epochs.
         if (accountId != _totalRegisteredParties + 1) revert InvalidAccountId();
         if (_totalRegisteredParties >= MAX_REGISTERED_ACCOUNTS) revert RegistryFull();
-        if (publicKey == 0) revert InvalidPublicKey();
+        // Every circuit proves PublicKey == Poseidon(sk, sk) mod P, a value
+        // below P. A key at or above P (such as the hash before reduction)
+        // matches no proof, so the account could receive but never send or
+        // be burned, and its id and address could not be registered again.
+        if (publicKey == 0 || publicKey >= CurveBabyJubJub.P) revert InvalidPublicKey();
         // viewKey is legitimately empty for accounts that never
         // participate in ZK circuits (e.g. the relayer's own self-
         // registration — see relayer/cmd/register/main.go); anything
@@ -592,26 +568,14 @@ contract Enygma is IEnygma {
         // not a truncated or malformed one that would silently break key
         // agreement for whoever tries to use it later.
         if (viewKey.length != 0 && viewKey.length != 1184) revert InvalidViewKeyLength();
-        if (!_isValidCommitment(initialCommitX, initialCommitY)) {
-            revert InvalidCommitmentPoint();
-        }
 
         publicKeys[accountId] = publicKey;
         viewKeys[accountId] = viewKey;
         addressToAccountId[addr] = accountId;
 
-        // Store the caller-supplied initial commitment directly — no
-        // on-chain arithmetic on a secret value, matching how every other
-        // commitment in this contract (TxCommit, NewCommit, ...) is
-        // written verbatim rather than derived from a plaintext opening.
-        balanceCommitments[lastBlockNum][accountId] = Point(initialCommitX, initialCommitY);
-
-        // Include initial commitment in totalSupply so check() invariant holds:
-        // Σ(balances) = Σ(registration commitments) + Σ(minted amounts) = totalSupply
-        (totalSupplyX, totalSupplyY) = CurveBabyJubJub.pointAdd(
-            totalSupplyX, totalSupplyY,
-            initialCommitX, initialCommitY
-        );
+        // The account's balance slots on both ledgers stay unset: getBalance,
+        // getUsdrBalance and the propagation helpers read an unset slot as
+        // the identity (0, 1), and totalSupply and usdrTotalSupply do not move.
 
         unchecked {
             ++_totalRegisteredParties;
@@ -664,64 +628,6 @@ contract Enygma is IEnygma {
         return true;
     }
 
-    /**
-     * @notice Create an account's initial USDr balance commitment.
-     * @dev Separate from registerAccount() rather than an added parameter
-     * there — bootstrapping a second asset is conceptually independent of
-     * identity registration, and this keeps registerAccount()'s signature
-     * (and every existing call site: abigen bindings, relayer/cmd/register,
-     * demo/test registration flows) untouched. Trade-off: must be called
-     * once per already-registered account (including ones registered
-     * before this feature shipped) or checkUsdr() reverts for them until it is.
-     *
-     * Takes a caller-precomputed commitment point rather than raw
-     * randomness, matching registerAccount()'s own pattern: computing
-     * Com(0, randomness) on chain from a plaintext randomness argument
-     * would expose the account's USDr blinding factor to any chain
-     * observer via calldata, exactly the leak registerAccount() was
-     * hardened to avoid (see its own doc comment). The caller computes the
-     * commitment off chain (e.g. via a pedCom eth_call, never a tx) and
-     * submits only the resulting point.
-     * @param accountId Account to initialize (must already be registered)
-     * @param initialUsdrCommitX X coordinate of Com(0, randomness)
-     * @param initialUsdrCommitY Y coordinate of Com(0, randomness)
-     */
-    function initializeUsdrBalance(
-        uint256 accountId,
-        uint256 initialUsdrCommitX,
-        uint256 initialUsdrCommitY
-    ) external onlyOwner whenInitialized returns (bool) {
-        // whenInitialized: same rationale as registerAccount's Fix L-02 —
-        // initialize() resets usdrTotalSupply to the neutral element, so a
-        // commitment added before it would be silently discarded from the
-        // supply while still sitting in the account's balance.
-        if (publicKeys[accountId] == 0) revert UnregisteredParticipant();
-        if (usdrInitialized[accountId]) revert AlreadyRegistered();
-        // usdrInitialized only tracks this function. A balance can already be
-        // non-neutral through mintUsdrSupply() or a transfer, and overwriting
-        // it here would destroy that value while still adding the new
-        // commitment to usdrTotalSupply, breaking checkUsdr() for good. An
-        // unset slot is (0,0); one that has been propagated but never
-        // credited is the neutral element (0,1).
-        Point storage existing = usdrBalanceCommitments[lastBlockNum][accountId];
-        if (existing.c1 != 0 || (existing.c2 != 0 && existing.c2 != 1)) {
-            revert AlreadyRegistered();
-        }
-        if (!_isValidCommitment(initialUsdrCommitX, initialUsdrCommitY)) {
-            revert InvalidCommitmentPoint();
-        }
-
-        usdrInitialized[accountId] = true;
-        usdrBalanceCommitments[lastBlockNum][accountId] = Point(initialUsdrCommitX, initialUsdrCommitY);
-
-        (usdrTotalSupplyX, usdrTotalSupplyY) = CurveBabyJubJub.pointAdd(
-            usdrTotalSupplyX, usdrTotalSupplyY,
-            initialUsdrCommitX, initialUsdrCommitY
-        );
-
-        return true;
-    }
-
     // ============================================
     // SUPPLY MANAGEMENT
     // ============================================
@@ -736,8 +642,8 @@ contract Enygma is IEnygma {
      *      `derivePk(amount)`, zero blinding — computed on chain. mintCommit
      *      is now the issuer's own Com(amount, r_mint) computed OFF chain
      *      with a fresh, non-zero r_mint (which must reach the recipient
-     *      off-chain, the same way registration's r does, so they can add
-     *      it to their own running blinding factor). This trades the
+     *      off-chain, so they can add it to their own running blinding
+     *      factor). This trades the
      *      old, trivially-self-evident on-chain link between `amount` and
      *      the delta point for owner-asserted correctness — the same
      *      trust tier mintSupply already operates at (onlyOwner).
@@ -808,10 +714,10 @@ contract Enygma is IEnygma {
 
     /**
      * @notice Mint USDr to a specific account — analog of mintSupply() for
-     * the USDr ledger. Needed because initializeUsdrBalance() only ever
-     * creates a zero-balance commitment; this is the only way anyone
-     * acquires USDr to pay relayer fees with.
-     * @param amount Amount to mint
+     * the USDr ledger. Every account starts with no USDr (registerAccount),
+     * so this is the only way anyone acquires USDr to pay relayer fees with.
+     * @param amount Amount to mint; usdrTotalSupplyAmount + amount must stay
+     * below MAX_USDR_SUPPLY (2^64)
      * @param recipientId Account ID to receive USDr
      */
     function mintUsdrSupply(
@@ -822,6 +728,11 @@ contract Enygma is IEnygma {
         // while the credited slot sits outside the range checkUsdr() sums
         // over, breaking the USDr invariant with no USDr burn to repair it.
         if (publicKeys[recipientId] == 0) revert UnregisteredParticipant();
+        // A balance of 2^64 or more opens in no circuit, and with no USDr
+        // burn it would stay locked: the total ever minted stays below 2^64,
+        // so no USDr balance can reach it. The addition is checked.
+        uint256 newUsdrTotal = usdrTotalSupplyAmount + amount;
+        if (newUsdrTotal >= MAX_USDR_SUPPLY) revert UsdrSupplyTooLarge();
         (uint256 amountX, uint256 amountY) = derivePk(amount);
 
         (usdrTotalSupplyX, usdrTotalSupplyY) = CurveBabyJubJub.pointAdd(
@@ -831,9 +742,7 @@ contract Enygma is IEnygma {
             amountY
         );
 
-        unchecked {
-            usdrTotalSupplyAmount += amount;
-        }
+        usdrTotalSupplyAmount = newUsdrTotal;
 
         _propagateUsdrBalancesExcept(recipientId);
 

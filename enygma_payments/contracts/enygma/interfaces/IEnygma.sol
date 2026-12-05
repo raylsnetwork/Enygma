@@ -119,16 +119,14 @@ interface IEnygma {
     function TotalSupply() external view returns (uint256);
     function VerifierAddress() external view returns (address);
 
-    // Fix H-02 residual: initialCommit is the account holder's own
-    // Com(0, r) computed off-chain with a secret r — registerAccount no
-    // longer takes the raw randomness r in calldata, per the audit's
-    // "do not publish registration randomness in calldata" remediation.
+    // Every account starts at the identity Com(0, 0) on both ledgers: the
+    // contract takes no starting commitment, so no account can begin with a
+    // balance nobody issued. k is the public spend key Poseidon(sk, sk) mod
+    // P, non-zero and below P.
     function registerAccount(
         address addr,
         uint256 accountNum,
         uint256 k,
-        uint256 initialCommitX,
-        uint256 initialCommitY,
         bytes calldata viewKey
     ) external returns (bool);
 
@@ -148,13 +146,12 @@ interface IEnygma {
     // off-chain by the issuer with a fresh, non-zero r_mint — mintSupply
     // no longer commits issuance with r=0, per the audit's "do not commit
     // issuance with r=0" remediation. r_mint must reach the recipient
-    // off-chain (the same way registration's r reaches the account
-    // holder) for them to derive their account's updated blinding factor.
+    // off-chain for them to derive their account's updated blinding factor.
     function mintSupply(uint256 amount, uint256 to, uint256 mintCommitX, uint256 mintCommitY) external returns (bool);
 
     /// @notice Mint USDr to a specific account — the only way anyone
-    /// acquires USDr to pay relayer fees with (initializeUsdrBalance()
-    /// alone only ever creates a zero balance).
+    /// acquires USDr to pay relayer fees with. The total ever minted stays
+    /// below 2^64, the range every circuit opens a balance in.
     function mintUsdrSupply(uint256 amount, uint256 to) external returns (bool);
     function check() external view returns (bool);
     function addVerifier(address verifier) external returns (bool);
@@ -176,7 +173,7 @@ interface IEnygma {
     // usdrCommitments/usdrProof are a second, independent proof over a
     // second private balance ("USDr") tracked per account alongside the
     // main balance above — see usdrBalanceCommitments/addUsdrVerifier/
-    // initializeUsdrBalance. Both proofs are verified and settled
+    // mintUsdrSupply. Both proofs are verified and settled
     // atomically in this one call, using the same participantIds for both
     // (the same k=6 anonymity set). usdrProof's fee amount (public signal
     // StatementLayout.USDR_FEE_AMOUNT_OFFSET) must equal usdrFixedFeeAmount.
@@ -215,15 +212,6 @@ interface IEnygma {
     function setUsdrFixedFee(uint256 amount) external returns (bool);
 
     function usdrFixedFeeAmount() external view returns (uint256);
-
-    /// @notice Create an account's initial USDr balance commitment. Must be
-    /// called once per account before that account can be a participant in
-    /// a transfer() that carries a USDr proof, or checkUsdr() reverts for it.
-    function initializeUsdrBalance(
-        uint256 accountId,
-        uint256 initialUsdrCommitX,
-        uint256 initialUsdrCommitY
-    ) external returns (bool);
 
     function getUsdrBalance(
         uint256 accountId

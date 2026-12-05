@@ -331,16 +331,10 @@ func TestEpochIntervalFlow(t *testing.T) {
 	// Each bank has its own registered key: it confirms fingerprints from
 	// it, and the test-local relayer runs as bank relayFeeSlot.
 	banks := newRelayBanks(t, client, privKey, mkAuth)
-	// Fix H-02 residual: bank 0 registers with senderRegR (not senderPrevR
-	// directly) since it mints below too — senderRegR + senderMintR ==
-	// senderPrevR, used directly by gnarkProofBody above.
+	// Every bank registers at the identity Com(0, 0); bank 0's mint below
+	// gives it the opening (mintAmt, senderMintR = senderPrevR).
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		if r := waitTx(instance.RegisterAccount(mkAuth(), banks.addrs[i], big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); r.Status != 1 {
+		if r := waitTx(instance.RegisterAccount(mkAuth(), banks.addrs[i], big.NewInt(int64(i+1)), pks[i], []byte{})); r.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
 	}
@@ -676,16 +670,10 @@ func TestBlockNumberMismatch(t *testing.T) {
 	// Each bank has its own registered key: it confirms fingerprints from
 	// it, and the test-local relayer runs as bank relayFeeSlot.
 	banks := newRelayBanks(t, client, privKey, mkAuth)
-	// Fix H-02 residual: bank 0 registers with senderRegR (not senderPrevR
-	// directly) since it mints below too — senderRegR + senderMintR ==
-	// senderPrevR, used directly by gnarkProofBody above.
+	// Every bank registers at the identity Com(0, 0); bank 0's mint below
+	// gives it the opening (mintAmt, senderMintR = senderPrevR).
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		if r := waitTx(instance.RegisterAccount(mkAuth(), banks.addrs[i], big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); r.Status != 1 {
+		if r := waitTx(instance.RegisterAccount(mkAuth(), banks.addrs[i], big.NewInt(int64(i+1)), pks[i], []byte{})); r.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
 	}

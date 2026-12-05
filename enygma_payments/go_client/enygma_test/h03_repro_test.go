@@ -116,9 +116,8 @@ func TestH03_TopAccountSurvivesTransferRollover(t *testing.T) {
 		t.Fatalf("bystander pk: %v", err)
 	}
 	bystanderPk.Mod(bystanderPk, curveP)
-	bcx, bcy := regCommit(big.NewInt(senderPrevR))
 	if r := waitTx(instance.RegisterAccount(mkAuth(), ownerAddr,
-		big.NewInt(bystanderId), bystanderPk, bcx, bcy, []byte{})); r.Status != 1 {
+		big.NewInt(bystanderId), bystanderPk, []byte{})); r.Status != 1 {
 		t.Fatal("registering bystander account failed")
 	}
 	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))

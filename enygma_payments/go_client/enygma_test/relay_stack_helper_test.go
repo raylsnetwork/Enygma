@@ -140,9 +140,9 @@ func confirmFingerprints(t *testing.T, instance *enygma.Enygma, banks relayBanks
 	t.Logf("all %d directed pairwise fingerprints confirmed", nBanks*(nBanks-1))
 }
 
-// setupUsdrLedger registers the USDr verifier and fixed fee, initializes every
-// bank's USDr balance to Com(0, usdrPrevR) and mints usdrMintAmt to the sender,
-// so the sender's USDr balance opens as (usdrPrevV, usdrPrevR).
+// setupUsdrLedger registers the USDr verifier and fixed fee and mints
+// usdrMintAmt to the sender. Every bank's USDr balance starts at the identity
+// (registerAccount), so the sender's opens as (usdrPrevV, usdrPrevR = 0).
 func setupUsdrLedger(t *testing.T, client *ethclient.Client, instance *enygma.Enygma,
 	mkAuth func() *bind.TransactOpts, waitTx func(*ethtypes.Transaction, error) *ethtypes.Receipt) {
 	t.Helper()
@@ -156,10 +156,6 @@ func setupUsdrLedger(t *testing.T, client *ethclient.Client, instance *enygma.En
 	approveTestVerifier(t, client, instance, mkAuth(), testKindUsdr, 0, usdrVerifier)
 	ok("addUsdrVerifier", waitTx(instance.AddUsdrVerifier(mkAuth(), usdrVerifier)))
 	ok("setUsdrFixedFee", waitTx(instance.SetUsdrFixedFee(mkAuth(), big.NewInt(usdrFeeAmt))))
-	cx, cy := regCommit(big.NewInt(usdrPrevR))
-	for i := 0; i < nBanks; i++ {
-		ok(fmt.Sprintf("initializeUsdrBalance(%d)", i+1), waitTx(instance.InitializeUsdrBalance(mkAuth(), big.NewInt(int64(i+1)), cx, cy)))
-	}
 	ok("mintUsdrSupply", waitTx(instance.MintUsdrSupply(mkAuth(), big.NewInt(usdrMintAmt), big.NewInt(senderIdx+1))))
 	t.Logf("USDr ledger ready: fee %d, %d USDr minted to bank %d", usdrFeeAmt, usdrMintAmt, senderIdx)
 }

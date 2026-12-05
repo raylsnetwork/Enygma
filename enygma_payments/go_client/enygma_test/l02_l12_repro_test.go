@@ -72,9 +72,8 @@ func TestL02_RegisterAccountRequiresInitialization(t *testing.T) {
 	}
 
 	// Deliberately do NOT call Initialize() first.
-	cx, cy := regCommit(big.NewInt(1))
 	pk := big.NewInt(12345)
-	_, sendErr := instance.RegisterAccount(mkAuth(), ownerAddr, big.NewInt(1), pk, cx, cy, []byte{})
+	_, sendErr := instance.RegisterAccount(mkAuth(), ownerAddr, big.NewInt(1), pk, []byte{})
 	if sendErr == nil {
 		t.Fatal("FAIL (L-02 regressed): registerAccount() succeeded before initialize()")
 	}
@@ -91,7 +90,7 @@ func TestL02_RegisterAccountRequiresInitialization(t *testing.T) {
 	if r, err := bind.WaitMined(context.Background(), client, initTx); err != nil || r.Status != 1 {
 		t.Fatalf("initialize() failed: err=%v status=%v", err, r)
 	}
-	tx, sendErr := instance.RegisterAccount(mkAuth(), ownerAddr, big.NewInt(1), pk, cx, cy, []byte{})
+	tx, sendErr := instance.RegisterAccount(mkAuth(), ownerAddr, big.NewInt(1), pk, []byte{})
 	if sendErr != nil {
 		t.Fatalf("registerAccount() after initialize() should succeed: %v", sendErr)
 	}
@@ -162,12 +161,7 @@ func TestL12_WithdrawRejectsReentrantCall(t *testing.T) {
 		pks[i] = pk.Mod(pk, curveP)
 	}
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		if r := waitTx(instance.RegisterAccount(mkAuth(), freshBankAddr(i, ownerAddr), big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); r.Status != 1 {
+		if r := waitTx(instance.RegisterAccount(mkAuth(), freshBankAddr(i, ownerAddr), big.NewInt(int64(i+1)), pks[i], []byte{})); r.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
 	}
@@ -191,8 +185,7 @@ func TestL12_WithdrawRejectsReentrantCall(t *testing.T) {
 	// account purely so the reentrant call gets far enough to prove the
 	// point.
 	const maliciousAccountId = 7
-	mcx, mcy := regCommit(big.NewInt(1))
-	if r := waitTx(instance.RegisterAccount(mkAuth(), maliciousZkDvpAddr, big.NewInt(maliciousAccountId), big.NewInt(1), mcx, mcy, []byte{})); r.Status != 1 {
+	if r := waitTx(instance.RegisterAccount(mkAuth(), maliciousZkDvpAddr, big.NewInt(maliciousAccountId), big.NewInt(1), []byte{})); r.Status != 1 {
 		t.Fatal("registering MaliciousZkDvp as an account failed")
 	}
 

@@ -189,17 +189,11 @@ func TestSequentialTransfers(t *testing.T) {
 		return auth
 	}
 
-	// Fix H-02 residual: bank 0 registers with senderRegR (not senderPrevR
-	// directly) since it mints below too — senderRegR + senderMintR ==
-	// senderPrevR, used as prevR1 further down.
+	// Every bank registers at the identity Com(0, 0); bank 0's mint below
+	// gives it the opening (mintAmt, senderMintR = senderPrevR).
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
 		waitTxOK(instance.RegisterAccount(mkAuth(), bankAddrs[i],
-			big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{}))
+			big.NewInt(int64(i+1)), pks[i], []byte{}))
 	}
 	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))
 	waitTxOK(instance.MintSupply(mkAuth(), big.NewInt(mintAmt), big.NewInt(1), mcx, mcy))
@@ -235,13 +229,8 @@ func TestSequentialTransfers(t *testing.T) {
 	approveTestVerifier(t, client, instance, mkAuth(), testKindUsdr, 0, usdrVerifierAddr)
 	waitTxOK(instance.AddUsdrVerifier(mkAuth(), usdrVerifierAddr))
 	waitTxOK(instance.SetUsdrFixedFee(mkAuth(), big.NewInt(usdrFeeAmt)))
-	usdrCx, usdrCy := regCommit(big.NewInt(usdrPrevR))
-	for i := 0; i < nBanks; i++ {
-		waitTxOK(instance.InitializeUsdrBalance(mkAuth(),
-			big.NewInt(int64(i+1)), usdrCx, usdrCy))
-	}
 	waitTxOK(instance.MintUsdrSupply(mkAuth(), big.NewInt(usdrMintAmt), big.NewInt(senderIdx+1)))
-	t.Logf("setup: usdr verifier registered, %d banks USDr-initialized, %d USDr minted to bank 0", nBanks, usdrMintAmt)
+	t.Logf("setup: usdr verifier registered, %d USDr minted to bank 0", usdrMintAmt)
 
 	// ── Start test-local relayer on :8084 ─────────────────────────────────────
 	// A fresh relayer instance is needed because the user's relayer on :8082 is
@@ -737,7 +726,7 @@ func TestSequentialTransfers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getUsdrBalance(relayer): %v", err)
 	}
-	initialUsdrCommit := pedersenCommitment(big.NewInt(0), big.NewInt(usdrPrevR))
+	initialUsdrCommit := pedersenCommitment(big.NewInt(0), big.NewInt(0))
 	if relayerUsdrBal.X.Cmp(initialUsdrCommit.X) == 0 && relayerUsdrBal.Y.Cmp(initialUsdrCommit.Y) == 0 {
 		t.Error("FAIL: relayer's USDr commitment unchanged after two rounds of fees — fees not credited")
 	} else {

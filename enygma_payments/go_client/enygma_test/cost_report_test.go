@@ -310,17 +310,11 @@ func TestCostReport(t *testing.T) {
 		auth.GasPrice = gasPrice
 		return auth
 	}
-	// Fix H-02 residual: bank 0 registers with senderRegR (not senderPrevR
-	// directly) since it mints below too — senderRegR + senderMintR ==
-	// senderPrevR, used directly further down.
+	// Every bank registers at the identity Com(0, 0); bank 0's mint below
+	// gives it the opening (mintAmt, senderMintR = senderPrevR).
 	var regTotalGas uint64
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		tx, txErr := instance.RegisterAccount(mkAuth(), bankAddrs[i], big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})
+		tx, txErr := instance.RegisterAccount(mkAuth(), bankAddrs[i], big.NewInt(int64(i+1)), pks[i], []byte{})
 		rec := record(fmt.Sprintf("registerAccount(bank %d)", i+1), tx, txErr)
 		addRec(rec)
 		regTotalGas += rec.gasUsed
@@ -653,7 +647,7 @@ func TestCostReport(t *testing.T) {
 		}
 		return r
 	}
-	setupMockUsdr(t, client, mkAuth, waitTx, instance, accountIds)
+	setupMockUsdr(t, client, mkAuth, waitTx, instance)
 	usdrDeltas, usdrProof := buildMockUsdrLeg(t, instance, enygmaAddr, mainSignal, accountIds, bankAddrs[0])
 	usdrCommitmentStrs := make([][]string, len(usdrDeltas))
 	for i, pt := range usdrDeltas {
