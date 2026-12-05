@@ -6,8 +6,12 @@ package server
 
 import (
 	"bytes"
+	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +21,76 @@ import (
 var tagRouteRequests = map[string]interface{}{
 	"/relay/tag":     RelayTagRequest{Tag: "0x" + strings.Repeat("e5", 32), Ctxt: "0x01"},
 	"/relay/channel": RelayChannelRequest{C1: "0x" + strings.Repeat("e6", 1088), C2: "0x01", Bitmap: "0x01"},
+}
+
+// Sponsorship is fail-closed by default: a valid bearer and valid registry
+// input cannot reach the signer until an operator configures a finite budget.
+func TestTagRoutes_RequireAnExplicitSpendBudget(t *testing.T) {
+	for route, req := range tagRouteRequests {
+		t.Run(route, func(t *testing.T) {
+			var mined atomic.Bool
+			mined.Store(true)
+			h, r := tagHandler(t, &mined)
+			h.registryBudget = nil
+			if w := postJSON(r, route, req); w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("unfunded registry relay: got %d, want 503: %s", w.Code, w.Body.String())
+			}
+			if n := txNodeCalls.Load(); n != 0 {
+				t.Fatalf("unfunded registry relay made %d eth_calls", n)
+			}
+			if data, _ := sentTxData.Load().([]byte); len(data) != 0 {
+				t.Fatal("unfunded registry relay reached the signer")
+			}
+		})
+	}
+}
+
+// Tag and channel writes consume the same durable cumulative budget. Once its
+// maximum transaction-cost reservation is spent, later valid requests stop
+// after simulation and before signing.
+func TestTagRoutes_ShareACumulativeSpendCircuitBreaker(t *testing.T) {
+	for route, req := range tagRouteRequests {
+		t.Run(route, func(t *testing.T) {
+			var mined atomic.Bool
+			mined.Store(true)
+			h, r := tagHandler(t, &mined)
+			cost := big.NewInt(1_000_000)
+			h.registryBudget = newRegistrySpendBudget(filepath.Join(t.TempDir(), "registry_spend.jsonl"), cost, cost)
+			if err := h.registryBudget.reserve("other-registry-route"); err != nil {
+				t.Fatal(err)
+			}
+			if w := postJSON(r, route, req); w.Code != http.StatusTooManyRequests {
+				t.Fatalf("registry relay after budget exhaustion: got %d, want 429: %s", w.Code, w.Body.String())
+			}
+			if data, _ := sentTxData.Load().([]byte); len(data) != 0 {
+				t.Fatal("registry relay reached the signer after budget exhaustion")
+			}
+		})
+	}
+}
+
+func TestRegistrySpendBudgetPersistsAcrossInstances(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "registry_spend.jsonl")
+	cost, limit := big.NewInt(7), big.NewInt(14)
+	if err := newRegistrySpendBudget(path, limit, cost).reserve("publishTag"); err != nil {
+		t.Fatal(err)
+	}
+	if err := newRegistrySpendBudget(path, limit, cost).reserve("openChannel"); err != nil {
+		t.Fatal(err)
+	}
+	if err := newRegistrySpendBudget(path, limit, cost).reserve("publishTag"); !errors.Is(err, errRegistrySpendBudgetExhausted) {
+		t.Fatalf("third reservation error = %v, want budget exhausted", err)
+	}
+}
+
+func TestRegistrySpendBudgetRejectsCorruptState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "registry_spend.jsonl")
+	if err := os.WriteFile(path, []byte("not a reservation\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := newRegistrySpendBudget(path, big.NewInt(14), big.NewInt(7)).reserve("publishTag"); err == nil {
+		t.Fatal("corrupt registry spend state was accepted")
+	}
 }
 
 // A request whose call would revert answers 422, sends nothing and leaves
