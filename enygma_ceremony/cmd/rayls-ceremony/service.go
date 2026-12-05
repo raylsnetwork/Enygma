@@ -38,9 +38,9 @@ import (
 func (cli ceremonyCLI) join(fs *flag.FlagSet) func([]string, io.Writer) error {
 	url := fs.String("url", defaultURL, "the coordinator's address")
 	githubApp := fs.String("github-app", defaultGitHubApp, "the client ID of the ceremony's GitHub app, as announced: a GitHub phase naming another is refused (the one this program was built for, if any)")
-	signKey := keyFlag(fs, "sign-key", "pin the coordinator's public signing key; when no key is set, join reads it from the coordinator")
+	signKey := keyFlag(fs, "sign-key", "the coordinator's public signing key from the independent ceremony announcement")
 	srsPin := fs.String("srs-sha256", "", "the announced SRS SHA-256, which must match the pinned Hermez import")
-	round := fs.Uint64("drand", 0, "the drand round announced for the phase: a coordinator signing for another round, or an acceptance of another, is refused")
+	round := fs.Uint64("drand", 0, "the drand round from the independent ceremony announcement: a coordinator signing for another round, or an acceptance of another, is refused")
 	name := fs.String("name", "", "the name the transcript shows for you (default: asked in a terminal, else anonymous)")
 	mine := fs.String("mine", "", "the sha256 an earlier run printed for your contribution, when the coordinator says you have contributed already")
 	maxState := fs.Int64("max-state", ceremony.DefaultMaxState, "the most to download as one state, in bytes: raise it only for a ceremony announced as larger than 2^18")
@@ -64,16 +64,18 @@ func (cli ceremonyCLI) join(fs *flag.FlagSet) func([]string, io.Writer) error {
 		if err != nil || len(receipts) > 1 {
 			return fmt.Errorf("%w: -mine is one sha256", errUsage)
 		}
-		discoverKey := cli.fixtureFlags == nil && key == nil && !flagGiven(fs, "sign-key")
-		if *round != 0 && key == nil && !discoverKey {
+		if *round != 0 && key == nil {
 			return fmt.Errorf("%w: -drand takes the key announced (-sign-key, or the one this program was built for)", errUsage)
 		}
-		if cli.fixtureFlags == nil && key == nil && !discoverKey {
+		if cli.fixtureFlags == nil && key == nil {
 			return fmt.Errorf("%w: give the coordinator's announced public -sign-key", errUsage)
+		}
+		if cli.fixtureFlags == nil && *round == 0 {
+			return fmt.Errorf("%w: give -drand with the round from the independent ceremony announcement", errUsage)
 		}
 		c := &participant.Client{
 			URL: *url, Name: *name, MaxState: *maxState, MaxBytes: *maxBytes, GitHubApp: *githubApp,
-			SignKey: key, DiscoverSigningKey: discoverKey, Round: *round,
+			SignKey: key, Round: *round,
 		}
 		if len(receipts) == 1 {
 			c.Mine = hex.EncodeToString(receipts[0][:])
@@ -860,6 +862,7 @@ func (cli ceremonyCLI) coordinate(fs *flag.FlagSet) func([]string, io.Writer) er
 	maxContributionsPerNetwork := fs.Int("max-contributions-per-network", 10, "contributions the phase takes from one network (-fair-prefix4, -fair-prefix6): spending -max-contributions takes "+
 		"-max-contributions divided by this many networks (-no-address-limit lifts the bound)")
 	minFreeMiB := fs.Int64("min-free-mib", 1024, "MiB of disk space under -dir to keep free, besides room for another state: below it, no turns are given")
+	checkMemory := fs.Int64("check-memory", coordinator.DefaultCheckMemory, "worker address-space budget in bytes (additional address space after startup on macOS). Size the host before raising this for an announced state larger than 64 MiB")
 	maxSessions := fs.Int("max-sessions", 10000, "registrations kept at once, and network addresses whose registrations are counted")
 	listen := fs.String("listen", "", "the address to serve on: with -tls-cert, :443 by default; behind a TLS proxy (-trusted-proxy) or with -insecure-http, 127.0.0.1:8080 by default; not with -acme-domain, which serves on :443 and :80")
 	acmeDomain := fs.String("acme-domain", "", "serve HTTPS on :443 for this host name, with a certificate from Let's Encrypt (port 80 must reach this machine too)")
@@ -915,8 +918,8 @@ func (cli ceremonyCLI) coordinate(fs *flag.FlagSet) func([]string, io.Writer) er
 			return fmt.Errorf("%w: -close-at takes -drand", errUsage)
 		case *githubMinAge <= 0, *maxQueue < 1, *maxTurns < 1, *ipv6Prefix < 1, *ipv6Prefix > 128:
 			return fmt.Errorf("%w: -github-min-age, -max-queue and -max-turns are positive, and -ipv6-prefix from 1 to 128", errUsage)
-		case *maxContributions < 1, *maxContributionsPerAddress < 1, *maxContributionsPerNetwork < 1, *minFreeMiB < 1, *maxSessions < 1:
-			return fmt.Errorf("%w: -max-contributions, -max-contributions-per-address, -max-contributions-per-network, -min-free-mib and -max-sessions are positive", errUsage)
+		case *maxContributions < 1, *maxContributionsPerAddress < 1, *maxContributionsPerNetwork < 1, *minFreeMiB < 1, *checkMemory < 1, *maxSessions < 1:
+			return fmt.Errorf("%w: -max-contributions, -max-contributions-per-address, -max-contributions-per-network, -min-free-mib, -check-memory and -max-sessions are positive", errUsage)
 		}
 		// The secret is read from a file, never given on the command line,
 		// where any user of the machine could read it.
@@ -1034,7 +1037,7 @@ func (cli ceremonyCLI) coordinate(fs *flag.FlagSet) func([]string, io.Writer) er
 			MaxPerAddress: *maxPerAddress, NoAddressLimit: *noAddressLimit, TrustedProxies: proxies, Deny: deny,
 			IPv6Prefix: *ipv6Prefix, MaxQueue: *maxQueue, MaxTurns: *maxTurns,
 			MaxContributions: *maxContributions, MaxContributionsPerAddress: *maxContributionsPerAddress, MaxContributionsPerNetwork: *maxContributionsPerNetwork,
-			MinFree: *minFreeMiB << 20, MaxSessions: *maxSessions,
+			MinFree: *minFreeMiB << 20, CheckMemory: *checkMemory, MaxSessions: *maxSessions,
 			Turn: turnGiven(fs, *turn), TurnPresence: *turnPresence, Presence: *presence, Away: *away, Poll: *poll,
 			FairPrefix4: *fairPrefix4, FairPrefix6: *fairPrefix6, UploadWithin: *uploadWithin, MaxPerNetwork: *maxPerNetwork,
 			CloseAt: closes, DrandRound: *drandRound, RequireSchedule: production,

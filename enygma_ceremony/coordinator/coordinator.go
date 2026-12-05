@@ -160,6 +160,12 @@ type Config struct {
 	// MinFree is the disk space under Dir, besides room for one more state,
 	// below which no turn is given (1 GiB when zero) (audit R-012).
 	MinFree int64
+	// CheckMemory is the contribution check worker's address-space budget
+	// (DefaultCheckMemory when zero). On macOS this is measured after the
+	// startup mappings. The worker is killed after CheckTime. Raise this for
+	// an announced state larger than ceremony.DefaultMaxState only after
+	// sizing the host.
+	CheckMemory int64
 	// MaxSessions bounds the registrations kept at once, and the network
 	// addresses whose registrations are counted (10,000 when zero) (audit R-013).
 	MaxSessions int
@@ -215,8 +221,8 @@ type Config struct {
 	Log *log.Logger
 
 	now func() time.Time // the clock; time.Now unless a test sets it
-	// check checks an upload, next, on top of prev: ceremony.Check unless a
-	// test sets it.
+	// check checks an upload, next, on top of prev: ceremony.Check in a
+	// bounded worker unless a test sets it.
 	check func(prev, next string) error
 	// syncDir syncs a directory: durable.SyncDir unless a test sets it.
 	syncDir func(dir string) error
@@ -465,8 +471,14 @@ func New(cfg Config) (_ *Server, err error) {
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
+	if cfg.CheckMemory == 0 {
+		cfg.CheckMemory = DefaultCheckMemory
+	}
+	if cfg.CheckMemory < 0 {
+		return nil, errors.New("coordinator: CheckMemory must be positive")
+	}
 	if cfg.check == nil {
-		cfg.check = ceremony.Check
+		cfg.check = checkInWorker(CheckTime, cfg.CheckMemory)
 	}
 	if cfg.syncDir == nil {
 		cfg.syncDir = durable.SyncDir

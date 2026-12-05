@@ -20,10 +20,12 @@
 #
 #        For "With Tag" mode, also pass the tag channel registry (printed below):
 #        RELAYER_TAG_CHANNEL_REGISTRY_ADDR=<TagChannelRegistry addr>
+#        RELAYER_REGISTRY_SPEND_LIMIT_WEI=1000000000000000000
+#        RELAYER_REGISTRY_GAS_PRICE_WEI=1000000000
 #
 # Usage:
 #   cd demo && bash run.sh
-#   open http://localhost:9091
+#   open http://127.0.0.1:9091
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -55,12 +57,14 @@ if [ -f "$RECEIPTS" ]; then
     echo "  cd ../relayer"
     echo "  RELAYER_PRIVATE_KEY=9883c26cc126a37158c4ffcc9d401d3ffa41187d9b1a18ce4912398d22597cda \\"
     echo "  RELAYER_API_KEY=test-api-key-dev-only \\"
+    echo "  RELAYER_REGISTRY_SPEND_LIMIT_WEI=1000000000000000000 \\"
+    echo "  RELAYER_REGISTRY_GAS_PRICE_WEI=1000000000 \\"
     echo "  RELAYER_TAG_CHANNEL_REGISTRY_ADDR=$TAG_CH \\"
     echo "  go run main.go"
     echo ""
 fi
 
-echo "[run.sh] starting demo server on http://localhost:9091"
+echo "[run.sh] starting demo server on http://127.0.0.1:9091"
 "$BIN_DIR/retail_payments_demo" "$@" &
 demo=$!
 trap 'kill "$demo" 2>/dev/null' INT TERM HUP

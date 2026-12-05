@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"enygma_retail_payments/shield_demo/engine"
+	"github.com/raylsnetwork/enygma_dvp/src/demohttp"
 )
+
+const shieldIntegrationCapability = "shield-integration-capability"
 
 // The demo's web server, driven through its event stream with no live stack:
 // the service logs are files in a temporary directory the test writes to.
@@ -25,8 +28,10 @@ import (
 func startDemo(t *testing.T, logDir string) (*server, string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := newServer(ctx, engine.DefaultConfig(t.TempDir()), logDir)
-	ts := httptest.NewServer(s.routes())
+	ts := httptest.NewUnstartedServer(nil)
+	s := newServer(ctx, engine.DefaultConfig(t.TempDir()), logDir, ts.Listener.Addr().String(), shieldIntegrationCapability)
+	ts.Config.Handler = s.routes()
+	ts.Start()
 	t.Cleanup(func() { ts.Close(); cancel() })
 	return s, ts.URL
 }
@@ -41,6 +46,7 @@ func connect(t *testing.T, url string) *stream {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url+"/events", nil)
+	req.Header.Set(demohttp.CapabilityHeader, shieldIntegrationCapability)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -281,7 +287,9 @@ func TestWithoutDevModeTheEmbeddedPrimerIsServed(t *testing.T) {
 // getDefaults returns the demo's /defaults, decoded.
 func getDefaults(t *testing.T, url string) map[string]any {
 	t.Helper()
-	res, err := http.Get(url + "/defaults")
+	req, _ := http.NewRequest(http.MethodGet, url+"/defaults", nil)
+	req.Header.Set(demohttp.CapabilityHeader, shieldIntegrationCapability)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,8 +311,10 @@ func TestDefaultsNameTheVerifierThePageCalls(t *testing.T) {
 	}
 	writePage(t, filepath.Join(root, "build", "receipts.json"),
 		`{"Verifier": {"contractAddress": "0x6b01819C927b66eB1ED17a276fC60359B502d3De"}}`)
-	s := newServer(context.Background(), engine.DefaultConfig(root), "")
-	ts := httptest.NewServer(s.routes())
+	ts := httptest.NewUnstartedServer(nil)
+	s := newServer(context.Background(), engine.DefaultConfig(root), "", ts.Listener.Addr().String(), shieldIntegrationCapability)
+	ts.Config.Handler = s.routes()
+	ts.Start()
 	t.Cleanup(ts.Close)
 
 	d := getDefaults(t, ts.URL)
@@ -335,7 +345,9 @@ func TestDefaultsWithoutADeploymentHaveNoChain(t *testing.T) {
 // getStatus returns /status's state, failing on anything but a 200.
 func getStatus(t *testing.T, url string) string {
 	t.Helper()
-	res, err := http.Get(url + "/status")
+	req, _ := http.NewRequest(http.MethodGet, url+"/status", nil)
+	req.Header.Set(demohttp.CapabilityHeader, shieldIntegrationCapability)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET /status: %v", err)
 	}
@@ -360,7 +372,10 @@ func TestStatusSaysWhatHoldsTheServerAndStartsNothing(t *testing.T) {
 	if got := getStatus(t, url); got != "idle" {
 		t.Errorf("a new server: state %q, want idle", got)
 	}
-	res, err := http.Post(url+"/status", "application/json", strings.NewReader("{}"))
+	req, _ := http.NewRequest(http.MethodPost, url+"/status", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(demohttp.CapabilityHeader, shieldIntegrationCapability)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

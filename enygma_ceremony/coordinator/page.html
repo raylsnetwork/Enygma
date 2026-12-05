@@ -360,15 +360,15 @@ footer { padding: 24px 0 36px; color: var(--subtle); font: 12px/1.6 var(--mono);
           <summary>macOS or Linux</summary>
           <pre class="join-command" tabindex="0" aria-label="macOS or Linux terminal commands"><code id="join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma &amp;&amp;
 cd Enygma &amp;&amp;
-./join-ceremony https://enygma-ceremony.rayls.com/</code></pre>
+./join-ceremony https://enygma-ceremony.rayls.com/ "$PUBLIC_KEY" -drand "$ROUND"</code></pre>
         </details>
         <details>
           <summary>Windows Terminal (PowerShell)</summary>
           <pre class="join-command" tabindex="0" aria-label="Windows Terminal PowerShell commands"><code id="windows-join-command">git clone --depth 1 https://github.com/raylsnetwork/Enygma
 cd .\Enygma\enygma_ceremony
-go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/</code></pre>
+go run -buildvcs=true ./cmd/rayls-ceremony join -url https://enygma-ceremony.rayls.com/ -sign-key "$PUBLIC_KEY" -drand "$ROUND"</code></pre>
         </details>
-        <p class="hint">Copy the commands for your platform from GitHub and compare the client’s commit with the ceremony announcement.</p>
+        <p class="hint">Set <code>PUBLIC_KEY</code> and <code>ROUND</code> from the independent ceremony announcement. Copy the commands for your platform from GitHub and compare the client’s commit with that announcement.</p>
         <p class="hint" id="join-auth"></p>
         <p class="hint">Leave the terminal open until the coordinator accepts your contribution. Save the contribution SHA-256 and signed acceptance JSON.</p>
       </div>

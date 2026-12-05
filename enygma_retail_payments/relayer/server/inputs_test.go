@@ -345,6 +345,12 @@ func addRegistryRoutes(t *testing.T, f *feeFixture) {
 	}
 	f.h.tagRegistryAddr, f.h.tagRegistryABI = common.HexToAddress("0x00000000000000000000000000000000000000c3"), tagABI
 	f.h.tagChannelRegistryAddr, f.h.tagChannelRegistryABI = common.HexToAddress("0x00000000000000000000000000000000000000c4"), chanABI
+	registryAuth := *f.h.auth
+	registryAuth.GasPrice = big.NewInt(1)
+	f.h.registryAuth = &registryAuth
+	reservation := new(big.Int).SetUint64(registryAuth.GasLimit)
+	f.h.registryBudget = newRegistrySpendBudget(filepath.Join(t.TempDir(), "registry_spend.jsonl"),
+		new(big.Int).Mul(new(big.Int).Set(reservation), big.NewInt(100)), reservation)
 	f.r.POST("/relay/tag", f.h.RelayTag)
 	f.r.POST("/relay/channel", f.h.RelayChannel)
 }

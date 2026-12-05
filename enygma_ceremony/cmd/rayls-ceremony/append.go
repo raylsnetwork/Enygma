@@ -45,14 +45,15 @@ func (cli ceremonyCLI) appendCmd(fs *flag.FlagSet) func([]string, io.Writer) err
 	dir := fs.String("dir", "", "the phase's directory, which no coordinator is serving")
 	in := fs.String("in", "", "the contribution, made with rayls-ceremony contribute on the phase's latest state")
 	name := fs.String("name", "", "the contributor's name, as the transcript shows it")
+	checkMemory := fs.Int64("check-memory", coordinator.DefaultCheckMemory, "worker address-space budget in bytes (additional address space after startup on macOS)")
 	production := cli.fixtureFlags == nil
 	signKeyIn := signingKeyFlag(fs, production)
 	return func(args []string, w io.Writer) error {
 		if err := supported(); err != nil {
 			return err
 		}
-		if *dir == "" || *in == "" || *name == "" || len(args) != 0 {
-			return fmt.Errorf("%w: append takes -dir, -in and -name", errUsage)
+		if *dir == "" || *in == "" || *name == "" || *checkMemory < 1 || len(args) != 0 {
+			return fmt.Errorf("%w: append takes -dir, -in, -name and a positive -check-memory", errUsage)
 		}
 		// Opening the directory clears its incoming files, and a state
 		// written into it is one the transcript has no entry for.
@@ -68,7 +69,7 @@ func (cli ceremonyCLI) appendCmd(fs *flag.FlagSet) func([]string, io.Writer) err
 		}
 		// Its warnings (a state set aside, an entry synced past the
 		// cut-off) are the operator's to read.
-		c, err := coordinator.New(coordinator.Config{Dir: *dir, RequireSchedule: production, SignKey: signKey, Log: log.New(w, "", 0)})
+		c, err := coordinator.New(coordinator.Config{Dir: *dir, RequireSchedule: production, SignKey: signKey, CheckMemory: *checkMemory, Log: log.New(w, "", 0)})
 		if err != nil {
 			return err
 		}
