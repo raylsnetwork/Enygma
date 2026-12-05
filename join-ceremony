@@ -6,7 +6,7 @@ CEREMONY_URL='https://enygma-ceremony.rayls.com'
 CEREMONY_GITHUB_APP=''
 
 usage() {
-    printf 'Usage: %s [COORDINATOR_URL [PUBLIC_SIGNING_KEY] [join options]]\n' "$0" >&2
+    printf 'Usage: %s COORDINATOR_URL PUBLIC_SIGNING_KEY -drand DRAND_ROUND [join options]\n' "$0" >&2
     exit 2
 }
 
@@ -17,17 +17,15 @@ if [ "$#" -gt 0 ]; then
 fi
 [ -n "$coordinator_url" ] || usage
 
-if [ "$#" -gt 0 ]; then
-    case "$1" in
-        '') usage ;;
-        -*) ;;
-        *)
-            signing_key=$1
-            shift
-            set -- "$@" -sign-key "$signing_key"
-            ;;
-    esac
-fi
+[ "$#" -gt 0 ] || usage
+case "$1" in
+    ''|-*) usage ;;
+    *)
+        signing_key=$1
+        shift
+        set -- "$@" -sign-key "$signing_key"
+        ;;
+esac
 if [ "${coordinator_url%/}" = "${CEREMONY_URL%/}" ] && [ -n "$CEREMONY_GITHUB_APP" ]; then
     set -- -github-app "$CEREMONY_GITHUB_APP" "$@"
 fi

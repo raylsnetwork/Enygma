@@ -2028,7 +2028,7 @@ const TITLES = SECTIONS.map(s => s.querySelector('h2').lastChild.textContent.tri
 
 // Opened from disk, "/" is the file system's root: link to the demo's
 // default address instead.
-if (location.protocol === 'file:') $('demoLink').href = 'http://localhost:9092/';
+if (location.protocol === 'file:') $('demoLink').href = 'http://127.0.0.1:9092/';
 
 // The theme button switches light and dark, and keeps the choice for the demo too.
 $('themeBtn').onclick = () => {

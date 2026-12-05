@@ -52,8 +52,9 @@ SRS, opening and circuits in an independent timestamped announcement before open
 public run. Line up at least one trusted contributor independent of the operator and ask
 them to publish their receipt.
 
-For a public release, set the GitHub repository variables `CEREMONY_URL` and
-`CEREMONY_SIGN_KEY`, and `CEREMONY_GITHUB_APP` if using GitHub admission.
+For a public release, set the GitHub repository variables `CEREMONY_URL`,
+`CEREMONY_SIGN_KEY` and `CEREMONY_DRAND_ROUND`, and `CEREMONY_GITHUB_APP` if
+using GitHub admission.
 
 Release the reviewed commit with a protected `ceremony-v<number>` tag and immutable
 release assets. Independently rebuild using the release's `BUILD` instructions and the
@@ -70,14 +71,15 @@ the coordinator as a dedicated user with permission to bind the ports. Add
 ```
 
 The coordinator publishes `sign_key` and `drand_round` at `/v1/config` as soon as
-it starts serving. The source launcher reads both values there. If you omit `-drand`
+it starts serving. Source-built participants pass both values from the independent
+announcement and stop before registration if either differs. If you omit `-drand`
 from the coordinator command, it derives the round from `CLOSE`.
 
 For a local test, replace `-acme-domain "$HOST"` with `-insecure-http` and run this
 from the checkout in another terminal.
 
 ```sh
-./join-ceremony http://127.0.0.1:8080
+./join-ceremony http://127.0.0.1:8080 "$PUBLIC_KEY" -drand "$ROUND"
 ```
 
 Use `coordinate -h` for TLS proxy and GitHub settings. Restart with the original phase

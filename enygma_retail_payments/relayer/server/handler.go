@@ -217,6 +217,7 @@ type Handler struct {
 	tagRegistryAddr        common.Address
 	tagChannelRegistryAddr common.Address
 	auth                   *bind.TransactOpts
+	registryAuth           *bind.TransactOpts // fixed gas price; used only after a durable registry-spend reservation
 	client                 *ethclient.Client
 	txMu                   sync.Mutex // serializes on-chain submissions — prevents nonce races
 	inFlight               sync.Map   // prevents concurrent duplicate submissions
@@ -224,6 +225,9 @@ type Handler struct {
 	// feeNotes keeps the opening of every fee note this relayer is paid with
 	// (see feeNoteStore): without it those notes could never be spent.
 	feeNotes *feeNoteStore
+	// registryBudget is the durable, relayer-wide circuit breaker shared by
+	// /relay/tag and /relay/channel. Nil means standalone sponsorship is disabled.
+	registryBudget *registrySpendBudget
 	// lastHealth is /health's last chain check (see health).
 	lastHealth healthCache
 }
@@ -247,6 +251,24 @@ func NewHandler(cfg *config.Config) (*Handler, error) {
 		return nil, fmt.Errorf("build transactor: %w", err)
 	}
 	auth.GasLimit = 8_000_000
+	registryAuth := *auth
+	var registryBudget *registrySpendBudget
+	if cfg.RegistrySpendLimitWei != nil && cfg.RegistrySpendLimitWei.Sign() > 0 {
+		if cfg.RegistryGasPriceWei == nil || cfg.RegistryGasPriceWei.Sign() <= 0 {
+			return nil, fmt.Errorf("registry sponsorship requires a positive RELAYER_REGISTRY_GAS_PRICE_WEI")
+		}
+		maxRegistryTxCost := new(big.Int).Mul(new(big.Int).SetUint64(registryAuth.GasLimit), cfg.RegistryGasPriceWei)
+		if cfg.RegistrySpendLimitWei.Cmp(maxRegistryTxCost) < 0 {
+			return nil, fmt.Errorf("RELAYER_REGISTRY_SPEND_LIMIT_WEI must fund at least one maximum-cost registry transaction (%s wei)", maxRegistryTxCost)
+		}
+		// A fixed legacy gas price makes GasLimit * GasPrice a hard upper bound
+		// for each registry transaction. Payment routes continue using auth's
+		// node-selected fee settings.
+		registryAuth.GasPrice = new(big.Int).Set(cfg.RegistryGasPriceWei)
+		registryAuth.GasFeeCap = nil
+		registryAuth.GasTipCap = nil
+		registryBudget = newRegistrySpendBudget(cfg.RegistrySpendPath, cfg.RegistrySpendLimitWei, maxRegistryTxCost)
+	}
 
 	// Resolve contract addresses: explicit env vars take priority over receipts.json.
 	dvpAddrStr := cfg.EnygmaDvpAddr
@@ -340,9 +362,11 @@ func NewHandler(cfg *config.Config) (*Handler, error) {
 		tagRegistryAddr:        common.HexToAddress(tagRegistryAddrStr),
 		tagChannelRegistryAddr: common.HexToAddress(tagChannelRegistryAddrStr),
 		auth:                   auth,
+		registryAuth:           &registryAuth,
 		client:                 client,
 		feeSpendPubKey:         feeSpendPubKey,
 		feeNotes:               newFeeNoteStore(cfg.FeeNotesPath),
+		registryBudget:         registryBudget,
 	}, nil
 }
 
@@ -1205,12 +1229,14 @@ func (h *Handler) relayUsdrFee(c *gin.Context, p *parsedUsdrFee, pending bool, m
 // Validation steps:
 //  1. Decode exactly one JSON object (refuse trailing values), under
 //     tagBodyMax, then the tag and ctxt (at most TagRegistry's CTXT_MAX).
-//  2. Verify TagRegistry is configured (503 if not).
+//  2. Verify TagRegistry and a finite sponsorship budget are configured
+//     before simulating or signing (503 when either is missing).
 //  3. Claim the tag as in-flight to prevent concurrent duplicate submissions.
 //  4. Simulate publishTag (422 if it would revert), so the relayer never
 //     pays for a transaction the registry rejects.
-//  5. Serialize with txMu to prevent nonce races.
-//  6. Submit publishTag(tag, ctxt).
+//  5. Durably reserve the configured maximum transaction cost.
+//  6. Serialize with txMu and submit publishTag(tag, ctxt) at the fixed gas
+//     price covered by that reservation.
 func (h *Handler) RelayTag(c *gin.Context) {
 	body := http.MaxBytesReader(c.Writer, c.Request.Body, tagBodyMax)
 	var req RelayTagRequest
@@ -1268,6 +1294,9 @@ func (h *Handler) RelayTag(c *gin.Context) {
 		})
 		return
 	}
+	if !h.requireRegistrySponsorship(c) {
+		return
+	}
 
 	// Step 3 — claim the tag as in-flight, keyed on the decoded bytes so the
 	// same tag cannot slip past in another hex spelling (0x prefix, case).
@@ -1295,11 +1324,16 @@ func (h *Handler) RelayTag(c *gin.Context) {
 		return
 	}
 
-	// Steps 5–6 — txMu is held around the submission only, not across
+	// Step 5 — reserve the maximum possible charge before the signer is used.
+	if !h.reserveRegistrySpend(c, claimKeys, "publishTag") {
+		return
+	}
+
+	// Step 6 — txMu is held around the submission only, not across
 	// WaitMined (see txTimeout's doc comment).
 	registry := bind.NewBoundContract(h.tagRegistryAddr, h.tagRegistryABI, h.client, h.client, h.client)
 	h.txMu.Lock()
-	tx, err := registry.Transact(h.auth, "publishTag", tag, ctxt)
+	tx, err := registry.Transact(h.registryAuth, "publishTag", tag, ctxt)
 	h.txMu.Unlock()
 	if err != nil {
 		chainError(c, http.StatusInternalServerError, "publishTag()", err)
@@ -1340,13 +1374,14 @@ func (h *Handler) RelayTag(c *gin.Context) {
 // Validation steps:
 //  1. Decode c1 (must be exactly 1088 bytes), c2, and bitmap from hex, and
 //     check them against TagChannelRegistry's limits.
-//  2. Verify TagChannelRegistry is configured (503 if not).
+//  2. Verify TagChannelRegistry and a finite sponsorship budget are configured
+//     (503 if not).
 //  3. Claim c1 hash as in-flight (409 if a duplicate is already processing).
 //  4. Simulate openChannel (422 if it would revert), so the relayer never
 //     pays for a transaction the registry rejects.
-//  5. Serialize submission with txMu to prevent nonce races.
-//  6. Submit openChannel(c1, c2, bitmap) and parse the ChannelOpened event
-//     to return the assigned channelIdx.
+//  5. Durably reserve the configured maximum transaction cost.
+//  6. Serialize submission with txMu, submit openChannel(c1, c2, bitmap) at
+//     the fixed gas price, and parse ChannelOpened to return channelIdx.
 func (h *Handler) RelayChannel(c *gin.Context) {
 	var req RelayChannelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1394,6 +1429,9 @@ func (h *Handler) RelayChannel(c *gin.Context) {
 		})
 		return
 	}
+	if !h.requireRegistrySponsorship(c) {
+		return
+	}
 
 	// Step 3 — claim c1 as in-flight (keyed by first 16 bytes of c1 hex).
 	// Keyed on the decoded c1, so another hex spelling of it collides.
@@ -1408,14 +1446,18 @@ func (h *Handler) RelayChannel(c *gin.Context) {
 		return
 	}
 
-	// Step 5 — serialize submission to prevent nonce races. txMu guards
+	// Step 5 — reserve the maximum possible charge before the signer is used.
+	if !h.reserveRegistrySpend(c, claimKeys, "openChannel") {
+		return
+	}
+
+	// Step 6 — serialize submission to prevent nonce races. txMu guards
 	// only the submission itself, not the wait below — see txTimeout's
 	// doc comment.
 	h.txMu.Lock()
 
-	// Step 6 — submit openChannel(c1, c2, bitmap).
 	registry := bind.NewBoundContract(h.tagChannelRegistryAddr, h.tagChannelRegistryABI, h.client, h.client, h.client)
-	tx, err := registry.Transact(h.auth, "openChannel", c1, c2, bitmap)
+	tx, err := registry.Transact(h.registryAuth, "openChannel", c1, c2, bitmap)
 	h.txMu.Unlock()
 	if err != nil {
 		h.release(claimKeys)

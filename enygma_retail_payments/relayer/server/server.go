@@ -2,13 +2,16 @@ package server
 
 import (
 	"bytes"
+	"container/list"
 	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"enygma_retail_payments/relayer/config"
 
@@ -20,32 +23,167 @@ import (
 // and shield suites.
 const maxRequestBodyBytes = 256 * 1024
 
-type ipLimiterStore struct {
-	mu sync.Mutex
-	m  map[string]*rate.Limiter
+const (
+	// Keep attacker-influenced limiter state bounded while retaining active
+	// peers long enough for the per-IP rate to remain effective.
+	maxIPLimiterEntries = 4096
+	ipLimiterTTL        = 10 * time.Minute
+	// Group IPv6 privacy addresses by the standard subnet boundary so rotating
+	// interface identifiers cannot create distinct limiter identities.
+	ipv6LimiterBits = 64
+)
+
+type ipLimiterEntry struct {
+	key      string
+	limiter  *rate.Limiter
+	lastSeen time.Time
 }
 
-func (s *ipLimiterStore) get(ip string) *rate.Limiter {
+type rateLimitDecision uint8
+
+const (
+	rateLimitAllowed rateLimitDecision = iota
+	rateLimitGlobal
+	rateLimitPerIP
+)
+
+type ipLimiterStore struct {
+	mu         sync.Mutex
+	m          map[string]*list.Element
+	lru        *list.List
+	maxEntries int
+	ttl        time.Duration
+	now        func() time.Time
+}
+
+func newIPLimiterStore(maxEntries int, ttl time.Duration) *ipLimiterStore {
+	if maxEntries <= 0 || ttl <= 0 {
+		panic("IP limiter store requires a positive capacity and TTL")
+	}
+	return &ipLimiterStore{
+		m:          make(map[string]*list.Element),
+		lru:        list.New(),
+		maxEntries: maxEntries,
+		ttl:        ttl,
+		now:        time.Now,
+	}
+}
+
+func (s *ipLimiterStore) get(key string) *rate.Limiter {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if l, ok := s.m[ip]; ok {
-		return l
+
+	now := s.now()
+	if entry, ok := s.getLive(key, now); ok {
+		return entry.limiter
 	}
-	l := rate.NewLimiter(rate.Limit(5), 10)
-	s.m[ip] = l
-	return l
+	s.removeExpired(now)
+	return s.add(key, now)
+}
+
+func (s *ipLimiterStore) allow(key string, globalLimiter *rate.Limiter) rateLimitDecision {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	// Preserve the existing behavior that a known peer rejected by its own
+	// limiter does not consume global capacity.
+	if entry, ok := s.getLive(key, now); ok {
+		if !entry.limiter.Allow() {
+			return rateLimitPerIP
+		}
+		if !globalLimiter.Allow() {
+			return rateLimitGlobal
+		}
+		return rateLimitAllowed
+	}
+
+	s.removeExpired(now)
+	// An unseen identity cannot allocate state until global admission succeeds.
+	if !globalLimiter.Allow() {
+		return rateLimitGlobal
+	}
+	if !s.add(key, now).Allow() {
+		return rateLimitPerIP
+	}
+	return rateLimitAllowed
+}
+
+func (s *ipLimiterStore) getLive(key string, now time.Time) (*ipLimiterEntry, bool) {
+	element, ok := s.m[key]
+	if !ok {
+		return nil, false
+	}
+	entry := element.Value.(*ipLimiterEntry)
+	if now.Sub(entry.lastSeen) >= s.ttl {
+		s.remove(element)
+		return nil, false
+	}
+	entry.lastSeen = now
+	s.lru.MoveToFront(element)
+	return entry, true
+}
+
+func (s *ipLimiterStore) removeExpired(now time.Time) {
+	for element := s.lru.Back(); element != nil; {
+		entry := element.Value.(*ipLimiterEntry)
+		if now.Sub(entry.lastSeen) < s.ttl {
+			break
+		}
+		previous := element.Prev()
+		s.remove(element)
+		element = previous
+	}
+}
+
+func (s *ipLimiterStore) add(key string, now time.Time) *rate.Limiter {
+	if len(s.m) >= s.maxEntries {
+		s.remove(s.lru.Back())
+	}
+
+	entry := &ipLimiterEntry{
+		key:      key,
+		limiter:  rate.NewLimiter(rate.Limit(5), 10),
+		lastSeen: now,
+	}
+	s.m[key] = s.lru.PushFront(entry)
+	return entry.limiter
+}
+
+func (s *ipLimiterStore) remove(element *list.Element) {
+	entry := element.Value.(*ipLimiterEntry)
+	delete(s.m, entry.key)
+	s.lru.Remove(element)
+}
+
+func clientIPLimiterKey(ip string) (string, bool) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Zone() != "" {
+		return "", false
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return "4:" + addr.String(), true
+	}
+	prefix := netip.PrefixFrom(addr, ipv6LimiterBits).Masked()
+	return "6:" + prefix.String(), true
 }
 
 // rateLimitMiddleware enforces both the global and per-IP rate limits.
 // Returns HTTP 429 if either limit is exceeded.
 func rateLimitMiddleware(globalLimiter *rate.Limiter, ipLimiters *ipLimiterStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !ipLimiters.get(c.ClientIP()).Allow() {
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "per-IP rate limit exceeded"})
+		key, ok := clientIPLimiterKey(c.ClientIP())
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid client IP"})
 			return
 		}
-		if !globalLimiter.Allow() {
+		switch ipLimiters.allow(key, globalLimiter) {
+		case rateLimitGlobal:
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "global rate limit exceeded"})
+			return
+		case rateLimitPerIP:
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "per-IP rate limit exceeded"})
 			return
 		}
 		c.Next()
@@ -70,7 +208,7 @@ func newRouter(cfg *config.Config, h *Handler) (*gin.Engine, error) {
 	// Preserve the relayer limits of 20 requests/s globally (burst 30)
 	// and 5 requests/s per IP (burst 10).
 	globalLimiter := rate.NewLimiter(20, 30)
-	ipLimiters := &ipLimiterStore{m: make(map[string]*rate.Limiter)}
+	ipLimiters := newIPLimiterStore(maxIPLimiterEntries, ipLimiterTTL)
 
 	// /health and /relay/info are public — no auth required.
 	r.GET("/health", h.health)
