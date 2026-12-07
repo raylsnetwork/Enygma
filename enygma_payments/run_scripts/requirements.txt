@@ -5,4 +5,4 @@ web3==8.0.0
 aiohttp>=3.14.5
 certifi>=2026.11.20
 idna>=3.20
-pycryptodome>=3.19.1
+pycryptodome>=4.7.0
