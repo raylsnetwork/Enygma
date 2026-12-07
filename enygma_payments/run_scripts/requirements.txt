@@ -4,5 +4,5 @@ web3==8.0.0
 # already installed in the venv as long as it meets those.
 aiohttp>=3.14.5
 certifi>=2026.11.20
-idna>=3.20
+idna>=3.21
 pycryptodome>=3.19.1
