@@ -397,29 +397,15 @@ func TestNullifierReuseProtection(t *testing.T) {
 		auth.GasPrice = gasPrice
 		return auth
 	}
-	// Fix H-02 residual: bank 0 registers with senderRegR (not senderPrevR
-	// directly) since it mints below too — senderRegR + senderMintR ==
-	// senderPrevR, so PreviousSenderRandomValue below is unchanged.
+	// Every bank registers at the identity Com(0, 0); bank 0's mint below
+	// gives it the opening (mintAmt, senderMintR = senderPrevR).
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
 		if r := waitTx(instance.RegisterAccount(mkAuth(), bankAddrs[i],
-			big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); r.Status != 1 {
+			big.NewInt(int64(i+1)), pks[i], []byte{})); r.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
-		// initializeUsdrBalance() is required per account before any USDr
-		// proof involving it will pass checkUsdr()/the contract's balance
-		// checks — see IEnygma.sol's doc comment.
-		usdrCx, usdrCy := regCommit(big.NewInt(usdrPrevR))
-		if r := waitTx(instance.InitializeUsdrBalance(mkAuth(),
-			big.NewInt(int64(i+1)), usdrCx, usdrCy)); r.Status != 1 {
-			t.Fatalf("initializeUsdrBalance bank %d failed", i)
-		}
 	}
-	t.Logf("registered %d banks (main + USDr balances)", nBanks)
+	t.Logf("registered %d banks", nBanks)
 
 	// Confirm every pairwise fingerprint _verifyFingerprints will check —
 	// ALL i≠j pairs, not just ones touching the sender (the contract can't
@@ -594,10 +580,8 @@ func TestNullifierReuseProtection(t *testing.T) {
 	// separate relayer identity is needed for this test, since Transfer() is
 	// called directly on the contract binding rather than through the relayer
 	// service). PreviousSenderRandomValue/SecretKey for the sender's own USDr
-	// balance are recomputed with usdrPrevR (not senderPrevR) — this is what
-	// keeps the two proofs' nullifiers independent (see USDrCircuit's domain
-	// notes): the nullifier derives only from PreviousSenderRandomValue+
-	// SecretKey+BlockNumber, with no domain-separation constant protecting it.
+	// balance use usdrPrevR, the USDr balance's own blinding factor (0: the
+	// balance is the minted amount*G on top of the identity it started at).
 	const usdrRecipientIdx = (senderIdx + 1) % nBanks // stands in for "the relayer"
 
 	usdrSenderSecret, _ := poseidon.Hash([]*big.Int{big.NewInt(usdrPrevR), sk})
@@ -811,22 +795,15 @@ func freshSetup(
 		pk, _ := poseidon.Hash([]*big.Int{sk, sk})
 		pks[i] = pk.Mod(pk, curveP)
 	}
-	// Fix H-02 residual: bank 0 registers with senderRegR, not senderPrevR
-	// directly — callers that mint to bank 0 afterward must use
-	// senderMintR (senderRegR + senderMintR == senderPrevR) so every
-	// existing PreviousSenderRandomValue == senderPrevR assumption
-	// downstream keeps holding.
+	// Every bank registers at the identity Com(0, 0): callers that mint to
+	// bank 0 afterward use senderMintR (== senderPrevR), so every
+	// PreviousSenderRandomValue == senderPrevR assumption downstream holds.
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
 		// Each bank gets its own address so it can confirm its own
 		// shared-secret fingerprints (confirmFreshFingerprints); the last
 		// keeps the owner's, so the owner stays a registered caller.
 		if r := waitTx(instance.RegisterAccount(mkAuth(), freshBankAddr(i, ownerAddr),
-			big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); r.Status != 1 {
+			big.NewInt(int64(i+1)), pks[i], []byte{})); r.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
 	}
@@ -954,8 +931,8 @@ func TestBurnBalanceUpdate(t *testing.T) {
 
 	// Build a valid burn proof off-chain, exactly as
 	// gnark-server/pkg/circuits/burn/circuit.go's Define requires. Bank 0
-	// registered with prevR=senderPrevR and was minted mintAmt with
-	// blinding 0, so its actual opening is (mintAmt, senderPrevR).
+	// registered at Com(0, 0) and was minted mintAmt with blinding
+	// senderMintR, so its actual opening is (mintAmt, senderPrevR).
 	const burnAmt = 200
 	sk := big.NewInt(senderSk)
 	prevR := big.NewInt(senderPrevR)
@@ -1138,15 +1115,9 @@ func TestMintAccumulation(t *testing.T) {
 	}
 
 	// Each minted bank's commitment must differ from its registration
-	// value. accountId=1 (bank 0, senderIdx) registered with senderRegR
-	// (freshSetup); accountIds 2-3 registered with senderPrevR unchanged.
+	// value, the identity Com(0, 0) every account starts at (freshSetup).
+	registrationCommit := pedersenCommitment(big.NewInt(0), big.NewInt(0))
 	for _, id := range accountIds {
-		regR := big.NewInt(senderPrevR)
-		if id == senderIdx+1 {
-			regR = big.NewInt(senderRegR)
-		}
-		registrationCommit := pedersenCommitment(big.NewInt(0), regR)
-
 		bal, err := instance.GetBalance(&bind.CallOpts{}, big.NewInt(id))
 		if err != nil {
 			t.Fatalf("GetBalance(accountId=%d): %v", id, err)

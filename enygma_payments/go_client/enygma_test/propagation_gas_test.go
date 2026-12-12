@@ -143,8 +143,7 @@ func (r *fullRegistry) register(id int) (*ethtypes.Transaction, error) {
 		r.t.Fatal(err)
 	}
 	pk.Mod(pk, curveP)
-	cx, cy := regCommit(big.NewInt(senderPrevR))
-	return r.instance.RegisterAccount(r.mkAuth(), crypto.PubkeyToAddress(key.PublicKey), big.NewInt(int64(id)), pk, cx, cy, []byte{})
+	return r.instance.RegisterAccount(r.mkAuth(), crypto.PubkeyToAddress(key.PublicKey), big.NewInt(int64(id)), pk, []byte{})
 }
 
 // toEpochBoundary mines until the next transaction lands on an epoch's

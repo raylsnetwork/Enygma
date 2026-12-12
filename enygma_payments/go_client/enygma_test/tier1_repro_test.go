@@ -68,14 +68,12 @@ func TestM06_RepeatRegistrationRejected(t *testing.T) {
 		t.Fatalf("GetBalance(1) before repeat: %v", err)
 	}
 
-	// Attempt to re-register accountId=1 (bank 0) with a fresh commitment —
-	// pre-fix this would silently zero the account's balance.
+	// Attempt to re-register accountId=1 (bank 0) with a fresh key.
 	pk, _ := poseidon.Hash([]*big.Int{big.NewInt(999), big.NewInt(999)})
 	pk.Mod(pk, curveP)
-	cx, cy := regCommit(big.NewInt(11111))
 	arbitraryAddr := common.HexToAddress("0x2222222222222222222222222222222222222E") // addr param is independent of accountId/owner — any address works
 
-	_, sendErr := instance.RegisterAccount(mkAuth(), arbitraryAddr, big.NewInt(1), pk, cx, cy, []byte{})
+	_, sendErr := instance.RegisterAccount(mkAuth(), arbitraryAddr, big.NewInt(1), pk, []byte{})
 	if sendErr == nil {
 		t.Fatal("FAIL (M-06 regressed): repeat registerAccount(1) was accepted")
 	}
@@ -104,10 +102,9 @@ func TestM06_ZeroAccountIdRejected(t *testing.T) {
 
 	pk, _ := poseidon.Hash([]*big.Int{big.NewInt(1), big.NewInt(1)})
 	pk.Mod(pk, curveP)
-	cx, cy := regCommit(big.NewInt(1))
 	arbitraryAddr := common.HexToAddress("0x3333333333333333333333333333333333333E")
 
-	_, sendErr := instance.RegisterAccount(mkAuth(), arbitraryAddr, big.NewInt(0), pk, cx, cy, []byte{})
+	_, sendErr := instance.RegisterAccount(mkAuth(), arbitraryAddr, big.NewInt(0), pk, []byte{})
 	if sendErr == nil {
 		t.Fatal("FAIL: registerAccount(accountId=0) was accepted")
 	}

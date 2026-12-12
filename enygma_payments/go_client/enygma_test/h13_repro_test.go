@@ -47,8 +47,8 @@ func TestH13BurnRejectsMismatchedPreviousCommit(t *testing.T) {
 	if r := waitTx(instance.AddBurnVerifier(mkAuth(), mockBurnVerifierAddr)); r.Status != 1 {
 		t.Fatal("addBurnVerifier failed")
 	}
-	// Fix H-02 residual: senderMintR — senderRegR (freshSetup) +
-	// senderMintR == senderPrevR, used directly below.
+	// Bank 0 starts at Com(0, 0) (freshSetup), so after this mint its
+	// blinding factor is senderMintR == senderPrevR, used directly below.
 	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))
 	if r := waitTx(instance.MintSupply(mkAuth(), big.NewInt(mintAmt), big.NewInt(1), mcx, mcy)); r.Status != 1 {
 		t.Fatal("mintSupply failed")
@@ -120,8 +120,8 @@ func TestH13BurnNullifierReuseRejected(t *testing.T) {
 	if r := waitTx(instance.AddBurnVerifier(mkAuth(), mockBurnVerifierAddr)); r.Status != 1 {
 		t.Fatal("addBurnVerifier failed")
 	}
-	// Fix H-02 residual: senderMintR — senderRegR (freshSetup) +
-	// senderMintR == senderPrevR, used directly below.
+	// Bank 0 starts at Com(0, 0) (freshSetup), so after this mint its
+	// blinding factor is senderMintR == senderPrevR, used directly below.
 	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))
 	if r := waitTx(instance.MintSupply(mkAuth(), big.NewInt(mintAmt), big.NewInt(1), mcx, mcy)); r.Status != 1 {
 		t.Fatal("mintSupply failed")

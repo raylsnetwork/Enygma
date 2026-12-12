@@ -152,9 +152,8 @@ func pedersenCommit(v, r *big.Int) *babyjub.Point {
 // randomBlinding returns a cryptographically random field element mod
 // curveP, for use as a Pedersen blinding factor.
 //
-// Fix H-02 residual: registerAccount and mintSupply used to take r=0 or a
-// plaintext-calldata r; both now take a pre-computed commitment built with
-// a real secret r generated here, never sent on chain.
+// Fix H-02 residual: mintSupply takes a pre-computed commitment built with a
+// real secret r generated here, never sent on chain.
 func randomBlinding() *big.Int {
 	for {
 		var buf [32]byte
@@ -828,28 +827,25 @@ func runRegisterBank(s *Server, bankIdx int, sk *big.Int) {
 	fc.log(fmt.Sprintf("Bank %d: pk = Poseidon(%s,%s) = %s", bankIdx, trunc(sk.String(), 10), trunc(sk.String(), 10), trunc(pk.String(), 30)))
 	pause(400 * time.Millisecond)
 
-	// Register on-chain. Fix H-02 residual: the initial balance commitment
-	// Com(0, regR) is now computed HERE, off-chain, with a fresh secret
-	// regR that never appears in calldata — registerAccount takes the
-	// resulting point, not a raw randomness scalar. (If this bank was
-	// already registered by an earlier demo process, "idempotent" below
-	// applies exactly as it did before this fix — a fresh demo process
-	// tracks spend keys and blinding factors purely in memory regardless,
+	// Register on-chain. The account starts at the identity Com(0, 0)
+	// (registerAccount takes no starting commitment), so its running
+	// blinding factor starts at 0 and its first secret one comes from the
+	// mint's mintR below. (If this bank was already registered by an
+	// earlier demo process, "idempotent" below applies: a fresh demo
+	// process tracks spend keys and blinding factors purely in memory,
 	// so a restart already implied fresh state.)
-	regR := randomBlinding()
-	regCommit := pedersenCommit(big.NewInt(0), regR)
 	fc.emitBank(bankIdx, stepKey+"_reg", "running",
 		fmt.Sprintf("Bank %d · RegisterAccount", bankIdx),
 		fmt.Sprintf("registerAccount(id=%d, spendPk=%s…, viewEk=%s)", bankIdx+1, trunc(pk.String(), 10), ekDesc))
 	raTx, raErr := s.state.inst.RegisterAccount(
 		fc.mkAuth(), s.state.owner,
-		big.NewInt(int64(bankIdx+1)), pk, regCommit.X, regCommit.Y, ek)
+		big.NewInt(int64(bankIdx+1)), pk, ek)
 	if raErr == nil {
 		if _, waitErr := fc.waitTx(fmt.Sprintf("RegisterAccount[%d]", bankIdx), raTx, raErr); waitErr != nil {
 			fc.log(fmt.Sprintf("Bank %d already registered (OK — idempotent)", bankIdx))
 		} else {
 			s.state.mu.Lock()
-			s.state.cumulativeR[bankIdx] = regR
+			s.state.cumulativeR[bankIdx] = new(big.Int)
 			s.state.mu.Unlock()
 		}
 	} else {
@@ -968,11 +964,10 @@ func (s *Server) transferDeriveSecrets(fc *flowCtx, senderIdx int, blockHash *bi
 	s.state.mu.Lock()
 	senderSk = s.state.registeredSks[senderIdx]
 	if s.state.cumulativeR[senderIdx] != nil {
-		// Fix H-02 residual: registration and every mint now fold a real
-		// secret blinding factor into cumulativeR (see runRegisterBank /
-		// runMintSupply above), so by the time any transfer is possible
-		// this is already the account's true current R — not a
-		// transfer-only running sum starting from 0 the way it used to be.
+		// cumulativeR starts at 0 at registration (the account starts at
+		// Com(0, 0)), and every mint and transfer folds its blinding factor
+		// in (see runRegisterBank / runMintSupply above), so this is the
+		// account's current R.
 		prevSenderR = new(big.Int).Set(s.state.cumulativeR[senderIdx])
 	} else {
 		prevSenderR = new(big.Int) // defensive fallback only — should be unreachable once registered

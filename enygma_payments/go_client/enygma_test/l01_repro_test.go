@@ -15,8 +15,8 @@ package enygma_test
 // public-input binding, in every proof-consuming entrypoint.
 //
 // This test deploys TWO fresh Enygma + MockWithdrawVerifier instances with
-// byte-for-byte identical registration (six banks, identical keys and
-// registration commitments — the exact "same pre-state" precondition the
+// byte-for-byte identical registration (six banks, identical keys, every
+// balance at the identity — the exact "same pre-state" precondition the
 // audit's PoC required), builds ONE honest zero-delta withdraw() proof
 // against instance A's domain, and confirms:
 //   - it succeeds against A (the deployment it was built for)
@@ -98,12 +98,7 @@ func l01DeployAndRegister(t *testing.T, client *ethclient.Client, mkAuth func() 
 		pks[i] = pk.Mod(pk, curveP)
 	}
 	for i := 0; i < nBanks; i++ {
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		if rc := waitTx(instance.RegisterAccount(mkAuth(), freshBankAddr(i, ownerAddr), big.NewInt(int64(i+1)), pks[i], cx, cy, []byte{})); rc.Status != 1 {
+		if rc := waitTx(instance.RegisterAccount(mkAuth(), freshBankAddr(i, ownerAddr), big.NewInt(int64(i+1)), pks[i], []byte{})); rc.Status != 1 {
 			t.Fatalf("registerAccount bank %d failed", i)
 		}
 	}

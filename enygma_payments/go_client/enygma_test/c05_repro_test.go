@@ -145,15 +145,7 @@ func TestC05DuplicateParticipantIdRejected(t *testing.T) {
 			t.Fatalf("pk[%d]: %v", i, pkErr)
 		}
 		pk.Mod(pk, curveP)
-		// Fix H-02 residual: bank 0 registers with senderRegR (not
-		// senderPrevR directly) since it mints below too — senderRegR +
-		// senderMintR == senderPrevR.
-		r := big.NewInt(senderPrevR)
-		if i == senderIdx {
-			r = big.NewInt(senderRegR)
-		}
-		cx, cy := regCommit(r)
-		waitTx(instance.RegisterAccount(mkAuth(), addr, big.NewInt(banks[i].accountID), pk, cx, cy, []byte{}))
+		waitTx(instance.RegisterAccount(mkAuth(), addr, big.NewInt(banks[i].accountID), pk, []byte{}))
 	}
 	t.Logf("registered %d banks, each under its OWN distinct address", nBanks)
 
@@ -167,7 +159,7 @@ func TestC05DuplicateParticipantIdRejected(t *testing.T) {
 	for i := range allAccountIds {
 		allAccountIds[i] = int64(i + 1)
 	}
-	setupMockUsdr(t, client, mkAuth, waitTx, instance, allAccountIds)
+	setupMockUsdr(t, client, mkAuth, waitTx, instance)
 
 	blockHash, err := instance.GetBlckHash(&bind.CallOpts{})
 	if err != nil {

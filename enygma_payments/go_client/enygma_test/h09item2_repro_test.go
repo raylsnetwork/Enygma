@@ -133,7 +133,7 @@ func TestH09Item2_BankSelfSubmission(t *testing.T) {
 
 	// ── Register 6 banks under 6 DISTINCT addresses (Fix H-09 item 2) ──────
 	// Mirrors cmd/register_bank exactly: owner calls registerAccount with
-	// each bank's OWN address; publicKey/commitment derived the same way.
+	// each bank's OWN address; publicKey derived the same way.
 	type selfBank struct {
 		key  *ecdsa.PrivateKey
 		addr common.Address
@@ -164,20 +164,14 @@ func TestH09Item2_BankSelfSubmission(t *testing.T) {
 
 		pkHash, _ := poseidon.Hash([]*big.Int{sks[i], sks[i]})
 		pk := new(big.Int).Mod(pkHash, curveP)
-		regR := big.NewInt(int64(senderPrevR + i))
-		cx, cy := regCommit(regR)
-		waitTx(instance.RegisterAccount(ownerAuth(), addr, big.NewInt(int64(i+1)), pk, cx, cy, []byte{}))
+		waitTx(instance.RegisterAccount(ownerAuth(), addr, big.NewInt(int64(i+1)), pk, []byte{}))
 	}
 	t.Logf("registered %d banks, each under its OWN distinct address", nBanks)
 
-	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(0))
+	mcx, mcy := mintCommitPt(big.NewInt(mintAmt), big.NewInt(senderMintR))
 	waitTx(instance.MintSupply(ownerAuth(), big.NewInt(mintAmt), big.NewInt(1), mcx, mcy))
 
-	usdrAccountIds := make([]int64, nBanks)
-	for i := range usdrAccountIds {
-		usdrAccountIds[i] = int64(i + 1)
-	}
-	setupMockUsdr(t, client, ownerAuth, waitTx, instance, usdrAccountIds)
+	setupMockUsdr(t, client, ownerAuth, waitTx, instance)
 
 	bankAuth := func(b selfBank) *bind.TransactOpts {
 		nonce, _ := client.PendingNonceAt(context.Background(), b.addr)
@@ -317,6 +311,10 @@ func TestH09Item2_BankSelfSubmission(t *testing.T) {
 	participantIds := make([]*big.Int, nBanks)
 	for i := range participantIds {
 		participantIds[i] = big.NewInt(int64(i + 1))
+	}
+	usdrAccountIds := make([]int64, nBanks)
+	for i := range usdrAccountIds {
+		usdrAccountIds[i] = int64(i + 1)
 	}
 	usdrDeltas, usdrProof := buildMockUsdrLeg(t, instance, enygmaAddr, mainPubSig, usdrAccountIds, banks[senderIdx].addr)
 
