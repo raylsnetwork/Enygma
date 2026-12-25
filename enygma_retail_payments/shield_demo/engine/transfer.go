@@ -41,6 +41,17 @@ var defaultScript = []Transfer{
 	{"Diego", "Elena", 150},
 }
 
+// channelWindowExpired reports whether err is the relayer's refusal of a
+// channel payment because its block_n settlement window ran out before the
+// relayer's pending-block simulation. The relayer sent no transaction, so
+// the notes are free and the step can be retried with a fresh block_n.
+func channelWindowExpired(err error) bool {
+	var he *httpError
+	return !errors.Is(err, errPending) && errors.As(err, &he) &&
+		he.status >= 400 && he.status < 500 &&
+		strings.Contains(he.msg, "ChannelPaymentOutsideWindow")
+}
+
 func refused(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrRefused, fmt.Sprintf(format, args...))
 }
@@ -382,6 +393,10 @@ func (e *Engine) send(ctx context.Context, s *step, from, to *Actor, amount *big
 		// wait, or the answer was lost).
 		relayErr := err
 		if receipt, err = e.relayOutcome(ctx, from, sentPay, relayErr); err != nil {
+			if ch != nil && channelWindowExpired(err) {
+				from.dropPayment(sentPay)
+				err = fmt.Errorf("the channel payment's %d-block settlement window ran out before the relayer could submit it; nothing was spent, so retry the step", tags.ChannelPaymentWindow)
+			}
 			s.hopFailed(fromNode, NodeRelayer, "relay", err)
 			return nil, err
 		}

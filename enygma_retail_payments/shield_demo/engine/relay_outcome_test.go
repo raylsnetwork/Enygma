@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"enygma_retail_payments/layout"
+	tags "github.com/raylsnetwork/enygma_retail_payments/private_tags/src"
 	rpcore "github.com/raylsnetwork/enygma_retail_payments/src/core"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -34,8 +35,9 @@ import (
 
 // paymentProver answers POST /proof/payment as the gnark server does, with
 // the request's public signals in the Payment statement's order and a
-// placeholder proof: nothing on this path verifies the proof.
-func paymentProver(t *testing.T) *httptest.Server {
+// placeholder proof: nothing on this path verifies the proof. onProof, if
+// set, runs once per request the prover answers, after validating it.
+func paymentProver(t *testing.T, onProof ...func()) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -60,6 +62,9 @@ func paymentProver(t *testing.T) *httptest.Server {
 		signal[layout.PaymentCommitmentsOutOffset+1] = req.CommitmentsOut[1]
 		signal[layout.PaymentContractAddressOffset] = req.ContractAddress
 		signal[layout.PaymentCiphertextHashOffset] = req.CiphertextHash
+		if len(onProof) > 0 {
+			onProof[0]()
+		}
 		fmt.Fprintf(w, `{"proof":[1,2,3,4,5,6,7,8],"publicSignal":[%s]}`, strings.Join(signal, ","))
 	}))
 	t.Cleanup(srv.Close)
@@ -443,6 +448,72 @@ func TestRelayClientNamesTheTransactionOfA202(t *testing.T) {
 	if ex.Kind == "" {
 		t.Fatal("relay dropped the 202's http hop detail")
 	}
+}
+
+// A channel payment whose settlement window runs out between preparing its
+// block_n and relaying it, as on a chain that mines while a walkthrough
+// waits at its relay gate: the relayer's pending-block simulation refuses it
+// with ChannelPaymentOutsideWindow. send names the window as the reason,
+// says the step can be retried, frees the note and drops the expired
+// payment; the retry prepares a new block_n and settles.
+func TestSendNamesAnExpiredChannelPaymentWindowAndRetries(t *testing.T) {
+	var f *relayFixture
+	f = newRelayFixture(t)
+	f.e.opts.Tags = true
+	f.alice.tags.out = map[*Actor][]byte{f.bob: newChannel(t, f.bob.Spend.PublicKey).SharedSecret}
+
+	// A chain that mines on a timer gets 101 blocks closer to the window's
+	// end while the first proof is being made, after prepare read the head.
+	moved := false
+	f.e.cfg.GnarkURL = paymentProver(t, func() {
+		if !moved {
+			moved = true
+			f.node.tip += tags.ChannelPaymentWindow + 1
+		}
+	}).URL
+
+	var blockNumbers []uint64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PublicSignal []string `json:"publicSignal"`
+			BlockNumber  uint64   `json:"blockNumber"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.PublicSignal) != layout.PaymentLen {
+			answerError(w, http.StatusBadRequest, "unexpected relay request")
+			return
+		}
+		blockNumbers = append(blockNumbers, req.BlockNumber)
+		if f.node.tip+1 > req.BlockNumber+tags.ChannelPaymentWindow {
+			answerError(w, http.StatusUnprocessableEntity,
+				fmt.Sprintf("channelPayment() would revert: execution reverted: ChannelPaymentOutsideWindow(%d, %d)", req.BlockNumber, f.node.tip+1))
+			return
+		}
+		f.node.settle(t, req.PublicSignal, txHash(1))
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(relayTxResponse{TxHash: txHash(1).Hex(), BlockNumber: f.node.tip, GasUsed: 250_000}) //nolint:errcheck
+	}))
+	t.Cleanup(srv.Close)
+	f.e.relayer.baseURL = srv.URL
+
+	_, err := f.pay(30)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d-block settlement window", tags.ChannelPaymentWindow)) || !strings.Contains(err.Error(), "retry the step") {
+		t.Fatalf("send: %v; want an error saying the settlement window ran out and the step can be retried", err)
+	}
+	if len(blockNumbers) != 1 || blockNumbers[0] != 4 {
+		t.Fatalf("relayer got block numbers %v, want [4] (the block_n prepared before the head moved)", blockNumbers)
+	}
+	if f.held.spent || f.held.pending || len(f.alice.payments) != 0 {
+		t.Fatalf("after the expired window: note spent=%v pending=%v, %d payments recorded; want it free and the expired payment dropped",
+			f.held.spent, f.held.pending, len(f.alice.payments))
+	}
+
+	if _, err := f.pay(30); err != nil {
+		t.Fatalf("retry send: %v; want a fresh block_n to settle", err)
+	}
+	if len(blockNumbers) != 2 || blockNumbers[1] != 105 {
+		t.Fatalf("relayer got block numbers %v, want [4 105] (the retry prepared at the new head + 1)", blockNumbers)
+	}
+	f.wantPurse(t, 70, 2)
 }
 
 // recordSettled records the fee leg only if the receipt inserted its notes:
